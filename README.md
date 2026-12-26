@@ -1,0 +1,59 @@
+# 20MTD-LMaxMods
+
+《20 Minutes Till Dawn》的 LMax 系模组总仓库（BepInEx 5 插件，.NET Framework 4.6.2）。**一个模组一个目录**，各自独立编译成各自的 dll。
+
+## 目录结构
+
+```
+20MTD-LMaxMods/
+├─ LMaxMods.sln                 # 解决方案，dotnet build 一把全编
+├─ Directory.Build.props        # 公共构建设置：游戏目录 MTDGameDir + 所有游戏/BepInEx 引用
+├─ .gitignore
+├─ LMaxCodex/                   # ① 升级图鉴
+│  ├─ LMaxCodex.cs / .csproj
+│  ├─ MANIFEST.md
+│  ├─ upgrade-codex.md
+│  └─ LMaxArsenal-2.1.1-package.dll（旧版留档）
+└─ TomeOfGlassNoInstantKill/    # ② 玻璃之书不再秒杀
+   ├─ TomeOfGlassNoInstantKill.cs / .csproj
+   └─ README.md
+```
+
+| 目录 | dll（装到 BepInEx/plugins/） | 插件名 | GUID | 版本 |
+|---|---|---|---|---|
+| `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.0.0 |
+| `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.0 |
+
+## 构建
+
+在仓库根目录：
+
+```
+dotnet build LMaxMods.sln -c Debug
+```
+
+每个模组的产物落在 `＜模组目录＞\bin\Debug\net462\＜AssemblyName＞.dll`。也可以单独编一个：`dotnet build LMaxCodex\LMaxCodex.csproj`。
+
+游戏目录默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`（在 `Directory.Build.props` 里改一处即可，或 `-p:MTDGameDir=...` 临时覆盖）。
+
+安装：把 `bin\Debug\net462\＜AssemblyName＞.dll` 复制到游戏 `BepInEx\plugins\`（覆盖前先关游戏）。
+
+## 新增一个模组（约定）
+
+1. 在仓库根目录建一个与模组同名的新目录，比如 `MyNewMod\`
+2. 里面放 `MyNewMod.cs` 和只写名字的 `MyNewMod.csproj`：
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MyNewMod</AssemblyName>
+  </PropertyGroup>
+</Project>
+```
+
+   （`TargetFramework`、`LangVersion`、`MTDGameDir` 和全部引用都由根目录 `Directory.Build.props` 提供，不用重复写）
+3. `dotnet sln LMaxMods.sln add MyNewMod\MyNewMod.csproj`
+4. 模组自带说明放自己目录里（`README.md` 或 `MANIFEST.md`），插件 GUID 用 `com.lmaxrouter.mtd.＜模组名＞` 命名空间，避免撞车
+5. `dotnet build LMaxMods.sln -c Debug` → 复制 dll 到 `BepInEx\plugins\` → 实机验证
+
+不再把单个模组拆成独立仓库/独立根目录（旧的 `20MTD-LMaxCodex`、`20MTD-TomeOfGlassNoInstantKill` 已并入本仓库的两个子目录）。

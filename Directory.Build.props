@@ -1,7 +1,7 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
+  <!-- 20MTD-LMaxMods 各模组共用的构建设置。每个模组的 .csproj 只写自己的 AssemblyName 即可。 -->
   <PropertyGroup>
     <TargetFramework>net462</TargetFramework>
-    <AssemblyName>LMaxCodex</AssemblyName>
     <LangVersion>latest</LangVersion>
     <!-- 本机游戏目录（换机时只改这一处，或 dotnet build -p:MTDGameDir=... 覆盖） -->
     <MTDGameDir Condition="'$(MTDGameDir)' == ''">E:\!GAME\20 Minutes Till Dawn v1.0.3</MTDGameDir>
