@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.4）
+# LMax Weapons（LMax 的武器 · 1.1.5）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -40,7 +40,7 @@
 1. 每次开火只释放**一个**从玩家位置向外匀速扩散的隐形爆炸波（没有自制贴图，执行 `Shooter.Shoot` 时拦截原版子弹生成并手动调用 `onShoot` 扣弹）。
 2. 爆炸波前**整圈同步引爆**：每隔 0.2 秒（整圈共用一个计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）；不再让各点位独立计时 / 新点位立即引爆，所以视觉是从内向外一圈一圈的同心圆环，不再是螺旋状。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N = ceil(π / (2·asin(Re·scale / (2r))))`（`r ≤ Re·scale/2` 时为 1），宁可重叠不漏缝。最大半径处约 29 个点位；内圈爆炸范围只有 50%～56%，点位数会比满范围时更多。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
-4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return，连 `HPChange(0)` / 受击事件都不发），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径被最外圈余波扫到的目标封顶 200%。每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。**1.1.3 修复**：Unity 的 `OnCollisionEnter2D` / `OnTriggerEnter2D` 对 `enabled=false` 的 MonoBehaviour 仍会派发，1.1.2 只禁用原版 `HarmfulOnContact` 挡不住它继续每次碰撞固定扣 50 血（把径向伤害曲线盖住）；现在 M.A.D.M.A.N. 用独立克隆模板，模板上直接 `DestroyImmediate` 移除 `HarmfulOnContact`，并注册独立对象池 tag（`PF_MadmanExplosion`），与爆炸狙击枪的 `PF_ExplosiveSniperExplosion` 对象池彻底隔离；M.A.D.M.A.N. 只结算 `MadmanExplosionDamage` 的径向伤害（保留 `HarmfulOnContact.HitNotification` 通知），狙击枪仍走原版固定伤害。**1.1.4 修复自伤**：原版 `PF_GrenadeExplosion` 的 tag 是 `HarmfulToPlayer`，玩家 `PlayerHealth` 碰到带该 tag 的碰撞体就会掉 1 血（原版手雷自伤机制）；M.A.D.M.A.N. 专用模板把 tag 改为 `Untagged`，玩家碰撞检测直接忽略它，不会再把自己炸死。
+4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return，连 `HPChange(0)` / 受击事件都不发），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径被最外圈余波扫到的目标封顶 200%。每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。**1.1.3 修复**：Unity 的 `OnCollisionEnter2D` / `OnTriggerEnter2D` 对 `enabled=false` 的 MonoBehaviour 仍会派发，1.1.2 只禁用原版 `HarmfulOnContact` 挡不住它继续每次碰撞固定扣 50 血（把径向伤害曲线盖住）；现在 M.A.D.M.A.N. 用独立克隆模板，模板上直接 `DestroyImmediate` 移除 `HarmfulOnContact`，并注册独立对象池 tag（`PF_MadmanExplosion`），与爆炸狙击枪的 `PF_ExplosiveSniperExplosion` 对象池彻底隔离；M.A.D.M.A.N. 只结算 `MadmanExplosionDamage` 的径向伤害（保留 `HarmfulOnContact.HitNotification` 通知），狙击枪仍走原版固定伤害。**1.1.5 自伤规则**：原版爆炸 tag 是 `HarmfulToPlayer`，玩家 `PlayerHealth` 碰到会掉 1 心（原版手雷自伤机制）；M.A.D.M.A.N. 的爆炸**保留该 tag**，但对带 `MadmanExplosionDamage` 的爆炸加了 `PlayerHealth.CheckCollision` 前置补丁：按玩家当前位置距 origin 的真实距离套同一条伤害曲线，0 伤害（前 10% 射程）时跳过扣血，>0 伤害时放行原版扣血（1 心/次，带无敌帧、闪避与防护判定）。即「该无伤就无伤，该有伤就照常掉血」。
 5. 单个爆炸节点的范围（`localScale`）也随同一进度 `t` 从 50% 线性增到 100%（`MadmanExplosionScaleAtRadius`）；中心 r=0 和 10% 射程以内是 50%，最外圈 100%。
 6. 伤害取开火瞬间的 `pc.gun.damage`（已含 BulletDamage 升级），传给波的每个爆炸作为 `baseDamage`。
 7. 波到达最大半径时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波消失已不足半个圈间隔（0.1s），这一圈会跳过，由最外圈统一补，避免两圈相隔几毫秒叠在一起。**每圈（含起点 r=0 和收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`；仍不逐次震屏。
@@ -86,7 +86,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.4） |
+| `LMaxWeapons.dll` | 模组本体（1.1.5） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -107,7 +107,10 @@
 
 ## Changelog
 
-- **1.1.4**：修复 M.A.D.M.A.N. 会炸死玩家自己的问题。
+- **1.1.5**：自伤改为按 M.A.D.M.A.N. 伤害曲线判定（替换 1.1.4 的一刀切 Untagged 方案）。
+  - 新增 **Harmony 补丁 6（`PlayerHurtByMadmanPatch`）**：`PlayerHealth.CheckCollision` prefix —— 对带 `MadmanExplosionDamage` 的爆炸按玩家所在位置距 origin 的真实距离调用 `MadmanDamageAtDistance`：结果 0（前 10% 无伤区）返回 `false` 跳过原版 `HarmfulToPlayer` 扣血；结果 >0 放行原版逻辑（玩家掉 1 心，带无敌帧/闪避/防护判定）。其它带 `HarmfulToPlayer` tag 的物体不受影响。
+  - `MadmanExplosionDamage` 新增 `WouldHarmAt(Vector3 worldPos)` 给补丁复用同一条曲线；专用爆炸模板保留原版 `HarmfulToPlayer` tag，移除 1.1.4 的 `Untagged` 改动；版本号升到 1.1.5。
+- **1.1.4**：修复 M.A.D.M.A.N. 会炸死玩家自己的问题（已由 1.1.5 取代）。
   - 根因：原版爆炸预制体 `PF_GrenadeExplosion` 的 GameObject tag 是 `HarmfulToPlayer`，玩家 `PlayerHealth` 与带该 tag 的碰撞体接触就会掉 1 血（原版手雷的自伤机制，拿到爆炸免疫强化才会移除该弱点）；M.A.D.M.A.N. 的爆炸波从玩家脚下起爆，玩家移动时碰到环上的爆炸就会自伤致死。
   - 修复：`EnsureBuilt` 创建 M.A.D.M.A.N. 专用模板 `PF_MadmanExplosion` 时把根对象 `tag` 设为 `Untagged`（对象池克隆继承该 tag），玩家碰撞检测直接忽略；敌方仍按 `MadmanExplosionDamage` 的径向曲线吃伤害；版本号升到 1.1.4。
 - **1.1.3**：真正修复 M.A.D.M.A.N. 伤害曲线没生效的问题。

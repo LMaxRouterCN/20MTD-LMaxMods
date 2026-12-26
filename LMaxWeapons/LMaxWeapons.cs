@@ -59,9 +59,14 @@ namespace LMaxWeapons
 //     之前只把原版 HarmfulOnContact 禁用，它仍会每次碰撞额外扣 50 血（还带受击事件），把径向伤害曲线盖住；
 //     现在给 M.A.D.M.A.N. 单独克隆一份爆炸模板并直接移除 HarmfulOnContact（独立对象池），狙击枪模板保持原样，
 //     两种伤害模式不再共用同一批池对象，也不靠 enabled 开关屏蔽物理回调
-// 1.1.4：修复 M.A.D.M.A.N. 会炸死玩家自己的问题：
+// 1.1.4：修复 M.A.D.M.A.N. 会炸死玩家自己的问题（1.1.5 已改为按伤害曲线判定，见下）：
 //     原版 PF_GrenadeExplosion 的 tag 是 HarmfulToPlayer，玩家 PlayerHealth 碰到带这个 tag 的碰撞体就会掉 1 血（原版手雷自伤就靠它）；
-//     M.A.D.M.A.N. 的波从玩家脚下起爆，专用爆炸模板改为 Untagged，玩家碰撞检测直接忽略（敌方照常吃 MadmanExplosionDamage 曲线）
+//     之前 M.A.D.M.A.N. 的波从玩家脚下起爆，玩家移动时碰到环上的爆炸就会自伤致死
+// 1.1.5：按用户要求恢复「该无伤就无伤，该有伤就照常掉血」：
+//     不再一刀切把 M.A.D.M.A.N. 爆炸改成 Untagged（那样有伤害的爆炸也炸不到玩家了）；
+//     保留原版 HarmfulToPlayer tag，挂 PlayerHealth.CheckCollision 前置补丁：对带 MadmanExplosionDamage 的爆炸，
+//     先按玩家距 origin 的真实距离套同一条伤害曲线，算出 0 伤害（前 10% 射程）就跳过原版扣血；
+//     算出 >0 伤害就放行原版 PlayerHealth 扣血（和原版手雷自伤一样：1 颗心、带无敌帧/闪避/防护判定）
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -71,7 +76,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.4";
+        public const string Version = "1.1.5";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -182,6 +187,14 @@ namespace LMaxWeapons
                 else
                     Logger.LogError("[LMaxWeapons] 找不到 Shooter.Shoot，M.A.D.M.A.N. 爆炸波补丁没打上");
 
+                // 4) PlayerHealth.CheckCollision 前置：M.A.D.M.A.N. 的爆炸按玩家距 origin 的真实距离套伤害曲线，
+                //    0 伤害（前 10% 射程）跳过原版 HarmfulToPlayer 扣血；>0 伤害放行原版扣血（1 心/次，带无敌帧与闪避）
+                var playerCheckMethod = AccessTools.Method(typeof(PlayerHealth), "CheckCollision", new[] { typeof(GameObject) });
+                if (playerCheckMethod != null)
+                    harmony.Patch(playerCheckMethod, prefix: new HarmonyMethod(typeof(PlayerHurtByMadmanPatch), nameof(PlayerHurtByMadmanPatch.Prefix)));
+                else
+                    Logger.LogWarning("[LMaxWeapons] 找不到 PlayerHealth.CheckCollision，M.A.D.M.A.N. 无伤区对玩家的屏蔽没打上");
+
                 // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
                 if (!localizationPatched)
                 {
@@ -270,9 +283,8 @@ namespace LMaxWeapons
                         MadmanExplosionPrefab.SetActive(false);
                         foreach (var harmful in MadmanExplosionPrefab.GetComponentsInChildren<Harmful>(true))
                             UnityEngine.Object.DestroyImmediate(harmful);
-                        // 1.1.4：原版爆炸 tag 是 HarmfulToPlayer，会被玩家 PlayerHealth 撞到扣血（原版手雷自伤）；
-                        // M.A.D.M.A.N. 的波从玩家脚下起爆，改成 Untagged 让玩家碰撞检测忽略它，彻底不自伤。
-                        MadmanExplosionPrefab.tag = "Untagged";
+                        // 保留原版爆炸的 HarmfulToPlayer tag：有伤害的爆炸仍要能按原版规则炸伤玩家；
+                        // 前 10% 无伤区对玩家的屏蔽放在 PlayerHurtByMadmanPatch（按玩家距 origin 的真实距离套同一条曲线）。
                         MadmanExplosionPrefab.AddComponent<MadmanExplosionDamage>();
                         UnityEngine.Object.DontDestroyOnLoad(MadmanExplosionPrefab);
                     }
@@ -1226,6 +1238,33 @@ namespace LMaxWeapons
         }
     }
 
+    // 补丁 6：M.A.D.M.A.N. 爆炸对玩家的自伤判定（1.1.5）。
+    // 玩家受击不走 Health.HPChange，而是 PlayerHealth.CheckCollision(GameObject other) 读碰撞体 tag：
+    // 只要 tag 含 vulnerableTags 里的 "HarmfulToPlayer" 就扣 1 心（带 1s 无敌帧 / 闪避 / 防护判定，原版手雷自伤即此路径）。
+    // 本模组保留爆炸的 HarmfulToPlayer tag，但在 CheckCollision 前置：
+    //   - 撞上来的是 M.A.D.M.A.N. 爆炸（带 MadmanExplosionDamage）→ 按玩家当前所在位置距 origin 的真实距离套同一条伤害曲线；
+    //   - 算出来是 0 伤害（前 10% 射程）→ 返回 false 跳过原版扣血，真无伤；
+    //   - 算出来 > 0 伤害 → 放行原版 CheckCollision，玩家照常掉 1 心（和原版手雷自伤一模一样）。
+    // 其它带 HarmfulToPlayer tag 的物体（原版手雷、敌人爆炸物等）不满足条件直接放行，不受影响。
+    internal static class PlayerHurtByMadmanPatch
+    {
+        public static bool Prefix(PlayerHealth __instance, GameObject other)
+        {
+            if (__instance == null || other == null) return true;
+            try
+            {
+                var madman = other.GetComponentInParent<MadmanExplosionDamage>();
+                if (madman == null) return true;   // 不是 M.A.D.M.A.N. 的爆炸，走原版逻辑
+                return madman.WouldHarmAt(__instance.transform.position);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] PlayerHurtByMadmanPatch failed: " + e);
+                return true;   // 补丁异常时退回原版行为（宁可让有伤爆炸照常生效）
+            }
+        }
+    }
+
     // M.A.D.M.A.N. 的爆炸伤害组件（挂在 MadmanExplosionPrefab 模板上，该模板已移除原版 HarmfulOnContact，独立对象池克隆出来的每个爆炸都带）：
     //   - 只负责 M.A.D.M.A.N. 的径向伤害曲线；爆炸狙击枪走 ExplosionPrefab 的原版 HarmfulOnContact 固定伤害，两者互不共用对象池。
     //   - 命中目标时按「目标离 origin（开火时玩家位置）的真实距离」套伤害曲线：
@@ -1248,6 +1287,15 @@ namespace LMaxWeapons
             this.maxRadius = Mathf.Max(0.01f, maxRadius);
             this.baseDamage = Mathf.Max(0f, baseDamage);
             configured = true;
+        }
+
+        // 给玩家受击判定用（PlayerHurtByMadmanPatch 调用）：按世界坐标 worldPos 距 origin 的真实距离套同一条伤害曲线，
+        // 返回 true 表示该位置处于有伤区（>0 伤害，放行原版 PlayerHealth 扣血），false 表示 0 伤害区（屏蔽扣血）。
+        public bool WouldHarmAt(Vector3 worldPos)
+        {
+            if (!enabled || !configured) return false;
+            float distance = Vector2.Distance(origin, (Vector2)worldPos);
+            return WeaponsPlugin.MadmanDamageAtDistance(distance, maxRadius, baseDamage) > 0;
         }
 
         void OnTriggerEnter2D(Collider2D other)
