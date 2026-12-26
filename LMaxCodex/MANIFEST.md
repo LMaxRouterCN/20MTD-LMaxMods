@@ -1,8 +1,8 @@
-# LMax Codex（1.2.0）· 升级图鉴
+# LMax Codex（1.3.0）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
-1.2.0 起图鉴分两页、**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）：第 1 页是全部词条的升级图鉴，**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序），每行右侧同样显示**选择次数**和**叠层 + 计数**。
+1.3.0 起图鉴共三页、**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）：第 1 页是全部词条的升级图鉴；**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序）；**第 3 页「角色专属」**列出所有角色的**特性描述**（`CharacterData.description`，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）＋该角色的**专属词条**（`exclusivePowerups`，与第 1 页「角色专属」分组同源）；第 2、3 页每行右侧同样显示**选择次数**和**叠层 + 计数**。
 
 1.1.1 起，图鉴每行右边多了两列（**局内实时，给无尽模式长局看的**）：**选择次数**（这一局选了几次）和**叠层 + 计数**（只给业力/圣恩这类带计数器的可叠层词条，显示本局叠层数和距下次触发的进度，比如 `叠层 2  433/500`）。不在局内时两列都显示 `—`。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.2.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 双页横向翻页（第 2 页「本局技能」） |
+| `LMaxCodex.dll` | 模组本体 1.3.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,12 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.3.0（相对 1.2.0）改了什么
+
+- **第 3 页「角色专属」**：`CodexData.CacheCharacters()` 从标题场景 `CharacterMenu` 的 `dataUIs` 缓存全部 `CharacterData`（`AllCharacters`），并在 `Collect()` 与 `CharacterSelectState.Enter` Postfix（`CharacterCachePatch`）里刷新；局内无 `CharacterMenu` 时用缓存
+- 第 3 页按角色逐个显示：`◆ 角色名　特性：<description>`（如夏娜「每次升级，有一次机会可以重置可选择的技能。」，`%`/`+` 同样走 `FixSymbols` 全角化）→ 该角色 `exclusivePowerups.powerupPool` 的专属词条逐行铺开（`AddEntryRow`，与第 1 页同一套行渲染，右侧同样显示本局选择次数 + 叠层/计数；不在局内显示 `—`）；没有专属词条的角色显示「（无专属词条）」
+- 翻页数变 3 页：页码 `1 / 3`，`Pages = new CodexPage[3]`，第 1 页图例提示补上「角色专属」；第 1、2 页逻辑不变（第 2 页「本局技能」保留）
 
 ## 1.2.0（相对 1.1.1）改了什么
 

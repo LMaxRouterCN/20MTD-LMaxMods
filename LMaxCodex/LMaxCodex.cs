@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.2.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.3.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
 
         internal void Awake()
         {
@@ -58,6 +58,35 @@ namespace LMaxCodex
         internal static PowerupPoolProfile MainProfile;   // 首次进局由 InitPowerupPool 捕获
         internal static PowerupPoolProfile DevilProfile;
         internal static bool PoolCached => MainProfile != null;
+        internal static List<CharacterData> AllCharacters = new List<CharacterData>();   // 标题选人界面缓存，局内第 3 页用
+
+        // 从标题场景 CharacterMenu 的活条目里缓存全部角色（CharacterData 自带 description 特性 + exclusivePowerups 专属词条）。
+        // 局内 CharacterMenu 已随标题场景销毁，只能靠这份缓存；每次进选人界面 / 采图鉴时刷新一次。
+        internal static List<CharacterData> CacheCharacters()
+        {
+            try
+            {
+                var cm = UnityEngine.Object.FindObjectOfType<flanne.UI.CharacterMenu>();
+                if (cm != null)
+                {
+                    var dataUIs = (List<DataUI<CharacterData>>)AccessTools
+                        .Field(typeof(DataListMenu<CharacterData>), "dataUIs").GetValue(cm);
+                    if (dataUIs != null)
+                    {
+                        var list = new List<CharacterData>();
+                        foreach (var d in dataUIs)
+                        {
+                            var ch = d != null ? d.data : null;
+                            if (ch == null || list.Contains(ch)) continue;
+                            list.Add(ch);
+                        }
+                        if (list.Count > 0) AllCharacters = list;
+                    }
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] character cache failed: " + e); }
+            return AllCharacters;
+        }
 
         internal static List<CodexEntry> Collect()
         {
@@ -68,23 +97,17 @@ namespace LMaxCodex
                 if (DevilProfile != null)
                     foreach (var p in DevilProfile.powerupPool) list.Add(new CodexEntry { Powerup = p, Source = "恶魔交易" });
             }
-            // 角色专属：从标题场景 CharacterMenu 的活条目采
+            // 角色专属：标题场景从 CharacterMenu 活条目采并缓存；局内用缓存
             try
             {
-                var cm = UnityEngine.Object.FindObjectOfType<flanne.UI.CharacterMenu>();
-                if (cm != null)
+                var characters = CacheCharacters();
+                if (characters != null)
                 {
-                    var dataUIs = (List<DataUI<CharacterData>>)AccessTools
-                        .Field(typeof(DataListMenu<CharacterData>), "dataUIs").GetValue(cm);
-                    if (dataUIs != null)
+                    foreach (var ch in characters)
                     {
-                        foreach (var d in dataUIs)
-                        {
-                            var ch = d.data;
-                            if (ch == null || ch.exclusivePowerups == null) continue;
-                            foreach (var p in ch.exclusivePowerups.powerupPool)
-                                list.Add(new CodexEntry { Powerup = p, Source = ch.nameString + " 专属" });
-                        }
+                        if (ch == null || ch.exclusivePowerups == null) continue;
+                        foreach (var p in ch.exclusivePowerups.powerupPool)
+                            list.Add(new CodexEntry { Powerup = p, Source = ch.nameString + " 专属" });
                     }
                 }
             }
@@ -324,7 +347,7 @@ namespace LMaxCodex
     internal static class CodexUI
     {
         internal static GameObject CanvasGo;
-        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能
+        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）
         internal static RectTransform PagesClip;
         internal static TMP_Text PageLabel;
         internal static float PageW;
@@ -453,7 +476,7 @@ namespace LMaxCodex
             var prevBtn = MakeButton("prevPage", win.transform, new Rect(midX - 170, 6, 104, 36), "◀ 上一页", font: Font);
             prevBtn.onClick.AddListener(PrevPage);
             PageLabel = MakeText("pageLabel", win.transform, Font, 18, new Rect(midX - 56, 6, 112, 36), TextAlignmentOptions.Center);
-            PageLabel.text = "1 / 2";
+            PageLabel.text = "1 / 3";
             var nextBtn = MakeButton("nextPage", win.transform, new Rect(midX + 66, 6, 104, 36), "下一页 ▶", font: Font);
             nextBtn.onClick.AddListener(NextPage);
 
@@ -465,7 +488,7 @@ namespace LMaxCodex
             var clip = NewRect("pagesClip", win.transform, new Rect(8, 52, PageW, H - 64));
             clip.gameObject.AddComponent<RectMask2D>();
             PagesClip = clip;
-            Pages = new CodexPage[2];
+            Pages = new CodexPage[3];
             for (int i = 0; i < Pages.Length; i++) Pages[i] = BuildPage(i, H - 64f);
             CurrentPage = 0;
             ApplyPageOffset(0f);
@@ -543,7 +566,7 @@ namespace LMaxCodex
             for (int i = page.Content.childCount - 1; i >= 0; i--)
                 UnityEngine.Object.Destroy(page.Content.GetChild(i).gameObject);
 
-            float y = idx == 0 ? FillCodexPage(page, 8f) : FillSkillsPage(page, 8f);
+            float y = idx == 0 ? FillCodexPage(page, 8f) : idx == 1 ? FillSkillsPage(page, 8f) : FillExclusivePage(page, 8f);
             page.Content.sizeDelta = new Vector2(page.Content.sizeDelta.x, y + 8);
         }
 
@@ -557,7 +580,7 @@ namespace LMaxCodex
             }
             y = AddTextRow(page, $"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
             y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
-            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」（← → 或顶栏按钮）</color></size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」（← → 或顶栏按钮）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
                 y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
 
@@ -597,6 +620,37 @@ namespace LMaxCodex
                 return AddTextRow(page, "<color=#a8a29a>这一局还没选过升级技能</color>", y, 8f);
             for (int i = 0; i < equipped.Count; i++)
                 y = AddEntryRow(page, equipped[i], y);
+            return y;
+        }
+
+        // 第 3 页：所有角色的专属词条（与第 1 页「角色专属」同源：CharacterData.exclusivePowerups）
+        // + 角色特性描述（CharacterData.description，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）。
+        // 右侧两列沿用第 1 页：局内显示本局选择次数 + 可叠层词条的叠层/计数，不在局内显示 —。
+        static float FillExclusivePage(CodexPage page, float y)
+        {
+            y = AddTextRow(page, $"<size=140%><b>角 色 专 属</b></size>", y, 4f);
+            y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 3 页 · 角色特性 + 专属词条</size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>每个角色：特性描述 + 该角色的专属词条（即第 1 页「角色专属」分组）；右侧同样显示本局选择次数、可叠层词条的叠层数与计数</color></size>", y, 8f);
+
+            var characters = CodexData.AllCharacters;
+            if (characters == null || characters.Count == 0)
+                return AddTextRow(page, "<color=#f5d6c1>还没采到角色数据：在标题界面进过一次选人界面（或打开过一次图鉴）后会自动补全</color>", y, 8f);
+
+            for (int i = 0; i < characters.Count; i++)
+            {
+                var ch = characters[i];
+                if (ch == null) continue;
+                string desc = FixSymbols(ch.description ?? "");
+                y = AddTextRow(page, $"<color=#f5d6c1><b>◆ {ch.nameString}</b></color>　<size=80%><color=#e6dccb>特性：{desc}</color></size>", y, 8f);
+                var pool = ch.exclusivePowerups != null ? ch.exclusivePowerups.powerupPool : null;
+                if (pool == null || pool.Count == 0)
+                {
+                    y = AddTextRow(page, "<size=80%><color=#7a746c>（无专属词条）</color></size>", y, 12f);
+                    continue;
+                }
+                for (int j = 0; j < pool.Count; j++)
+                    y = AddEntryRow(page, pool[j], y);
+            }
             return y;
         }
 
@@ -761,6 +815,21 @@ namespace LMaxCodex
         {
             try { CodexRun.BeginRun(__instance); }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] run reset failed: " + e); }
+        }
+    }
+
+    // 进入选人界面时缓存全部角色数据（特性描述 + 专属词条），局内图鉴第 3 页靠这份缓存
+    [HarmonyPatch(typeof(flanne.TitleScreen.CharacterSelectState), "Enter")]
+    internal static class CharacterCachePatch
+    {
+        static void Postfix()
+        {
+            try
+            {
+                var chars = CodexData.CacheCharacters();
+                Debug.Log("[LMaxCodex] character cache refreshed: " + chars.Count);
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] character cache patch failed: " + e); }
         }
     }
 
