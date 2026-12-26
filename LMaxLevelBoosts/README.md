@@ -11,12 +11,12 @@
 LMaxLevelBoosts
 倍率:×1.02/级
 等级:n
-移速:×n 当前  <当前数值>
-攻速:×n 当前  <当前数值>
-伤害:×n 当前  <当前数值>
+移速:×n        当前<当前数值>
+攻速:×n        当前<当前数值>
+伤害:×n        当前<当前数值>
 ```
 
-- 三条属性行右侧的「当前数值」是右对齐的一列
+- 三条属性行右侧的 **整段「当前<n>」右对齐**（「当前」两字跟着数值一起贴右边，不是只有数字右对齐）
 - 「当前数值」：移速 = `PlayerController.finalMoveSpeed`；攻速 = `1 / gun.shotCooldown`（和武器面板「射速」同口径）；伤害 = `gun.damage`
 - 离开暂停状态（继续 / 选项 / 多重能力 / 放弃）就收起；每次暂停重新显示时重算当前数值、重播弹出动画
 
@@ -47,7 +47,7 @@ LMaxLevelBoosts
 ### ESC 暂停信息框怎么挂上去的
 
 - Harmony 补丁挂在 `flanne.Core.PauseState.Enter` / `Exit` 的 Postfix 上：进暂停显示、离暂停隐藏
-- 框建在自己的一块 `ScreenSpaceOverlay` Canvas 上（`sortingOrder = 32765`），天然盖在游戏 UI（ScreenSpaceCamera 画布）之上；暂停时 `Time.timeScale = 0`，所以动画走 `Time.unscaledDeltaTime`
+- 框建在自己的一块 `ScreenSpaceOverlay` Canvas 上（`sortingOrder = 32755`），天然盖在游戏 UI（ScreenSpaceCamera 画布）之上，但**在升级图鉴（LMaxCodex 的 32760）下面**——图鉴打开时本框被压在后面；暂停时 `Time.timeScale = 0`，所以动画走 `Time.unscaledDeltaTime`
 - **位置不硬编码**：`PauseState.Enter` 执行完时游戏暂停菜单（继续 / 选项 / 多重能力 / 放弃）已经 Show，拿它的 `RectTransform` 四角转屏幕像素，**以屏幕中线为轴镜像**到左边，垂直方向与暂停菜单同一水平带——暂停菜单在角色右边，本框就落在角色左边，换分辨率 / 相机偏移都自动跟着走
 - **向左弹出**：`SlideOutLeft` 组件在 `OnEnable` 时把 `anchoredPosition` 从「最终位置右移 56px」用到最终位置（easeOutBack，0.26s，带一点过冲再弹回）
 
@@ -59,6 +59,6 @@ LMaxLevelBoosts
 
 ## Changelog
 
-- **1.2.0**：新增 ESC 暂停信息框（角色左边、与暂停菜单镜像对称、向左弹出动画；倍率 / 等级 / 移速·攻速·伤害的 ×倍率与右对齐的当前数值）
+- **1.2.0**：新增 ESC 暂停信息框（角色左边、与暂停菜单镜像对称、向左弹出动画；倍率 / 等级 / 移速·攻速·伤害的 ×倍率与右对齐的整段「当前<数值>」；图层在升级图鉴下面）
 - **1.1.0**：每级倍率 1.05 → **1.02**；从「只在升级时乘」改成「盯等级差」：升级乘 1.02^n、降级除 1.02^n（连乘连除，可逆）；去掉 `OnLevelChanged` 订阅
 - **1.0.0**：首版，每升一级移速 / 射速 / 子弹伤害 ×1.05

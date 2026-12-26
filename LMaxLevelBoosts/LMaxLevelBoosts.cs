@@ -170,12 +170,13 @@ namespace LMaxLevelBoosts
             var font = GetSceneFont();
             float sw = Screen.width, sh = Screen.height;
 
-            // 独立 Overlay Canvas（最高层）：游戏暂停界面是 ScreenSpaceCamera 画布，Overlay 天然盖在它上面
+            // 独立 Overlay Canvas：游戏暂停界面是 ScreenSpaceCamera 画布，Overlay 天然盖在它上面；
+            // 层级 32755 —— 在升级图鉴（LMaxCodex 的 32760）下面、图鉴打开时本框被压在后面
             canvasGo = new GameObject("LMaxLevelBoostsPanel", typeof(Canvas));
             UnityEngine.Object.DontDestroyOnLoad(canvasGo);
             var cv = canvasGo.GetComponent<Canvas>();
             cv.renderMode = RenderMode.ScreenSpaceOverlay;
-            cv.sortingOrder = 32765;
+            cv.sortingOrder = 32755;
             var cvRt = canvasGo.GetComponent<RectTransform>();
             cvRt.sizeDelta = new Vector2(sw, sh);
             canvasGo.SetActive(false);
@@ -203,7 +204,7 @@ namespace LMaxLevelBoosts
             // 等级行
             levelText = MakeText("level", panelRt, font, RowSize, new Rect(Pad, y, innerW, RowH), TextAlignmentOptions.Left);
             y += RowH;
-            // 三条属性行：左「移速:×1.04 当前」+ 右对齐的当前数值列
+            // 三条属性行：左「移速:×1.04」+ 右侧整段「当前<n>」右对齐（「当前」两字跟着数值一起贴右边）
             const float valW = 110f;   // 右侧数值列宽（同一右边界 → 右对齐）
             float labelW = innerW - valW;
             float valX = Pad + labelW;
@@ -242,12 +243,13 @@ namespace LMaxLevelBoosts
             float mult = Mathf.Pow(LevelBoostWatcher.FactorPerLevel, level - 1);
             string m = "×" + mult.ToString("0.###");
             levelText.text = "等级:" + level;
-            moveLabel.text = "移速:" + m + " 当前";
-            fireLabel.text = "攻速:" + m + " 当前";
-            dmgLabel.text = "伤害:" + m + " 当前";
-            moveValue.text = have ? moveV.ToString("0.##") : "—";
-            fireValue.text = have ? fireV.ToString("0.##") : "—";
-            dmgValue.text = have ? dmgV.ToString("0.##") : "—";
+            moveLabel.text = "移速:" + m;
+            fireLabel.text = "攻速:" + m;
+            dmgLabel.text = "伤害:" + m;
+            // 右对齐列整段是「当前<数值>」：右边界对齐，「当前」两字跟着数值一起走
+            moveValue.text = "当前" + (have ? moveV.ToString("0.##") : "—");
+            fireValue.text = "当前" + (have ? fireV.ToString("0.##") : "—");
+            dmgValue.text = "当前" + (have ? dmgV.ToString("0.##") : "—");
         }
 
         static TMP_FontAsset GetSceneFont()
