@@ -1,4 +1,4 @@
-# LMax Codex（1.4.2）· 升级图鉴
+# LMax Codex（1.4.3）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.4.2：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
+| `LMaxCodex.dll` | 模组本体 1.4.3：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,12 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.4.3（相对 1.4.2）改了什么
+
+- **修 ESC 暂停菜单下看不见准星（准星被暂停菜单盖住）**：之前准星副本是挂在图鉴窗口的 `CanvasGo` 底下的，图鉴一关（按 ESC 开暂停菜单时图鉴本来就是关着的）整个 Canvas 失活，副本跟着消失，只剩游戏自己的准星——而它在游戏 UI 里排在暂停菜单下面
+- 现在准星层独立出来：`CodexUI.EnsureCursorLayer()` 在插件 `Awake` 里建一个常驻（`DontDestroyOnLoad`）的 Overlay Canvas `LMaxCodexCursorLayer`，`sortingOrder = 32767`（最高，压过 ESC 暂停菜单和图鉴的 32760），把 `CursorGhost` 挪到这块 Canvas 上；`Build()` 里不再往图鉴 Canvas 下挂准星
+- `CursorGhost` 抄准星位置/旋转/尺寸/精灵的逻辑没动：依旧只抄不接管，原准星隐藏（非局内）时副本跟着隐藏
 
 ## 1.4.2（相对 1.4.1）改了什么
 

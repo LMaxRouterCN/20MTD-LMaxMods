@@ -18,15 +18,16 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.4.2")]
+    [BepInPlugin(GUID, "LMax Codex", "1.4.3")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.4.2";
+        public const string Version = "1.4.3";
 
         internal void Awake()
         {
             new Harmony(GUID).PatchAll();
+            CodexUI.EnsureCursorLayer();   // 常驻准星层：不随图鉴开关，始终压在最上层（含 ESC 暂停菜单）
             Logger.LogMessage("[LMaxCodex] Awake — 升级图鉴 armed");
         }
 
@@ -347,6 +348,7 @@ namespace LMaxCodex
     internal static class CodexUI
     {
         internal static GameObject CanvasGo;
+        internal static GameObject CursorCanvasGo;   // 常驻准星层（独立 Overlay Canvas，不随图鉴开关）
         internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）
         internal static RectTransform PagesClip;
         internal static TMP_Text PageLabel;
@@ -446,9 +448,10 @@ namespace LMaxCodex
             return null;
         }
 
-        // 局内准星补绘：游戏自己的准星是 ShootingCursor.cursorTransform，挂在游戏自己的 Canvas 上，排序低于图鉴（32760）会被盖住。
-        // 做法：在 CanvasGo 最上层放一个同精灵的 Image 副本，LateUpdate 里每帧抄真准星的位置/旋转/尺寸/图片（只抄不接管），
-        // 这样图鉴开着时准星仍画在图鉴之上；离局 / 原准星隐藏时副本跟着隐藏。
+        // 局内准星补绘：游戏自己的准星是 ShootingCursor.cursorTransform，挂在游戏自己的 Canvas 上，会被图鉴（32760）和 ESC 暂停菜单盖住。
+        // 做法：在一块常驻的独立 Overlay Canvas（EnsureCursorLayer 创建，sortingOrder 32767 最高）上放一个同精灵的 Image 副本，
+        // LateUpdate 里每帧抄真准星的位置/旋转/尺寸/图片（只抄不接管），这样图鉴开着、ESC 暂停菜单开着时准星都画在最上面；
+        // 离局 / 原准星隐藏时副本跟着隐藏。
         internal sealed class CursorGhost : MonoBehaviour
         {
             public RectTransform Target;
@@ -607,12 +610,28 @@ namespace LMaxCodex
             CurrentPage = 0;
             ApplyPageOffset(0f);
 
-            // 准星补绘层：放在 CanvasGo 最后一个子物体（同 Canvas 内后画的盖在上面；Canvas 重新 SetActive 时它跟着图鉴一起停）
-            var ghostRt = NewRect("cursorGhost", CanvasGo.transform, new Rect(0, 0, 32, 32));
+            // 准星补绘层不在这里建：它挂在独立的常驻 Canvas 上（见 EnsureCursorLayer），
+            // 否则图鉴一关（比如按 ESC 开暂停菜单时）副本就跟着 CanvasGo 失活，准星会掉回暂停菜单下面。
+        }
+
+        // 常驻准星层：独立 Overlay Canvas + DontDestroyOnLoad，不随图鉴开关启停。
+        // sortingOrder 32767 是最高值，压过游戏全部 UI（含 ESC 暂停菜单）和图鉴窗口（32760）。
+        // 之前准星副本挂在 CanvasGo（图鉴窗口）底下，图鉴关着时整个 Canvas 失活，副本跟着消失，
+        // 只剩游戏自己的准星，而它在游戏 UI 里排在 ESC 暂停菜单下面 → 看起来就是准星被暂停菜单盖住。
+        internal static void EnsureCursorLayer()
+        {
+            if (CursorCanvasGo != null) return;
+            CursorCanvasGo = new GameObject("LMaxCodexCursorLayer", typeof(Canvas));
+            UnityEngine.Object.DontDestroyOnLoad(CursorCanvasGo);
+            var cv = CursorCanvasGo.GetComponent<Canvas>();
+            cv.renderMode = RenderMode.ScreenSpaceOverlay;
+            cv.sortingOrder = 32767;
+            var ghostRt = NewRect("cursorGhost", CursorCanvasGo.transform, new Rect(0, 0, 32, 32));
+            ghostRt.pivot = new Vector2(0.5f, 0.5f);
             var ghostImg = ghostRt.gameObject.AddComponent<Image>();
             ghostImg.raycastTarget = false;
             ghostRt.gameObject.SetActive(false);
-            var ghost = CanvasGo.AddComponent<CursorGhost>();
+            var ghost = CursorCanvasGo.AddComponent<CursorGhost>();
             ghost.Target = ghostRt;
             ghost.TargetImage = ghostImg;
         }

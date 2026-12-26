@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TomeOfGlassNoInstantKill", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RunesInEndlessMode", "RunesInEndlessMode\RunesInEndlessMode.csproj", "{7091F690-FC58-4979-B364-633BAE8B5AAB}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SimpleHealthBars", "SimpleHealthBars\SimpleHealthBars.csproj", "{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -30,5 +32,9 @@ Global
 		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
