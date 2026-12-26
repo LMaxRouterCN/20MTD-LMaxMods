@@ -14,8 +14,11 @@
 │  ├─ MANIFEST.md
 │  ├─ upgrade-codex.md
 │  └─ LMaxArsenal-2.1.1-package.dll（旧版留档）
-└─ TomeOfGlassNoInstantKill/    # ② 玻璃之书不再秒杀
-   ├─ TomeOfGlassNoInstantKill.cs / .csproj
+├─ TomeOfGlassNoInstantKill/    # ② 玻璃之书不再秒杀
+│  ├─ TomeOfGlassNoInstantKill.cs / .csproj
+│  └─ README.md
+└─ RunesInEndlessMode/          # ③ 无尽模式可用符文
+   ├─ RunesInEndlessMode.cs / .csproj
    └─ README.md
 ```
 
@@ -23,6 +26,7 @@
 |---|---|---|---|---|
 | `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.1.1 |
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
+| `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.0 |
 
 ## 构建
 
@@ -56,4 +60,4 @@ dotnet build LMaxMods.sln -c Debug
 4. 模组自带说明放自己目录里（`README.md` 或 `MANIFEST.md`），插件 GUID 用 `com.lmaxrouter.mtd.＜模组名＞` 命名空间，避免撞车
 5. `dotnet build LMaxMods.sln -c Debug` → 复制 dll 到 `BepInEx\plugins\` → 实机验证
 
-不再把单个模组拆成独立仓库/独立根目录（旧的 `20MTD-LMaxCodex`、`20MTD-TomeOfGlassNoInstantKill` 已并入本仓库的两个子目录）。
+不再把单个模组拆成独立仓库/独立根目录（旧的 `20MTD-LMaxCodex`、`20MTD-TomeOfGlassNoInstantKill` 已并入本仓库的子目录）。

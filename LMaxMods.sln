@@ -7,6 +7,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LMaxCodex", "LMaxCodex\LMax
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TomeOfGlassNoInstantKill", "TomeOfGlassNoInstantKill\TomeOfGlassNoInstantKill.csproj", "{B88C42AB-B3DD-4C1E-BE2F-8A160E29053E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RunesInEndlessMode", "RunesInEndlessMode\RunesInEndlessMode.csproj", "{7091F690-FC58-4979-B364-633BAE8B5AAB}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -24,5 +26,9 @@ Global
 		{B88C42AB-B3DD-4C1E-BE2F-8A160E29053E}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B88C42AB-B3DD-4C1E-BE2F-8A160E29053E}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B88C42AB-B3DD-4C1E-BE2F-8A160E29053E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7091F690-FC58-4979-B364-633BAE8B5AAB}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
