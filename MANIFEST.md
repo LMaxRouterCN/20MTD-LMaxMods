@@ -1,4 +1,4 @@
-# LMax Arsenal · 转移阵地包（2.1.5）
+# LMax Arsenal · 转移阵地包（2.1.6）
 
 ## 装机（一分钟）
 
@@ -9,14 +9,18 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxArsenal.dll` | 模组本体 2.1.5：四修版（窗口居中 / F1 新输入通道 / 按钮不叠 / 标签防回滚）＋ ESC 按钮独立锚定 ＋ 退出暂停自动撤钮 ＋ 图鉴逐行带图标 ＋ 开窗滑入动画 ＋ 滚动修复 ＋ 字号/图标加大 ＋ 符号换全角 |
-| `LMaxArsenal.cs` | 源码，1115 行，与 2.1.5 dll 同版本 |
+| `LMaxArsenal.dll` | 模组本体 2.1.6：四修版（窗口居中 / F1 新输入通道 / 按钮不叠 / 标签防回滚）＋ ESC 按钮独立锚定 ＋ 退出暂停自动撤钮 ＋ 图鉴逐行带图标 ＋ 开窗滑入动画 ＋ 滚动修复 ＋ 字号/图标加大 ＋ 符号换全角 ＋ 顶部署名行放大 |
+| `LMaxArsenal.cs` | 源码，1115 行，与 2.1.6 dll 同版本 |
 | `LMaxArsenal.csproj` | 重建工程文件：`MTDGameDir` 默认指本机游戏目录 `E:\!GAME\20 Minutes Till Dawn v1.0.3`，换机改这一处或 `-p:MTDGameDir=...` |
 | `upgrade-codex.md` | 离线图鉴终稿：167词条/13角色/11原型枪/24符文/26解锁链 |
 
 ## 重建
 
 `dotnet build -c Debug` → `bin\Debug\net462\LMaxArsenal.dll`（本机 dotnet 8 SDK 已验证，0 警告 0 错误）
+
+## 2.1.6 改了什么（相对 2.1.5）
+
+- 顶部 LMax Arsenal · 日期 · 运行时实采 这行从 <size=70%>（12.6pt，像素字体缩小后笔画糊、显示不全）放大到 <size=90%>（16.2pt，贴近 Lantern 原生 17pt，字形完整）
 
 ## 2.1.5 改了什么（相对 2.1.4）
 

@@ -17,7 +17,7 @@ using UnityEngine.UI;
 
 namespace LMaxArsenal
 {
-    [BepInPlugin(GUID, "LMax Arsenal", "2.1.5")]
+    [BepInPlugin(GUID, "LMax Arsenal", "2.1.6")]
     public class ArsenalPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.arsenal";
@@ -822,7 +822,7 @@ namespace LMaxArsenal
                 ExportedNote = null;
             }
             y = AddTextRow($"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
-            y = AddTextRow($"<size=70%>LMax Arsenal · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
+            y = AddTextRow($"<size=90%>LMax Arsenal · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
             if (!CodexData.PoolCached)
                 y = AddTextRow("<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
 
