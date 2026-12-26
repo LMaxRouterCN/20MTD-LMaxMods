@@ -32,8 +32,11 @@
 ├─ AutoFire/                    # ⑦ 自动开火
 │  ├─ AutoFire.cs / .csproj
 │  └─ README.md
-└─ LMaxInfoPanel/               # ⑧ LMax 的信息面板
-   ├─ LMaxInfoPanel.cs / .csproj
+├─ LMaxInfoPanel/               # ⑧ LMax 的信息面板
+│  ├─ LMaxInfoPanel.cs / .csproj
+│  └─ README.md
+└─ LMaxWeapons/                 # ⑨ LMax 的武器（爆炸狙击枪）
+   ├─ LMaxWeapons.cs / .csproj
    └─ README.md
 ```
 
@@ -47,6 +50,7 @@
 | `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
+| `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.0.0 |
 
 ## 构建
 

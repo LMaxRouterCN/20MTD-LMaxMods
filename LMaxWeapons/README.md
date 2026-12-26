@@ -1,0 +1,71 @@
+# LMax Weapons（LMax 的武器 · 1.0.0）
+
+给《20 Minutes Till Dawn》新增一把武器：**爆炸狙击枪 / Explosive Sniper Rifle**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
+
+## 武器特性
+
+| 项目 | 数值 / 行为 |
+|---|---|
+| 基础伤害 | 40 |
+| 武器特性 | **子弹飞得越快，伤害越高**：最终伤害 ×（当前弹速 ÷ 基础弹速），线性正比；基础弹速 = 原版十字弩的 `projectileSpeed`（40） |
+| 穿透 | 原生自带 2（走原版 `StatType.Piercing`，吃穿透升级） |
+| 命中爆炸 | 每次命中带 `Health` 的目标都会炸一次（穿透继续往前飞）；复用原版榴弹发射器的爆炸预制体 / 爆炸伤害 / 震屏 / 音效，爆炸伤害 = 该发子弹当前伤害（`FloorToInt(proj.damage)`） |
+| 弹匣 | 5 发，换弹 1.5 秒（走原版换弹流程，可正常看到换弹条） |
+| 射速 | 2.0 发/秒（`shotCooldown = 0.5s`） |
+| 弹速 | 初始同原版十字弩（运行时抄 `CrossbowData.projectileSpeed`，不写死） |
+| 散布 / 不精准 | 0 / 0（指哪打哪） |
+| 子弹外形 | 「尾部更长的菱形」（风筝形）：128×48 贴图，最宽处靠前 64%，尾段约 81px、头段约 46px；长度与原版圆形子弹直径一致（0.2 世界单位） |
+| 枪身图标 | 16×16 像素画狙击枪（深紫描边 / 青绿枪身 / 奶油高光，和原版图标同色板）；选枪界面格子、手持枪身、Loadout 共用 |
+
+## 选枪菜单
+
+- 标题界面加载后，克隆原版十字弩的选枪条目追加到 `GunMenu/Buttons` 末尾（第 12 格，下标 11），显示名「爆炸狙击枪」。
+- 自动调用原版 `Unlockable.Unlock()` 再删掉 `Unlockable`，所以条目一定可点、不显示锁 / 价格；去掉克隆来的十字弩战绩星星。
+- 存档 `gunHighestClear` 长度为 20，下标 11 不会越界；原版选枪菜单本身不持久化「上次选中的枪」（重启游戏后回到默认选中项），新条目跟随原版行为。
+- 20 级枪械进化菜单固定抽 3 个进化，所以给它配了 3 个只改属性、不换枪的进化：
+  - **极速膛线**：弹速 +50%（子弹飞得更快，伤害也随之提高）
+  - **高爆装药**：伤害 +50%
+  - **贯穿弹芯**：穿透 +2
+- 本地化文本在运行时写入 `LocalizationSystem` 的语言字典（简体 / 繁体中文用中文，其余语言用英文），不写磁盘 CSV；切换语言时原版会重建字典，本模组挂了 `UpdateDictionaries` 后置补丁自动补种回去。
+
+## 实现方式（原理）
+
+- **组装**：标题场景加载后（`WeaponInstaller.OnSceneLoaded`，`scene.buildIndex == 0`）从 `Resources.FindObjectsOfTypeAll<GunData>()` 找到 `RevolverData` / `CrossbowData` / `GrenadeLauncherData`：
+  - `Instantiate(RevolverData)` 当枪数据底子，改所有数值、名称本地化 key、图标、模型、子弹、进化列表；
+  - 模型克隆左轮 `PF_Revolver`，删掉 `Animator`（否则开火动画会把贴图切回左轮帧），`GunSprite` 换成自绘图标，`Firepoint` 前移到 `x = 0.68` 对齐枪口；
+  - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；
+  - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 50 个，`dontDestroy = true`）。
+- **Harmony 补丁 1（弹速增伤）**：`Gun.GetProjectileRecipe` postfix —— 只对 `gunData` 是本模组的枪生效，`recipe.damage *= recipe.projectileSpeed / data.projectileSpeed`。原版 `GetProjectileRecipe` 里 `recipe.projectileSpeed = stats[ProjectileSpeed].Modify(gunData.projectileSpeed)`，所以所有弹速加成 / 削减都会实时反映到伤害倍率；没有弹速加成时倍率正好 ×1。
+- **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
+- **Harmony 补丁 3（本地化补种）**：`LocalizationSystem.UpdateDictionaries` postfix —— 切语言重建字典后重新写入自定义词条。
+
+## 装机和验证
+
+1. `LMaxWeapons.dll` → 游戏目录 `BepInEx/plugins/`（和仓库其它模组一起装即可），重启游戏。
+2. 标题 → 开始游戏 → 选角色 → 选枪界面最右下角（第 12 格）出现「爆炸狙击枪」，无锁 / 无价格；悬停左侧描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5，描述「子弹飞得越快，伤害越高；命中敌人时爆炸。自带穿透 2，弹匣 5 发。」
+3. 进局：左上角弹药 005/005、手持自绘狙击枪；开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
+4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
+5. 加载日志应有：`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2` 和 `已把「爆炸狙击枪」注入选枪菜单，条目下标 11，共 12 把枪`；无 Harmony / 注入报错。
+
+## 文件清单
+
+| 文件 | 是什么 |
+|---|---|
+| `LMaxWeapons.dll` | 模组本体（1.0.0） |
+| `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
+| `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
+
+## 已知取舍 / 注意
+
+- 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
+- 枪模型删掉了 `Animator`，所以没有原版开火后坐动画（保留 `PF_MuzzleFlash` 枪口火光）；枪声借用十字弩。
+- 自绘图标 / 子弹贴图都是运行时 `Texture2D`，不落盘；退出即消失，无任何资产改动。
+- 爆炸只对撞到带 `Health` 的目标触发（和原版 `Projectile.OnCollisionEnter2D` 判定一致）；撞墙 / 障碍物不炸。
+- 进化是专门配的 3 个属性进化（避免 20 级进化菜单强制抽 3 个时越界），不换枪。
+- 弹药 / 伤害等数值都写了常量在 `WeaponsPlugin` 顶部，想调手感直接改常量重编。
+
+## Changelog
+
+- **1.0.0**：初版，新增武器「爆炸狙击枪」。
+  - 修复：选枪条目注入时机早于原版解锁加载，克隆源当时还是锁定外观 → 改为先调用 `Unlockable.Unlock()` 再销毁组件并兜底隐藏 `LockSprite` / `UnlockButton`，不再显示「Unlock 3150」和锁图标。
+  - 补齐 3 个进化的描述本地化 key，并给 `LocalizationSystem.UpdateDictionaries` 挂补种补丁，切语言不丢文本。

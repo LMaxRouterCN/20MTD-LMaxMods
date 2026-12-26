@@ -1,0 +1,674 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using BepInEx;
+using BepInEx.Logging;
+using flanne;
+using flanne.PerkSystem;
+using flanne.TitleScreen;
+using flanne.UI;
+using flanne.UIExtensions;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+namespace LMaxWeapons
+{
+    // LMax 的武器 / LMax Weapons
+    // 1.0.0 新增武器「爆炸狙击枪 / Explosive Sniper Rifle」：
+    //   - 武器特性：子弹飞行速度越快，伤害越高（伤害 × 当前弹速 ÷ 基础弹速，线性正比；基础弹速 = 原版十字弩的 GunData.projectileSpeed）
+    //   - 原生自带穿透 2（GunData.piercing = 2，走原版 StatType.Piercing 属性管线，吃穿透类升级加成）
+    //   - 命中敌人时爆炸（复用原版榴弹发射器的爆炸预制体/爆炸伤害/音效/震屏，每次命中敌人都炸一次，穿透继续往前飞）
+    //   - 弹匣 5 发（maxAmmo = 5，走原版 StatType.MaxAmmo 管线）
+    //   - 子弹飞行速度初始值和原版十字弩一样（运行时直接抄 CrossbowData.projectileSpeed，不写死）
+    //   - 子弹外形是「尾部更长的菱形」：运行时生成的风筝形（前尖短、尾尖长）贴图，替换掉原版圆形子弹贴图
+    // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
+    // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
+    // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
+    // 所以这里给新枪配了 3 个自己的进化（只改属性、gunData 为空 → 不会把枪换回原版枪），避免 20 级崩。
+    [BepInPlugin(GUID, PluginName, Version)]
+    public class WeaponsPlugin : BaseUnityPlugin
+    {
+        public const string GUID = "com.lmaxrouter.mtd.weapons";
+        public const string PluginName = "LMax Weapons";
+        public const string Version = "1.0.0";
+
+        // ---------------- 爆炸狙击枪数值（想调手感改这里就行） ----------------
+        internal const float SniperDamage = 40f;           // 基础单发伤害（弹速倍率在命中前还会乘上去）
+        internal const float SniperShotCooldown = 0.5f;    // 射击间隔（秒）
+        internal const int SniperMaxAmmo = 5;              // 弹匣容量：5 发
+        internal const float SniperReloadDuration = 1.5f;  // 换弹时间（秒）
+        internal const int SniperNumOfProjectiles = 1;     // 一次射 1 颗
+        internal const float SniperSpread = 0f;            // 散布
+        internal const float SniperKnockback = 4f;         // 击退
+        internal const int SniperBounce = 0;               // 不反弹
+        internal const int SniperPiercing = 2;             // 原生自带穿透 2
+        internal const float SniperInaccuracy = 0f;        // 不精准度（0 = 指哪打哪）
+        internal const float SniperSpeedFallback = 40f;    // 万一读不到十字弩数据时的兜底弹速（原版十字弩实际就是 40）
+
+        // 本地化 key（运行时往 LocalizationSystem 的所有语言字典里塞文本，不动磁盘上的 csv）
+        const string KeyName = "lmax_weapon_sniper_name";
+        const string KeyDesc = "lmax_weapon_sniper_desc";
+        const string KeyEvoSpeed = "lmax_weapon_sniper_evo_speed";
+        const string KeyEvoDamage = "lmax_weapon_sniper_evo_damage";
+        const string KeyEvoPierce = "lmax_weapon_sniper_evo_pierce";
+
+        internal static GunData SniperGun;                       // 运行时拼出来的新枪（全进程唯一，跨标题场景复用）
+        internal static GunData CrossbowGun;                     // 原版十字弩的数据（抄弹速用）
+        internal static GunData RevolverGun;                     // 原版左轮的数据（克隆底子）
+        internal static GunData GrenadeGun;                      // 原版榴弹发射器的数据（抄爆炸预制体/音效/震屏）
+        internal static Sprite SniperIcon;                       // 新枪图标（16x16 像素画，选枪菜单 / 枪身 / Loadout 都用它）
+        internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体
+        internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
+        internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
+        internal static bool Built;                              // 是否已经拼好整套资源
+        static bool localizationPatched;                         // 本地化补丁是否已挂（只需一次）
+
+        internal static WeaponsPlugin Instance;
+        internal static ManualLogSource Log => Instance != null ? Instance.Logger : null;
+
+        void Awake()
+        {
+            Instance = this;
+
+            // 两个 Harmony 补丁：
+            // 1) Gun.GetProjectileRecipe 后置：新枪的伤害 ×（当前弹速 / 基础弹速）
+            // 2) Projectile.OnCollisionEnter2D 后置：新枪的子弹命中敌人后爆一次
+            try
+            {
+                var harmony = new Harmony(GUID);
+                var recipeMethod = AccessTools.Method(typeof(Gun), "GetProjectileRecipe");
+                if (recipeMethod != null)
+                    harmony.Patch(recipeMethod, postfix: new HarmonyMethod(typeof(GunSpeedDamagePatch), nameof(GunSpeedDamagePatch.Postfix)));
+                else
+                    Logger.LogError("[LMaxWeapons] 找不到 Gun.GetProjectileRecipe，弹速增伤补丁没打上");
+
+                var hitMethod = AccessTools.Method(typeof(Projectile), "OnCollisionEnter2D", new[] { typeof(Collision2D) });
+                if (hitMethod != null)
+                    harmony.Patch(hitMethod, postfix: new HarmonyMethod(typeof(ProjectileExplodePatch), nameof(ProjectileExplodePatch.Postfix)));
+                else
+                    Logger.LogError("[LMaxWeapons] 找不到 Projectile.OnCollisionEnter2D，命中爆炸补丁没打上");
+
+                // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
+                if (!localizationPatched)
+                {
+                    var locMethod = AccessTools.Method(typeof(LocalizationSystem), "UpdateDictionaries");
+                    if (locMethod != null)
+                    {
+                        harmony.Patch(locMethod, postfix: new HarmonyMethod(typeof(LocalizationSeedPatch), nameof(LocalizationSeedPatch.Postfix)));
+                        localizationPatched = true;
+                    }
+                    else Logger.LogWarning("[LMaxWeapons] 找不到 LocalizationSystem.UpdateDictionaries，切语言后自定义文本可能丢失");
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxWeapons] Harmony 打补丁失败: " + e);
+            }
+
+            // 常驻监听器：场景加载后往选枪菜单里塞条目 / 注册爆炸对象池
+            var go = new GameObject("LMaxWeapons");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.AddComponent<WeaponInstaller>();
+            Logger.LogMessage("[LMaxWeapons] Awake — 爆炸狙击枪 armed");
+        }
+
+        // ====================================================================================
+        // 一、组装新枪（只在第一次进标题界面时跑一次；资源都放 DontDestroyOnLoad 物体上跨场景保留）
+        // ====================================================================================
+        internal static void EnsureBuilt()
+        {
+            if (Built) return;
+            try
+            {
+                GunData revolver = null, crossbow = null, grenade = null;
+                foreach (var g in Resources.FindObjectsOfTypeAll<GunData>())
+                {
+                    if (g == null) continue;
+                    if (g.name == "RevolverData") revolver = g;
+                    else if (g.name == "CrossbowData") crossbow = g;
+                    else if (g.name == "GrenadeLauncherData") grenade = g;
+                }
+                if (revolver == null || crossbow == null || grenade == null)
+                {
+                    Log?.LogWarning("[LMaxWeapons] 标题界面没找齐原版枪数据（RevolverData/CrossbowData/GrenadeLauncherData），下次场景加载再试");
+                    return;
+                }
+
+                RevolverGun = revolver;
+                CrossbowGun = crossbow;
+                GrenadeGun = grenade;
+
+                // 1) 两张运行时贴图：16x16 像素风狙击枪图标 + 风筝形子弹
+                SniperIcon = BuildIconSprite();
+                Sprite bulletSprite = BuildKiteBulletSprite();
+
+                // 2) 从榴弹发射器的子弹上拿到原版爆炸三件套（爆炸预制体 / 震屏 / 音效）
+                var grenadeEP = grenade.bullet != null ? grenade.bullet.GetComponent<ExplosiveProjectile>() : null;
+                if (grenadeEP != null)
+                {
+                    var epType = typeof(ExplosiveProjectile);
+                    var expField = epType.GetField("explosionPrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var shakeField = epType.GetField("cameraShaker", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var sndField = epType.GetField("soundFX", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var expSrc = expField != null ? expField.GetValue(grenadeEP) as GameObject : null;
+                    ExplosionShaker = shakeField != null ? shakeField.GetValue(grenadeEP) as ExplosionShake2D : null;
+                    ExplosionSound = sndField != null ? sndField.GetValue(grenadeEP) as SoundEffectSO : null;
+                    if (expSrc != null)
+                    {
+                        // 克隆一份爆炸预制体并改名——ObjectPooler 是按名字当 tag 的，不能和原版榴弹的爆炸撞名
+                        ExplosionPrefab = UnityEngine.Object.Instantiate(expSrc);
+                        ExplosionPrefab.name = "PF_ExplosiveSniperExplosion";
+                        UnityEngine.Object.DontDestroyOnLoad(ExplosionPrefab);
+                    }
+                }
+                if (ExplosionPrefab == null)
+                    Log?.LogWarning("[LMaxWeapons] 没拿到原版榴弹的爆炸预制体，命中爆炸会没有视觉效果");
+
+                // 3) 克隆左轮模型 → 换掉动画器/贴图/开火点，做成狙击枪模型
+                GameObject model = BuildSniperModel(revolver.model);
+
+                // 4) 克隆左轮子弹 → 换子弹贴图（尾部更长的菱形）+ 挂标记组件（命中爆炸补丁靠它认人）
+                GameObject bullet = BuildSniperBullet(revolver.bullet, bulletSprite);
+
+                // 5) 本地化文本（枪名 / 描述 / 3 个进化名）
+                RegisterLocalization();
+
+                // 6) 3 个进化（20 级枪械进化菜单用；只加属性，不换枪）
+                var evos = new List<GunEvolution>
+                {
+                    MakeEvolution(KeyEvoSpeed, "LMaxSniperEvo_Speed",
+                        new StatChange { type = StatType.ProjectileSpeed, isFlatMod = false, value = 0.5f }),   // 弹速 +50%（顺带按特性抬伤害）
+                    MakeEvolution(KeyEvoDamage, "LMaxSniperEvo_Damage",
+                        new StatChange { type = StatType.BulletDamage, isFlatMod = false, value = 0.5f }),      // 伤害 +50%
+                    MakeEvolution(KeyEvoPierce, "LMaxSniperEvo_Pierce",
+                        new StatChange { type = StatType.Piercing, isFlatMod = true, flatValue = 2 }),          // 穿透 +2
+                };
+
+                // 7) 克隆左轮 GunData 当底子，把所有字段改成爆炸狙击枪的
+                var gun = UnityEngine.Object.Instantiate(revolver);
+                gun.name = "ExplosiveSniperRifleData";
+                gun.nameStringID = new LocalizedString { key = KeyName };
+                gun.descriptionStringID = new LocalizedString { key = KeyDesc };
+                gun.icon = SniperIcon;
+                gun.model = model;
+                gun.bullet = bullet;
+                gun.damage = SniperDamage;
+                gun.shotCooldown = SniperShotCooldown;
+                gun.maxAmmo = SniperMaxAmmo;
+                gun.reloadDuration = SniperReloadDuration;
+                gun.numOfProjectiles = SniperNumOfProjectiles;
+                gun.spread = SniperSpread;
+                gun.knockback = SniperKnockback;
+                gun.projectileSpeed = crossbow.projectileSpeed > 0f ? crossbow.projectileSpeed : SniperSpeedFallback;   // 弹速 = 原版十字弩
+                gun.bounce = SniperBounce;
+                gun.piercing = SniperPiercing;
+                gun.inaccuracy = SniperInaccuracy;
+                gun.isSummonGun = false;
+                gun.disableManualReload = false;
+                gun.gunshotSFX = crossbow.gunshotSFX != null ? crossbow.gunshotSFX : revolver.gunshotSFX;   // 枪声借用十字弩的
+                gun.reloadSFXOverride = null;
+                gun.gunEvolutions = evos;
+
+                SniperGun = gun;
+                Built = true;
+                Log?.LogMessage("[LMaxWeapons] 爆炸狙击枪组装完成：damage=" + gun.damage + " speed=" + gun.projectileSpeed + " ammo=" + gun.maxAmmo + " pierce=" + gun.piercing);
+            }
+            catch (Exception e)
+            {
+                Log?.LogError("[LMaxWeapons] 组装爆炸狙击枪失败: " + e);
+            }
+        }
+
+        // 16x16 像素画狙击枪图标（配色和原版枪图标一致：深紫描边 / 青绿枪身 / 奶油高光；枪口朝右）
+        static readonly string[] IconRows =
+        {
+            "................",
+            "................",
+            "....######......",
+            "...#cccccc#.....",
+            "...#tttttt#.....",
+            "....##tt##......",
+            ".###########....",
+            "#tttccccccccc#..",
+            "#ttt#tttttttt#..",
+            "#tt#.#tttt####..",
+            ".##..#ttt#......",
+            ".....#tt#.......",
+            ".....##.........",
+            "................",
+            "................",
+            "................",
+        };
+
+        static Sprite BuildIconSprite()
+        {
+            const int N = 16;
+            Color32 dark = new Color32(39, 32, 48, 255);    // #272030 描边
+            Color32 teal = new Color32(61, 85, 85, 255);    // #3D5555 枪身
+            Color32 cream = new Color32(245, 214, 193, 255); // #F5D6C1 高光
+            Color32 clear = new Color32(0, 0, 0, 0);
+            var px = new Color32[N * N];
+            for (int row = 0; row < N; row++)
+            {
+                string line = IconRows[row];
+                for (int col = 0; col < N; col++)
+                {
+                    char c = line[col];
+                    Color32 v = c == '#' ? dark : c == 't' ? teal : c == 'c' ? cream : clear;
+                    // ASCII 第 0 行是图案顶部；Unity Texture2D 第 0 行在底部 → 上下翻转
+                    px[(N - 1 - row) * N + col] = v;
+                }
+            }
+            var tex = new Texture2D(N, N, TextureFormat.RGBA32, false) { name = "T_ExplosiveSniperRifle", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            tex.SetPixels32(px);
+            tex.Apply(false, false);
+            var spr = Sprite.Create(tex, new Rect(0, 0, N, N), new Vector2(0.5f, 0.5f), 16f);   // 16 PPU → 1x1 世界单位，和原版 Still 贴图一致
+            spr.name = "T_ExplosiveSniperRifle";
+            return spr;
+        }
+
+        // 「尾部更长的菱形」子弹贴图：白色（颜色由 SpriteRenderer.color 上色，跟原版子弹一样吃奶油色），
+        // 形状是风筝形：右端是短尖（弹头），左端是长尖（尾巴），最宽处靠前 → 尾段明显比头段长。
+        static Sprite BuildKiteBulletSprite()
+        {
+            const int W = 128, H = 48;
+            float cy = (H - 1) * 0.5f;
+            float xWide = (W - 1) * 0.64f;   // 最宽处的 x：0.64 → 尾长 ≈ 81px、头长 ≈ 46px（尾巴更长）
+            var px = new Color32[W * H];
+            for (int y = 0; y < H; y++)
+            {
+                for (int x = 0; x < W; x++)
+                {
+                    // 顶点：尾尖(0, cy) / 上下角(xWide, 0 和 H-1) / 前尖(W-1, cy)
+                    float half = x <= xWide ? cy * (x / xWide) : cy * ((W - 1 - x) / (W - 1 - xWide));
+                    float d = Mathf.Abs(y - cy) - half;      // <= 0 在形状内
+                    float a = Mathf.Clamp01(0.5f - d);       // 1px 抗锯齿边缘
+                    px[y * W + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+                }
+            }
+            var tex = new Texture2D(W, H, TextureFormat.RGBA32, false) { name = "T_ExplosiveSniperBullet", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            tex.SetPixels32(px);
+            tex.Apply(false, false);
+            // 64 PPU → 2 x 0.75 世界单位；原版子弹 Sprite 子节点 localScale=0.1 → 实际 0.2 x 0.075，长度和原版圆形子弹直径相同（0.2）
+            var spr = Sprite.Create(tex, new Rect(0, 0, W, H), new Vector2(0.5f, 0.5f), 64f);
+            spr.name = "T_ExplosiveSniperBullet";
+            return spr;
+        }
+
+        // 克隆左轮模型：去掉 Animator（否则开枪动画会把贴图换回左轮帧），枪身贴图换成狙击枪图标，开火点前移对准枪口
+        static GameObject BuildSniperModel(GameObject revolverModel)
+        {
+            var go = UnityEngine.Object.Instantiate(revolverModel);
+            go.name = "PF_ExplosiveSniperRifle";
+            UnityEngine.Object.DontDestroyOnLoad(go);
+
+            var anim = go.GetComponentInChildren<Animator>(true);
+            if (anim != null) UnityEngine.Object.Destroy(anim);
+
+            var gunSprite = go.transform.Find("GunSprite");
+            if (gunSprite != null)
+            {
+                var sr = gunSprite.GetComponent<SpriteRenderer>();
+                if (sr != null)
+                {
+                    sr.sprite = SniperIcon;
+                    sr.color = Color.white;
+                }
+                gunSprite.localPosition = new Vector3(0.3f, 0f, 0f);
+            }
+            var firepoint = go.transform.Find("Firepoint");
+            if (firepoint != null) firepoint.localPosition = new Vector3(0.68f, 0f, 0f);   // 图标枪口在 +0.68 左右，枪口火焰对齐这里
+            go.SetActive(true);
+            return go;
+        }
+
+        // 克隆左轮子弹：换 Sprite 贴图 + 挂 SniperBulletMarker 标记
+        static GameObject BuildSniperBullet(GameObject revolverBullet, Sprite kiteSprite)
+        {
+            var go = UnityEngine.Object.Instantiate(revolverBullet);
+            go.name = "PF_ExplosiveSniperProjectile";   // ObjectPooler 的 tag 直接用 bullet.name，必须唯一
+            UnityEngine.Object.DontDestroyOnLoad(go);
+
+            var spriteT = go.transform.Find("Sprite");
+            if (spriteT != null)
+            {
+                var sr = spriteT.GetComponent<SpriteRenderer>();
+                if (sr != null) sr.sprite = kiteSprite;   // 颜色保持原版子弹的奶油色
+            }
+            go.AddComponent<SniperBulletMarker>();
+            go.SetActive(true);
+            return go;
+        }
+
+        // 造一个 GunEvolution：icon 用新枪图标，nameStrID 走本地化 key，statChanges 给进化效果，effects 空数组，gunData 留空（不换枪）
+        static GunEvolution MakeEvolution(string nameKey, string assetName, params StatChange[] changes)
+        {
+            var evo = ScriptableObject.CreateInstance<GunEvolution>();
+            evo.name = assetName;
+            evo.icon = SniperIcon;
+            var t = typeof(GunEvolution);
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
+            t.GetField("nameStrID", F).SetValue(evo, new LocalizedString { key = nameKey });
+            t.GetField("desStrID", F).SetValue(evo, new LocalizedString { key = nameKey + "_desc" });
+            t.GetField("gunData", F).SetValue(evo, null);
+            t.GetField("statChanges", F).SetValue(evo, changes);
+            t.GetField("effects", F).SetValue(evo, new PerkEffect[0]);   // 必须是空数组而不是 null：Apply 里会取 effects.Length
+            return evo;
+        }
+
+        // 往 LocalizationSystem 所有语言的字典里塞文本（简体/繁体用中文，其余语言用英文），不动磁盘。
+        // 注意：游戏切换语言时 LocalizationSystem.UpdateDictionaries() 会整份重建所有语言的字典，把这里塞的 key 冲掉；
+        // 所以别处还挂了 UpdateDictionaries 的后置补丁（LocalizationSeedPatch），字典重建后立刻重新塞一遍。
+        static void RegisterLocalization()
+        {
+            try
+            {
+                // 先触发一次初始化（isInit 为 false 时 Init 会重建字典，必须赶在塞文本之前）
+                LocalizationSystem.GetLocalizedValue(KeyName);
+                SeedLocalizationKeys();
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 注册本地化文本失败: " + e);
+            }
+        }
+
+        // 真正把自定义词条写进所有语言的字典；可重复调用（字典被重建后由补丁再次调用）
+        internal static void SeedLocalizationKeys()
+        {
+            try
+            {
+                foreach (var f in typeof(LocalizationSystem).GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (!f.Name.StartsWith("localized", StringComparison.Ordinal)) continue;
+                    var dict = f.GetValue(null) as IDictionary;
+                    if (dict == null) continue;
+                    bool chinese = f.Name == "localizedCH" || f.Name == "localizedTC";
+                    dict[KeyName] = chinese ? "爆炸狙击枪" : "Explosive Sniper Rifle";
+                    dict[KeyDesc] = chinese
+                        ? "子弹飞得越快，伤害越高；命中敌人时爆炸。自带穿透 2，弹匣 5 发。"
+                        : "The faster the bullet flies, the more damage it deals. Explodes on hit. Innately pierces 2. 5-round magazine.";
+                    dict[KeyEvoSpeed] = chinese ? "极速膛线" : "Hyper Rifling";
+                    dict[KeyEvoSpeed + "_desc"] = chinese
+                        ? "弹速 +50%（子弹飞得更快，伤害也随之提高）"
+                        : "Projectile speed +50% (faster bullets also deal more damage).";
+                    dict[KeyEvoDamage] = chinese ? "高爆装药" : "High-Explosive Charge";
+                    dict[KeyEvoDamage + "_desc"] = chinese ? "伤害 +50%" : "Damage +50%.";
+                    dict[KeyEvoPierce] = chinese ? "贯穿弹芯" : "Piercing Core";
+                    dict[KeyEvoPierce + "_desc"] = chinese ? "穿透 +2" : "Piercing +2.";
+                }
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 写入本地化文本失败: " + e);
+            }
+        }
+
+        // ====================================================================================
+        // 二、把新枪塞进选枪菜单（GunMenu：克隆一个已解锁的十字弩条目追加到 Buttons 末尾）
+        // ====================================================================================
+        internal static void InjectIntoGunMenu()
+        {
+            try
+            {
+                if (!Built || SniperGun == null) return;
+                TitleScreenController tsc = null;
+                foreach (var t in Resources.FindObjectsOfTypeAll<TitleScreenController>())
+                {
+                    if (t != null && t.gameObject.scene.IsValid()) { tsc = t; break; }
+                }
+                if (tsc == null) return;
+                var gm = tsc.gunMenu;
+                if (gm == null) return;
+
+                // 反射拿 Menu.entries（List<ButtonExtension>）和 DataListMenu<GunData>.dataUIs（List<DataUI<GunData>>）
+                var entriesField = FindField(typeof(flanne.UIExtensions.Menu), "entries");
+                var dataUIsField = FindField(typeof(GunMenu), "dataUIs");
+                if (entriesField == null || dataUIsField == null) { Log?.LogWarning("[LMaxWeapons] 找不到 GunMenu 的 entries/dataUIs 字段"); return; }
+                var entries = entriesField.GetValue(gm) as IList;
+                var dataUIs = dataUIsField.GetValue(gm) as IList;
+                if (entries == null || dataUIs == null) return;
+
+                // 已经注入过（同一次标题场景里重复调用）就不重复加
+                var defaultDataField = FindField(typeof(DataUI<GunData>), "defaultData");
+                int templateIndex = -1;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var comp = entries[i] as Component;
+                    var ui = comp != null ? comp.GetComponent<GunIconUI>() : null;
+                    if (ui == null) continue;
+                    var dd = defaultDataField?.GetValue(ui) as GunData;
+                    if (dd == SniperGun) return;                 // 已经有我们的条目了
+                    if (dd == CrossbowGun) templateIndex = i;    // 优先克隆已解锁的十字弩条目
+                }
+                if (templateIndex < 0) templateIndex = 0;        // 兜底克隆第一个（左轮）
+
+                var templateComp = entries[templateIndex] as Component;
+                if (templateComp == null) return;
+                Transform buttons = gm.transform.Find("Buttons");
+                if (buttons == null) buttons = gm.transform;
+
+                // 克隆条目（Instantiate 会立刻跑 Awake：ButtonExtension 自己绑好 Button.onClick，GunIconUI 先拿默认数据）
+                GameObject clone = UnityEngine.Object.Instantiate(templateComp.gameObject);
+                clone.name = "ExplosiveSniper";
+                clone.transform.SetParent(buttons, false);
+                clone.transform.SetAsLastSibling();
+                clone.SetActive(true);
+
+                // 去掉 Unlockable：
+                // 注意注入时机在 TitleScreenController.Start（gunUnlocker.LoadData）之前，此刻克隆源十字弩还处在
+                // 预制体的「未解锁」外观（UnlockButton 激活、锁图标显示、按钮不可点），直接删组件会把这套锁定外观永久留下。
+                // 所以先调用它自己的 Unlock() 把解锁外观/可交互状态恢复正常，再删掉组件（它不在 unlockables 数组里，留着没意义）。
+                var unlockable = clone.GetComponent<Unlockable>();
+                if (unlockable != null)
+                {
+                    unlockable.Unlock();
+                    UnityEngine.Object.Destroy(unlockable);
+                }
+
+                // 去掉克隆来的「战绩星星」子物体（原本显示的是十字弩的通关记录，对不上新枪）
+                for (int i = clone.transform.childCount - 1; i >= 0; i--)
+                {
+                    var ch = clone.transform.GetChild(i);
+                    if (ch.name.EndsWith("Victories", StringComparison.Ordinal)) UnityEngine.Object.Destroy(ch.gameObject);
+                }
+
+                // 锁定图标 / 解锁按钮再保险关一次（Unlock() 已经关过，防止克隆源状态差异）
+                foreach (var img in clone.GetComponentsInChildren<Image>(true))
+                {
+                    if (img.name == "LockSprite") img.enabled = false;
+                }
+                var unlockBtnT = clone.transform.Find("UnlockButton");
+                if (unlockBtnT != null) unlockBtnT.gameObject.SetActive(false);
+
+                // 换菜单图标：LoadoutItem 的 Image 就是选枪界面格子里显示的那张枪图
+                var loadoutItem = clone.transform.Find("LoadoutItem");
+                var loadoutImg = loadoutItem != null ? loadoutItem.GetComponent<Image>() : null;
+                if (loadoutImg != null)
+                {
+                    loadoutImg.sprite = SniperIcon;
+                    loadoutImg.color = Color.white;
+                }
+
+                // 把条目的数据换成新枪
+                var gunIconUI = clone.GetComponent<GunIconUI>();
+                if (gunIconUI != null)
+                {
+                    defaultDataField?.SetValue(gunIconUI, SniperGun);
+                    gunIconUI.Set(SniperGun);
+                    dataUIs.Add(gunIconUI);
+                }
+                var buttonExt = clone.GetComponent<ButtonExtension>();
+                if (buttonExt != null) entries.Add(buttonExt);
+
+                // 新条目下标（只用于日志；选枪菜单本身不把选枪下标写进 PlayerPrefs，无需做下标恢复）
+                int newIndex = entries.Count - 1;
+
+                Log?.LogMessage("[LMaxWeapons] 已把「爆炸狙击枪」注入选枪菜单，条目下标 " + newIndex + "，共 " + entries.Count + " 把枪");
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 注入选枪菜单失败: " + e);
+            }
+        }
+
+        // 每个场景加载后都把爆炸预制体注册进对象池（ObjectPooler.AddObject 遇到同名 tag 会直接 return，幂等）
+        internal static void EnsureExplosionPool()
+        {
+            try
+            {
+                if (ExplosionPrefab == null) return;
+                var op = ObjectPooler.SharedInstance;
+                if (op == null) return;
+                op.AddObject(ExplosionPrefab.name, ExplosionPrefab, 50, true);
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 注册爆炸对象池失败: " + e);
+            }
+        }
+
+        // ====================================================================================
+        // 三、命中爆炸：原版 Projectile.OnCollisionEnter2D 结算完直伤后，给我们的子弹补一次爆炸
+        //     （复刻 ExplosiveProjectile.SpawnExplosive：拿池里的爆炸物体，设伤害=子弹当前伤害、
+        //      位置=子弹当前位置、缩放=子弹大小，激活，震屏 + 音效 + ProjExplodeEvent 通知）
+        // ====================================================================================
+        internal static void SpawnExplosion(Projectile proj)
+        {
+            if (proj == null || ExplosionPrefab == null) return;
+            var op = ObjectPooler.SharedInstance;
+            if (op == null) return;
+            op.AddObject(ExplosionPrefab.name, ExplosionPrefab, 50, true);   // 幂等；兼容对象池随场景重建
+            var go = op.GetPooledObject(ExplosionPrefab.name);
+            if (go == null) return;
+
+            var harmful = go.GetComponent<Harmful>();
+            if (harmful != null) harmful.damageAmount = Mathf.FloorToInt(proj.damage);
+
+            float s = proj.transform.localScale.x;
+            if (s <= 0f) s = 1f;
+            go.transform.position = proj.transform.position;
+            go.transform.localScale = new Vector3(s, s, 1f);
+            go.SetActive(true);
+
+            if (ExplosionShaker != null) ExplosionShaker.Shake();
+            if (ExplosionSound != null) ExplosionSound.Play(null);
+            if (!proj.isSecondary) NotificationExtensions.PostNotification(proj, ExplosiveProjectile.ProjExplodeEvent);
+        }
+
+        static FieldInfo FindField(Type type, string name)
+        {
+            while (type != null)
+            {
+                var f = type.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                if (f != null) return f;
+                type = type.BaseType;
+            }
+            return null;
+        }
+    }
+
+    // 场景加载监听：标题场景 → 组装并注入选枪菜单；任何场景 → 确保爆炸对象池已注册
+    public class WeaponInstaller : MonoBehaviour
+    {
+        void Awake()
+        {
+            SceneManager.sceneLoaded += OnSceneLoaded;
+        }
+
+        void OnDestroy()
+        {
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+        }
+
+        void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            try
+            {
+                if (scene.buildIndex == 0)   // level0 = 标题界面场景
+                {
+                    WeaponsPlugin.EnsureBuilt();
+                    WeaponsPlugin.InjectIntoGunMenu();
+                }
+                WeaponsPlugin.EnsureExplosionPool();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] OnSceneLoaded failed: " + e);
+            }
+        }
+    }
+
+    // 挂在爆炸狙击枪子弹上的标记组件：命中爆炸补丁靠 GetComponent<SniperBulletMarker>() 认出「这是我们的子弹」
+    public sealed class SniperBulletMarker : MonoBehaviour
+    {
+    }
+
+    // 补丁 1：爆炸狙击枪的武器特性——子弹飞行速度越快，伤害越高。
+    // 在 Gun.GetProjectileRecipe 之后把 recipe.damage 乘以 (当前弹速 / 基础弹速)：
+    //   基础弹速 = GunData.projectileSpeed（出生时抄的原版十字弩弹速，即 40）
+    //   当前弹速 = recipe.projectileSpeed（已经过 StatType.ProjectileSpeed 各种升级修正后的结果）
+    // 所以不拿任何弹速加成时倍率正好 ×1；弹速翻倍 → 伤害翻倍；被减速也会相应变低。
+    internal static class GunSpeedDamagePatch
+    {
+        public static void Postfix(Gun __instance, ProjectileRecipe __result)
+        {
+            try
+            {
+                if (__instance == null || __result == null) return;
+                var data = __instance.gunData;
+                if (!ReferenceEquals(data, WeaponsPlugin.SniperGun) || data == null) return;
+                float baseSpeed = data.projectileSpeed;
+                if (baseSpeed <= 0f || __result.projectileSpeed <= 0f) return;
+                __result.damage *= __result.projectileSpeed / baseSpeed;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] GunSpeedDamagePatch failed: " + e);
+            }
+        }
+    }
+
+    // 补丁 2：爆炸狙击枪的子弹命中敌人后爆炸。
+    // 原版 Projectile.OnCollisionEnter2D 先对 Health 结算直伤/事件/穿透计数，结束后我们在这里补一次爆炸。
+    // 只在撞到带 Health 的目标（敌人）时炸；每次命中都炸（穿透 2 → 最多穿过 3 个目标，每个都炸一次）。
+    internal static class ProjectileExplodePatch
+    {
+        // 注意参数名必须和原版一致（原版签名是 OnCollisionEnter2D(Collision2D other)），Harmony 按参数名注入
+        public static void Postfix(Projectile __instance, Collision2D other)
+        {
+            try
+            {
+                if (__instance == null || other == null) return;
+                if (__instance.GetComponent<SniperBulletMarker>() == null) return;   // 不是我们的子弹
+                if (other.gameObject.GetComponent<Health>() == null) return;         // 只对敌人爆炸
+                WeaponsPlugin.SpawnExplosion(__instance);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] ProjectileExplodePatch failed: " + e);
+            }
+        }
+    }
+
+    // 补丁 3：切换语言时原版 LocalizationSystem.UpdateDictionaries() 会整份替换所有语言的字典，
+    // 把本模组塞进去的自定义文本冲掉；这里在它跑完后立刻补种回去（只在资源已组装后生效，幂等）。
+    internal static class LocalizationSeedPatch
+    {
+        public static void Postfix()
+        {
+            try
+            {
+                if (!WeaponsPlugin.Built) return;
+                WeaponsPlugin.SeedLocalizationKeys();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] LocalizationSeedPatch failed: " + e);
+            }
+        }
+    }
+}

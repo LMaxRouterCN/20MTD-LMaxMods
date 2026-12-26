@@ -21,6 +21,9 @@
     <Reference Include="Unity.InputSystem"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.TextMeshPro"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <!-- LMaxWeapons 用：Animator（枪模型动画器）、AudioSource（爆炸音效 SoundEffectSO.Play(null) 签名需要） -->
+    <Reference Include="UnityEngine.AnimationModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 </Project>
