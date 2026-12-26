@@ -59,6 +59,9 @@ namespace LMaxWeapons
 //     之前只把原版 HarmfulOnContact 禁用，它仍会每次碰撞额外扣 50 血（还带受击事件），把径向伤害曲线盖住；
 //     现在给 M.A.D.M.A.N. 单独克隆一份爆炸模板并直接移除 HarmfulOnContact（独立对象池），狙击枪模板保持原样，
 //     两种伤害模式不再共用同一批池对象，也不靠 enabled 开关屏蔽物理回调
+// 1.1.4：修复 M.A.D.M.A.N. 会炸死玩家自己的问题：
+//     原版 PF_GrenadeExplosion 的 tag 是 HarmfulToPlayer，玩家 PlayerHealth 碰到带这个 tag 的碰撞体就会掉 1 血（原版手雷自伤就靠它）；
+//     M.A.D.M.A.N. 的波从玩家脚下起爆，专用爆炸模板改为 Untagged，玩家碰撞检测直接忽略（敌方照常吃 MadmanExplosionDamage 曲线）
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -68,7 +71,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.3";
+        public const string Version = "1.1.4";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -267,6 +270,9 @@ namespace LMaxWeapons
                         MadmanExplosionPrefab.SetActive(false);
                         foreach (var harmful in MadmanExplosionPrefab.GetComponentsInChildren<Harmful>(true))
                             UnityEngine.Object.DestroyImmediate(harmful);
+                        // 1.1.4：原版爆炸 tag 是 HarmfulToPlayer，会被玩家 PlayerHealth 撞到扣血（原版手雷自伤）；
+                        // M.A.D.M.A.N. 的波从玩家脚下起爆，改成 Untagged 让玩家碰撞检测忽略它，彻底不自伤。
+                        MadmanExplosionPrefab.tag = "Untagged";
                         MadmanExplosionPrefab.AddComponent<MadmanExplosionDamage>();
                         UnityEngine.Object.DontDestroyOnLoad(MadmanExplosionPrefab);
                     }
