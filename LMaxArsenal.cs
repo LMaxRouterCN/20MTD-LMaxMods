@@ -17,7 +17,7 @@ using UnityEngine.UI;
 
 namespace LMaxArsenal
 {
-    [BepInPlugin(GUID, "LMax Arsenal", "2.1.4")]
+    [BepInPlugin(GUID, "LMax Arsenal", "2.1.5")]
     public class ArsenalPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.arsenal";
@@ -777,11 +777,11 @@ namespace LMaxArsenal
             slide.from = new Vector2(slide.to.x, -(sh + 12f));
 
             // 标题 + 关闭 + 导出（顶栏）
-            var title = MakeText("title", win.transform, Font, 26, new Rect(12, 8, 380, 34), TextAlignmentOptions.Left);
+            var title = MakeText("title", win.transform, Font, 30, new Rect(12, 4, 420, 42), TextAlignmentOptions.Left);
             title.text = "<b>升级图鉴</b>  <size=60%><color=#a8a29a>F1 开关 · 滚轮翻页</color></size>";
-            var closeBtn = MakeButton("close", win.transform, new Rect(W - 96, 8, 84, 34), "关闭", font: Font);
+            var closeBtn = MakeButton("close", win.transform, new Rect(W - 100, 6, 88, 36), "关闭", font: Font);
             closeBtn.onClick.AddListener(Toggle);
-            var exportBtn = MakeButton("export", win.transform, new Rect(W - 204, 8, 100, 34), "导出MD", font: Font);
+            var exportBtn = MakeButton("export", win.transform, new Rect(W - 212, 6, 104, 36), "导出MD", font: Font);
             exportBtn.onClick.AddListener(ExportMd);
 
             // 滚动区：顶 52 起、底留 12
@@ -846,9 +846,9 @@ namespace LMaxArsenal
 
         static float AddTextRow(string rich, float y, float gapAfter = 6f)
         {
-            var txt = MakeText("row", ContentRt.transform, Font, 15, new Rect(4, y, RowW - 8, 10), TextAlignmentOptions.TopLeft);
+            var txt = MakeText("row", ContentRt.transform, Font, 18, new Rect(4, y, RowW - 8, 10), TextAlignmentOptions.TopLeft);
             txt.text = rich;
-            float h = Mathf.Max(18f, txt.preferredHeight + 4f);
+            float h = Mathf.Max(24f, txt.preferredHeight + 6f);
             txt.rectTransform.sizeDelta = new Vector2(RowW - 8, h);
             return y + h + gapAfter;
         }
@@ -857,19 +857,41 @@ namespace LMaxArsenal
         {
             var rowRt = NewRect("entry", ContentRt.transform, new Rect(2, y, RowW, 10));
             // 图标槽：icon 为空也留位占行，行不塌
-            var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 3, 30, 30));
+            var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 4, 38, 38));
             var img = iconRt.gameObject.AddComponent<Image>();
             img.raycastTarget = false;
             if (p.icon != null) { img.sprite = p.icon; img.preserveAspect = true; }
             else img.color = new Color(1f, 1f, 1f, 0.06f);
 
-            float tw = RowW - 44;
-            var txt = MakeText("txt", rowRt.transform, Font, 15, new Rect(42, 2, tw, 10), TextAlignmentOptions.TopLeft);
-            txt.text = CodexData.EntryText(p);
-            float h = Mathf.Max(38f, txt.preferredHeight + 8f);
+            float tw = RowW - 52;
+            var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(50, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            txt.text = FixSymbols(CodexData.EntryText(p));
+            float h = Mathf.Max(50f, txt.preferredHeight + 12f);
             rowRt.sizeDelta = new Vector2(RowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
             return y + h + 6f;
+        }
+
+        // 主字体 Lantern 是像素字体，+ % 这类运算符字形只有 8~9px 而且贴在字顶，
+        // 小字号下看着缺胳膊少腿；换成全角形交给中文回退字体（Noto Sans）渲染，跟汉字同高同基线
+        static string FixSymbols(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            var sb = new StringBuilder(s.Length + 8);
+            bool inTag = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '<') inTag = true;
+                else if (c == '>') inTag = false;
+                if (!inTag)
+                {
+                    if (c == '+') { sb.Append('＋'); continue; }
+                    if (c == '%') { sb.Append('％'); continue; }
+                }
+                sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         static void ExportMd()
@@ -913,6 +935,8 @@ namespace LMaxArsenal
             tmp.alignment = align;
             tmp.color = new Color(0.92f, 0.88f, 0.82f);
             tmp.raycastTarget = false;
+            tmp.overflowMode = TextOverflowModes.Overflow; // 别让行框把 + × 这类字形裁掉
+            tmp.extraPadding = true;
             return tmp;
         }
 
@@ -924,7 +948,7 @@ namespace LMaxArsenal
             var btn = rt.gameObject.AddComponent<Button>();
             var labelRt = NewRect("label", rt, new Rect(0, 0, rect.width, rect.height));
             var tmp = labelRt.gameObject.AddComponent<TextMeshProUGUI>();
-            tmp.font = font; tmp.fontSize = 16; tmp.alignment = TextAlignmentOptions.Center;
+            tmp.font = font; tmp.fontSize = 18; tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = new Color(0.95f, 0.9f, 0.8f); tmp.text = label;
             return btn;
         }
