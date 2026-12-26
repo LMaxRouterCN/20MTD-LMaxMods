@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using BepInEx;
 using flanne;
+using flanne.Core;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
@@ -21,7 +22,7 @@ namespace SimpleHealthBars
     {
         public const string GUID = "com.lmaxrouter.mtd.simplehealthbars";
         public const string PluginName = "Simple Health Bars";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
 
         internal void Awake()
         {
@@ -37,9 +38,9 @@ namespace SimpleHealthBars
     // 血条图层：一块常驻 Overlay Canvas + 每帧刷新
     internal sealed class HealthBarLayer : MonoBehaviour
     {
-        // 压在世界之上、所有 UI 之下：ScreenSpaceOverlay Canvas 永远画在场景相机之后，
-// sortingOrder 只决定它和别的 Overlay Canvas 的先后。游戏 UI（升级选卡、ESC 菜单、HUD）都是默认 0，这里取负数垫在它们下面，
-// 所以血条不会盖到升级选择界面之类的弹窗上（1.0.0 用 500 会浮在选卡 UI 上面）。
+        // 压在世界之上：ScreenSpaceOverlay Canvas 永远画在场景相机之后，sortingOrder 只决定它和别的 Overlay Canvas 的先后。
+        // 实测把 sortingOrder 降到 -100 也压不到游戏 UI 下面（游戏 UI 不是普通 0 序 Overlay，大概是相机空间 Canvas 或更小的排序值），
+        // 所以防盖 UI 靠的是 LateUpdate 里「只在 CombatState 画、其它状态整套收起」，这里的负数只是尽量垫底。
         const int SortingOrder = -100;
         const float BarHeight = 6f;     // 血条高度（屏幕像素）
         const float WidthRatio = 0.8f;  // 血条宽度 = 敌人精灵宽（换算成屏幕像素）× 该比例
@@ -51,6 +52,7 @@ namespace SimpleHealthBars
 
         Canvas canvas;
         readonly List<Bar> bars = new List<Bar>();   // 对象池：第 i 个敌人复用第 i 条
+        GameController gameController;               // 缓存，场景切走销毁后自动重找
 
         sealed class Bar
         {
@@ -74,8 +76,15 @@ namespace SimpleHealthBars
                     ? AiComponentsField.GetValue(null) as List<AIComponent>
                     : null;
 
+                // 只在正常战斗状态（CombatState）画血条：升级选卡是 PowerupMenuState、ESC 暂停是 PauseState、
+                // 宝箱 / 恶魔交易 / 武器进化也各有各的状态。
+                // 血条层是 ScreenSpaceOverlay Canvas，实测 sortingOrder 调到 -100 仍然排在游戏 UI 上面
+                //（1.0.1 的改法无效），所以改成按游戏状态整套显示/隐藏：当前状态不是 CombatState 时直接跳到下面的隐藏循环。
+                if (gameController == null) gameController = UnityEngine.Object.FindObjectOfType<GameController>();
+                bool inCombat = gameController != null && gameController.CurrentState is CombatState;
+
                 int used = 0;
-                if (cam != null && list != null)
+                if (inCombat && cam != null && list != null)
                 {
                     float sf = canvas.scaleFactor > 0f ? canvas.scaleFactor : 1f;
                     for (int i = 0; i < list.Count; i++)

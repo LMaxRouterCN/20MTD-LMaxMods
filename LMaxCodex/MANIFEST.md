@@ -1,4 +1,4 @@
-# LMax Codex（1.4.3）· 升级图鉴
+# LMax Codex（1.4.4）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.4.3：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
+| `LMaxCodex.dll` | 模组本体 1.4.4：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,12 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.4.4（相对 1.4.3）改了什么
+
+- **真正修掉「准星还是显示在升级图鉴下面」**：实测抓数据发现，游戏的真准星 `Canvas/ShootingCursor/CursorImage` 挂在 ScreenSpaceCamera 画布上（相机 `UICam`，CanvasScaler 的 scaleFactor=2.4，画布矩形 800x450 对到 1920x1080），那个画布 RectTransform 的缩放是 0。1.4.0 起 `CursorGhost` 用 `rect.size * |lossyScale|` 得到 0×0 的幽灵，又直接抄 `t.position` 世界坐标 (-2.5,-4.5)，所以副本既零尺寸又不在准星位置，等于没有——图鉴一开（32760）就把游戏自己的准星盖住了
+- 现在 `CursorGhost.LateUpdate` 改走**屏幕像素投影**：把真准星的 pivot 和三条边的角点用 `t.TransformPoint` → `RectTransformUtility.WorldToScreenPoint(canvas.worldCamera, ...)` 换算成屏幕像素，取 pivot 的屏幕点、两条边在屏幕上的像素长度和倾角，再用 `ScreenPointToWorldPointInRectangle` 落进常驻准星层（Overlay，无 CanvasScaler，1 单位 = 1 像素，世界坐标即屏幕像素）。实测幽灵尺寸 38.4×38.4 像素、位置与鼠标完全重合，图鉴打开时红圈准星清楚画在窗口之上
+- 精灵/颜色/preserveAspect/type/fillAmount 照抄逻辑不变；真准星隐藏（非战斗场景）时副本跟着隐藏
 
 ## 1.4.3（相对 1.4.2）改了什么
 

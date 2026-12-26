@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.4.3")]
+    [BepInPlugin(GUID, "LMax Codex", "1.4.4")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.4.3";
+        public const string Version = "1.4.4";
 
         internal void Awake()
         {
@@ -485,12 +485,36 @@ namespace LMaxCodex
                     }
                     if (!Target.gameObject.activeSelf) Target.gameObject.SetActive(true);
 
-                    // 先摆 pivot / 尺寸 / 旋转，最后抄世界坐标（RectTransform.position 指 pivot 点的世界位置）
+                    // 把真准星「在屏幕上实际画出来的像素几何」投影到本层：
+                    // 真准星 Canvas/ShootingCursor/CursorImage 挂在 ScreenSpaceCamera 画布上（UICam，CanvasScaler scaleFactor=2.4，
+                    // 画布矩形 800x450 → 1920x1080），那个画布 RectTransform 的缩放是 0；
+                    // 以前直接抄 t.lossyScale 得到 0×0 的幽灵、抄 t.position 得到世界坐标 (-2.5,-4.5)，幽灵既零尺寸又不在准星位置上，
+                    // 所以图鉴一开就把真准星遮住。这里改走屏幕像素：pivot 用 WorldToScreenPoint，宽高/旋转取两条边在屏幕上的像素长度与倾角，
+                    // 再落到本层 Overlay 画布（无 CanvasScaler，1 单位 = 1 像素，世界坐标即屏幕像素）。
+                    var srcCanvas = t.GetComponentInParent<Canvas>();
+                    Camera cam = null;
+                    if (srcCanvas != null && srcCanvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                        cam = srcCanvas.worldCamera != null ? srcCanvas.worldCamera : Camera.main;
+                    Vector3 spPivot = RectTransformUtility.WorldToScreenPoint(cam, t.TransformPoint(Vector3.zero));   // RectTransform 本地原点 = pivot 点
+                    Vector3 spMin = RectTransformUtility.WorldToScreenPoint(cam, t.TransformPoint(new Vector3(t.rect.xMin, t.rect.yMin, 0f)));
+                    Vector3 spX = RectTransformUtility.WorldToScreenPoint(cam, t.TransformPoint(new Vector3(t.rect.xMax, t.rect.yMin, 0f)));
+                    Vector3 spY = RectTransformUtility.WorldToScreenPoint(cam, t.TransformPoint(new Vector3(t.rect.xMin, t.rect.yMax, 0f)));
+                    float w = (spX - spMin).magnitude;   // 屏幕像素宽
+                    float h = (spY - spMin).magnitude;   // 屏幕像素高
+                    float angle = Mathf.Atan2(spX.y - spMin.y, spX.x - spMin.x) * Mathf.Rad2Deg;   // 屏幕空间倾角
+                    var parentRt = Target.parent as RectTransform;
+                    Vector3 worldPos;
+                    if (parentRt == null || w <= 0.01f || h <= 0.01f
+                        || !RectTransformUtility.ScreenPointToWorldPointInRectangle(parentRt, spPivot, null, out worldPos))
+                    {
+                        if (Target.gameObject.activeSelf) Target.gameObject.SetActive(false);
+                        return;
+                    }
+                    // pivot 沿用真准星的（旋转围绕同一个支点），尺寸/角度/位置都用屏幕像素结果
                     Target.pivot = t.pivot;
-                    Vector3 ls = t.lossyScale;
-                    Target.sizeDelta = Vector2.Scale(t.rect.size, new Vector2(Mathf.Abs(ls.x), Mathf.Abs(ls.y)));
-                    Target.rotation = t.rotation;
-                    Target.position = t.position;
+                    Target.sizeDelta = new Vector2(w, h);
+                    Target.localEulerAngles = new Vector3(0f, 0f, angle);
+                    Target.position = worldPos;
 
                     TargetImage.sprite = srcImg.sprite;
                     TargetImage.color = srcImg.color;
