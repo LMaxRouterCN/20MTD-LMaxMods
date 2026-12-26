@@ -7,6 +7,8 @@ using System.Text;
 using BepInEx;
 using HarmonyLib;
 using flanne;
+using flanne.PerkSystem;
+using flanne.PerkSystem.Triggers;
 using flanne.UIExtensions;
 using MenuBase = flanne.UIExtensions.Menu;
 using TMPro;
@@ -16,10 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.0.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.1.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
+        public const string Version = "1.1.0";
 
         internal void Awake()
         {
@@ -139,6 +142,201 @@ namespace LMaxCodex
                 else if (!inTag) sb.Append(c);
             }
             return sb.ToString();
+        }
+    }
+
+    // ============ 选择次数（累计，落盘）与局内叠层/计数（实时） ============
+
+    internal static class CodexStats
+    {
+        static readonly FieldInfo NameIdF = AccessTools.Field(typeof(Powerup), "nameStrID");
+        static readonly FieldInfo DesIdF = AccessTools.Field(typeof(Powerup), "desStrID");
+        static readonly FieldInfo KeyF = AccessTools.Field(AccessTools.TypeByName("flanne.LocalizedString"), "key");
+        static readonly FieldInfo EffectsF = AccessTools.Field(typeof(Powerup), "effects");
+        static readonly FieldInfo StackedF = AccessTools.Field(typeof(Powerup), "stackedEffects");
+        static readonly FieldInfo TriggerF = AccessTools.Field(typeof(PerkEffect), "trigger");
+        static readonly FieldInfo EquippedF = AccessTools.Field(typeof(PlayerPerks), "_equippedPerks");
+        static readonly FieldInfo KillCurF = AccessTools.Field(typeof(OnKillTrigger), "_killCounter");
+        static readonly FieldInfo KillToF = AccessTools.Field(typeof(OnKillTrigger), "killsToTrigger");
+        static readonly FieldInfo ShootCurF = AccessTools.Field(typeof(OnShootTrigger), "_shotCounter");
+        static readonly FieldInfo ShootToF = AccessTools.Field(typeof(OnShootTrigger), "shotsToTrigger");
+        static readonly FieldInfo ThunderCurF = AccessTools.Field(typeof(OnThunderTrigger), "_thunderCounter");
+        static readonly FieldInfo ThunderToF = AccessTools.Field(typeof(OnThunderTrigger), "thunderHitsToTrigger");
+
+        // 词条稳定 key：本地化 key（nameStrID.key，如 tome_of_glass_name），取不到就退回显示名
+        internal static string KeyOf(Powerup p)
+        {
+            try
+            {
+                if (p == null) return null;
+                string k = KeyFieldOf(NameIdF, p);
+                if (!string.IsNullOrEmpty(k)) return k;
+                k = KeyFieldOf(DesIdF, p);
+                if (!string.IsNullOrEmpty(k)) return k;
+                return p.nameString ?? "";
+            }
+            catch { return null; }
+        }
+
+        static string KeyFieldOf(FieldInfo idField, Powerup p)
+        {
+            if (idField == null || KeyF == null) return null;
+            object ls = idField.GetValue(p); // LocalizedString 是结构体，装箱后反射取 key
+            return ls == null ? null : KeyF.GetValue(ls) as string;
+        }
+
+        // 带计数器的叠层型词条（业力/圣恩这类：OnKillTrigger / OnShootTrigger / OnThunderTrigger）：
+        // 返回 "当前计数/触发阈值"。传池里的资产 → 静态判定 + 阈值（资产上的计数永远是 0）；
+        // 传局内已装备的拷贝 → 实时计数（Equip 时深拷贝过，触发器计数器只记在那份拷贝上）
+        internal static string FindCounter(Powerup p)
+        {
+            if (p == null) return null;
+            string r = CounterIn(EffectsF != null ? EffectsF.GetValue(p) as PerkEffect[] : null);
+            if (r == null && StackedF != null) r = CounterIn(StackedF.GetValue(p) as PerkEffect[]);
+            return r;
+        }
+
+        static string CounterIn(PerkEffect[] effects)
+        {
+            if (effects == null || TriggerF == null) return null;
+            for (int i = 0; i < effects.Length; i++)
+            {
+                var e = effects[i];
+                if (e == null) continue;
+                object trg = TriggerF.GetValue(e);
+                if (trg == null) continue;
+                if (trg is OnKillTrigger) return Num(KillCurF, trg) + "/" + Num(KillToF, trg);
+                if (trg is OnShootTrigger) return Num(ShootCurF, trg) + "/" + Num(ShootToF, trg);
+                if (trg is OnThunderTrigger) return Num(ThunderCurF, trg) + "/" + Num(ThunderToF, trg);
+            }
+            return null;
+        }
+
+        static string Num(FieldInfo f, object o)
+        {
+            try { return f == null ? "?" : Convert.ToInt32(f.GetValue(o)).ToString(); }
+            catch { return "?"; }
+        }
+
+        // 当前局里已装备的那份拷贝
+        internal static Powerup FindEquippedLive(string key)
+        {
+            try
+            {
+                var pc = PlayerController.Instance;
+                if (pc == null || pc.playerPerks == null || EquippedF == null) return null;
+                var list = EquippedF.GetValue(pc.playerPerks) as List<Powerup>;
+                if (list == null) return null;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var p = list[i];
+                    if (p != null && KeyOf(p) == key) return p;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        // ---- 累计选择次数：存游戏根目录 LMax_选择次数.txt（每行 key<TAB>次数）----
+
+        static Dictionary<string, int> life;
+        static string LifePath { get { return Application.dataPath + "/../LMax_选择次数.txt"; } }
+
+        static void EnsureLife()
+        {
+            if (life != null) return;
+            life = new Dictionary<string, int>();
+            try
+            {
+                if (File.Exists(LifePath))
+                {
+                    foreach (var line in File.ReadAllLines(LifePath, Encoding.UTF8))
+                    {
+                        int tab = line.LastIndexOf('\t');
+                        int n;
+                        if (tab <= 0 || !int.TryParse(line.Substring(tab + 1).Trim(), out n)) continue;
+                        life[line.Substring(0, tab)] = n;
+                    }
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] load pick counts failed: " + e); }
+        }
+
+        internal static int LifetimeCount(string key)
+        {
+            EnsureLife();
+            int n;
+            return key != null && life.TryGetValue(key, out n) ? n : 0;
+        }
+
+        internal static int AddLifetime(string key)
+        {
+            EnsureLife();
+            int n;
+            life.TryGetValue(key, out n);
+            life[key] = ++n;
+            try
+            {
+                var sb = new StringBuilder();
+                foreach (var kv in life.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.Append(kv.Key).Append('\t').Append(kv.Value).Append('\n');
+                File.WriteAllText(LifePath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] save pick counts failed: " + e); }
+            return n;
+        }
+    }
+
+    internal static class CodexRun
+    {
+        static readonly Dictionary<string, int> counts = new Dictionary<string, int>();
+        static PlayerPerks tracked;
+
+        internal static void BeginRun(PlayerPerks pp)
+        {
+            counts.Clear();
+            tracked = pp;
+        }
+
+        internal static bool InRun
+        {
+            get
+            {
+                try { var pc = PlayerController.Instance; return pc != null && pc.playerPerks != null; }
+                catch { return false; }
+            }
+        }
+
+        // 换了新一局（PlayerPerks 实例变了）就清零；正常情况下由 Start 的 Postfix 先清
+        internal static void Sync()
+        {
+            try
+            {
+                var pc = PlayerController.Instance;
+                var pp = pc != null ? pc.playerPerks : null;
+                if (pp != null && !ReferenceEquals(pp, tracked)) BeginRun(pp);
+            }
+            catch { }
+        }
+
+        internal static void OnEquip(Powerup perk)
+        {
+            if (perk == null) return;
+            Sync();
+            string key = CodexStats.KeyOf(perk);
+            if (string.IsNullOrEmpty(key)) return;
+            int c;
+            counts.TryGetValue(key, out c);
+            counts[key] = ++c;
+            int total = CodexStats.AddLifetime(key);
+            Debug.Log("[LMaxCodex] picked " + key + " 本局x" + c + " 累计x" + total);
+        }
+
+        internal static int Count(string key)
+        {
+            Sync();
+            int c;
+            return key != null && counts.TryGetValue(key, out c) ? c : 0;
         }
     }
 
@@ -272,6 +470,7 @@ namespace LMaxCodex
             }
             y = AddTextRow($"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
             y = AddTextRow($"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
+            y = AddTextRow("<size=65%><color=#a8a29a>右侧两列：选择次数＝累计选过几次（存 LMax_选择次数.txt）｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500，局内显示）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
                 y = AddTextRow("<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
 
@@ -312,12 +511,42 @@ namespace LMaxCodex
             if (p.icon != null) { img.sprite = p.icon; img.preserveAspect = true; }
             else img.color = new Color(1f, 1f, 1f, 0.06f);
 
-            float tw = RowW - 52;
+            // 右侧两列（右对齐）：A 选择次数（累计）｜B 可叠层词条本局叠层数 + 距下次触发计数（如 433/500，仅局内）
+            const float colAW = 124f, colBW = 212f, colGap = 8f, padR = 8f;
+            float xB = RowW - padR - colBW;
+            float xA = xB - colGap - colAW;
+            float tw = xA - 8f - 50f;
+
             var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(50, 2, tw, 10), TextAlignmentOptions.TopLeft);
             txt.text = FixSymbols(CodexData.EntryText(p));
             float h = Mathf.Max(50f, txt.preferredHeight + 12f);
             rowRt.sizeDelta = new Vector2(RowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+
+            string key = CodexStats.KeyOf(p);
+            int life = CodexStats.LifetimeCount(key);
+            var ta = MakeText("picks", rowRt.transform, Font, 17, new Rect(xA, 4, colAW, 24), TextAlignmentOptions.TopRight);
+            ta.text = life > 0
+                ? $"<color=#f5d6c1>选择次数</color> {life}"
+                : "<color=#7a746c>选择次数 0</color>";
+
+            string counter = CodexStats.FindCounter(p);   // 池里资产上的计数永远是 0，只用来判定「带计数器的可叠层词条」+ 阈值
+            if (counter != null)
+            {
+                bool inRun = CodexRun.InRun;
+                int stacks = inRun ? CodexRun.Count(key) : 0;
+                var tb = MakeText("stacks", rowRt.transform, Font, 17, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
+                if (!inRun) tb.text = "<color=#7a746c>叠层 —</color>";
+                else if (stacks <= 0) tb.text = "<color=#7a746c>叠层 0</color>";
+                else
+                {
+                    string live = null;
+                    var eq = CodexStats.FindEquippedLive(key);
+                    if (eq != null) live = CodexStats.FindCounter(eq);
+                    if (string.IsNullOrEmpty(live)) live = counter;
+                    tb.text = $"<color=#f5d6c1>叠层</color> {stacks}  <color=#9fe6a8>{live}</color>";
+                }
+            }
             return y + h + 6f;
         }
 
@@ -400,6 +629,28 @@ namespace LMaxCodex
             tmp.font = font; tmp.fontSize = 18; tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = new Color(0.95f, 0.9f, 0.8f); tmp.text = label;
             return btn;
+        }
+    }
+
+    // 选词条计数：升级三选一 / 宝箱 / 恶魔交易 / 夏娜光环 / 三连发 都会走 PlayerPerks.Equip(Powerup)
+    [HarmonyPatch(typeof(PlayerPerks), "Equip", new Type[] { typeof(Powerup) })]
+    internal static class PickCounterPatch
+    {
+        static void Prefix(Powerup perk)
+        {
+            try { CodexRun.OnEquip(perk); }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] pick counter failed: " + e); }
+        }
+    }
+
+    // 新一局：PlayerPerks.Start 重建 _equippedPerks，本局叠层计数清零
+    [HarmonyPatch(typeof(PlayerPerks), "Start")]
+    internal static class RunStartResetPatch
+    {
+        static void Postfix(PlayerPerks __instance)
+        {
+            try { CodexRun.BeginRun(__instance); }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] run reset failed: " + e); }
         }
     }
 

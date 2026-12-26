@@ -1,6 +1,8 @@
-# LMax Codex（1.0.0）· 升级图鉴
+# LMax Codex（1.1.0）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
+
+1.1.0 起，图鉴每行右边多了两列：**选择次数**（累计选过几次，落盘在游戏根目录 `LMax_选择次数.txt`）和**叠层 + 计数**（只给业力/圣恩这类带计数器的可叠层词条，局内显示叠层数和距下次触发的进度，比如 `叠层 2  433/500`）。
 
 ## 装机（一分钟）
 
@@ -12,8 +14,8 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.0.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 |
-| `LMaxCodex.cs` | 源码 565 行，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
+| `LMaxCodex.dll` | 模组本体 1.1.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列 |
+| `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
 | `LMaxArsenal-2.1.1-package.dll` | 旧版存档留档，不装 |
@@ -21,6 +23,16 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.1.0 改了什么
+
+- **行右侧加「选择次数」列**：累计选过几次。`PickCounterPatch` 挂在 `PlayerPerks.Equip(Powerup)` 前缀——升级三选一、宝箱、恶魔交易、夏娜光环、三连发（`TripleNextPowerup`）最后都走这里，每选一次 +1；存在游戏根目录 `LMax_选择次数.txt`（每行 `本地化key<TAB>次数`，如 `tome_of_glass_name	27`），跨局累计、重启不丢
+- **再右边加「叠层 + 计数」列**：`CodexStats.FindCounter` 看词条 `effects` / `stackedEffects` 里有没有带计数器的触发器——`OnKillTrigger`（业力 10 杀/层、圣恩 500 杀/层、嗜血等）、`OnShootTrigger`、`OnThunderTrigger`；没有就不显示这列
+  - 局内（`PlayerController.Instance != null`）：显示本局叠层数（`PlayerPerks.Start` 时清零）＋ 实时计数，如 `叠层 2  433/500`
+  - 实时计数取的是 `_equippedPerks` 里那份已装备拷贝的触发器私有字段 `_killCounter` / `_shotCounter` / `_thunderCounter`（`Equip` 时深拷贝，计数器只记在拷贝上，池里资产永远是 0；多层同类型触发器按同一事件同步计数）
+  - 不在局内：显示 `叠层 —`
+- 每次选择会在 `Player.log` 留一行 `[LMaxCodex] picked <key> 本局xN 累计xM`
+- 图鉴标题下加了一行小字图例说明这两列
 
 ## 1.0.0（相对 2.1.6）改了什么
 
