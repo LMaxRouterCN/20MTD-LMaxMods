@@ -4,7 +4,8 @@
 
 - 位置：原版 `Canvas/HUDPanel/LevelDisplay`（就是显示 `Level 1` 的那块）的右边，间距 6 画布单位；跟着 HUD 一起显示 / 隐藏（进局才出现，回主菜单 / 结算自然消失）
 - 数值：`PlayerXP.xpMultiplier`（`StatMod`）的当前倍率，即 `xpMultiplier.Modify(1f)`，每帧读一次、变了才改字
-  - 例：夏娜「快速学习」+40% → `经验倍率×1.4`；符文「成长」每级 +4% → `×1.04`、`×1.08`…；难度词条的 XP 削减（`ReduceXPModifier`，`xpmultiplierReduction`）也会乘进去
+  - 例：夏娜「快速学习」+40% → `经验倍率×1.4`；难度词条的 XP 削减（`ReduceXPModifier`，`AddMultiplierReduction(1 − xpReduction)`）也会乘进去
+  - **符文「成长」注意**：游戏描述文字写「+4%/阶」，但原版 `GrowthRune` 预制体上 `xpMultiplierPerLevel` 的序列化值实际是 **0.02**（+2%/阶），`Init` 里就是 `AddMultiplierBonus(xpMultiplierPerLevel × level)`——所以 5 阶成长实际给 +10%（`经验倍率×1.1`，不是 1.2）。面板显示的是游戏真正生效的倍率（`GainXP` 用的同一个 `Modify`）
   - 没有任何加成时是 `经验倍率×1`
   - 格式 `0.###`（不补多余的 0；与 `LMaxLevelBoosts` 面板的倍率显示同一套格式）
 - 样式：字体、字号（原版 `Label` 的 17）、颜色（`#F5D6C1`）、材质都直接取原版 `Level` 标签的 TMP 设置；中文走 TMP 自带回退字体
@@ -28,7 +29,7 @@
 ## 原理
 
 - **经验倍率从哪来**：`flanne.Player.PlayerXP.GainXP(amount)` 里是 `xp += xpMultiplier.Modify(amount)`；`StatMod.Modify(x) = (x + _flatBonus) × (1 + _multiplierBonus) × _multiplierReduction`。原版从不给 `xpMultiplier` 加 flat（只有 `AddMultiplierBonus` / `AddMultiplierReduction`），所以 `Modify(1f)` 就是纯倍率
-- **哪些东西会改它**：`AddToXPMultiplierAction`（夏娜「快速学习」`xpMultiplier=0.4`）、`GrowthRune`（符文「成长」`xpMultiplierPerLevel × level`）、`ReduceXPModifier`（难度词条的 XP 削减，`AddMultiplierReduction(1 − xpReduction)`）；这些都是对同一个 `StatMod` 的即时修改，读字段就实时同步，不需要挂钩任何事件
+- **哪些东西会改它**：`AddToXPMultiplierAction`（夏娜「快速学习」`xpMultiplier=0.4`）、`GrowthRune`（符文「成长」`xpMultiplierPerLevel × level`，字段实测 0.02）、`ReduceXPModifier`（难度词条的 XP 削减，`AddMultiplierReduction(1 − xpReduction)`）；这些都是对同一个 `StatMod` 的即时修改，读字段就实时同步，不需要挂钩任何事件
 - **怎么挂进 HUD**：战斗场景 `level1` 的层级是 `Canvas / HUDPanel / LevelDisplay`（`LevelDisplay` 下面有 `Label`「Level」和 `LvlValue`「n」，`LvlValue` 上的 `SetTMPToInt` 负责把等级数字写进去，宽度固定 80）。本模组在 `LevelDisplay` 底下新建 `LMaxXPMultiplier` 节点：锚点 / 枢轴贴在 `LevelDisplay` 的右上角（锚点 (1,1)、枢轴 (0,1)、anchoredPosition `(6, 0)`），高度和 `LevelDisplay` 一样、垂直居中——所以 `LevelDisplay` 的排版变化、升级动画、HUD 整体隐藏都会自动带上它
 - **显隐**：节点是 `HUDPanel` 的子物体，`HUDPanel` 的 `CanvasGroup` / 场景销毁会自然带走它；`PlayerController.Instance == null`（不在局内）时什么也不做
 - **样式克隆**：创建时从 `LevelDisplay/Label` 的 `TMP_Text` 抄 `font` / `fontSharedMaterial` / `fontSize`（17）/ `color`；对齐用 `MidlineLeft`，`overflowMode = Overflow` + `extraPadding` 防止 `×` 这类字形被行框裁掉
