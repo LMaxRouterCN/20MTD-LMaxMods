@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net462</TargetFramework>
-    <AssemblyName>LMaxArsenal</AssemblyName>
+    <AssemblyName>LMaxCodex</AssemblyName>
     <LangVersion>latest</LangVersion>
     <!-- 本机游戏目录（换机时只改这一处，或 dotnet build -p:MTDGameDir=... 覆盖） -->
     <MTDGameDir Condition="'$(MTDGameDir)' == ''">E:\!GAME\20 Minutes Till Dawn v1.0.3</MTDGameDir>
