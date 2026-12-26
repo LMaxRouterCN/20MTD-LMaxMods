@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.4.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.4.1")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.4.0";
+        public const string Version = "1.4.1";
 
         internal void Awake()
         {
@@ -536,7 +536,10 @@ namespace LMaxCodex
             // 翻页动画驱动器（挂在 Canvas 上，随窗口开关启停）
             Slider = CanvasGo.AddComponent<PageSlide>();
 
-            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排两页，超出部分裁掉
+            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排三页，超出部分裁掉。
+            // 注意：只在这里挂唯一一个 RectMask2D（整棵翻页区共用这一个裁剪器）；
+            // 之前在每页 viewport 上还各挂了一个 RectMask2D（嵌套裁剪），翻页时文字被内层 mask 认领，
+            // 外层 pagesClip 的 mask 裁不到它们，导致相邻页文字会先露在窗体左右两侧再滑进来。
             PageW = W - 16f;
             var clip = NewRect("pagesClip", win.transform, new Rect(8, 52, PageW, H - 64));
             clip.gameObject.AddComponent<RectMask2D>();
@@ -556,7 +559,7 @@ namespace LMaxCodex
             ghost.TargetImage = ghostImg;
         }
 
-        // 造一页：root(ScrollRect) > viewport(透明接收层 + RectMask2D) > content(行容器)
+        // 造一页：root(ScrollRect) > viewport(透明接收层，不再挂 RectMask2D，裁剪统一交给外层 pagesClip) > content(行容器)
         static CodexPage BuildPage(int idx, float viewH)
         {
             var root = NewRect("page" + idx, PagesClip, new Rect(idx * PageW, 0, PageW, viewH));
@@ -566,7 +569,6 @@ namespace LMaxCodex
             var vpImg = viewport.gameObject.AddComponent<Image>();
             vpImg.color = new Color(0f, 0f, 0f, 0f);
             vpImg.raycastTarget = true;
-            viewport.gameObject.AddComponent<RectMask2D>();
 
             // content：顶左锚，行由 FillPage 逐条铺（含图标），高度手填
             var content = NewRect("content", viewport, new Rect(0, 0, PageW, 0));

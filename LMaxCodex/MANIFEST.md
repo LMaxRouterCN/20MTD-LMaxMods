@@ -1,4 +1,4 @@
-# LMax Codex（1.4.0）· 升级图鉴
+# LMax Codex（1.4.1）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.4.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见） |
+| `LMaxCodex.dll` | 模组本体 1.4.1：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,10 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.4.1（相对 1.4.0）改了什么
+
+- **修翻页时文字露到图鉴框外**：原来 `pagesClip` 和每页 `viewport` 各挂了一个 `RectMask2D`（嵌套裁剪），文字被内层 viewport 的 mask 认领并跟着页一起移动，外层 `pagesClip` 的 mask 裁不到它们，所以翻页时相邻页的文字会先出现在窗体左右两侧再滑进来。现在只在最外层 `pagesClip` 保留唯一一个 `RectMask2D`，页内 viewport 不再挂 mask（静止时外层裁剪区和原来 viewport 区域完全重合，垂直滚动裁剪效果不变）
 
 ## 1.4.0（相对 1.3.0）改了什么
 
