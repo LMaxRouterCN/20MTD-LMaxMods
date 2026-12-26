@@ -29,8 +29,11 @@
 ├─ ManualAim/                   # ⑥ 手动瞄准
 │  ├─ ManualAim.cs / .csproj
 │  └─ README.md
-└─ AutoFire/                    # ⑦ 自动开火
-   ├─ AutoFire.cs / .csproj
+├─ AutoFire/                    # ⑦ 自动开火
+│  ├─ AutoFire.cs / .csproj
+│  └─ README.md
+└─ LMaxInfoPanel/               # ⑧ LMax 的信息面板
+   ├─ LMaxInfoPanel.cs / .csproj
    └─ README.md
 ```
 
@@ -43,6 +46,7 @@
 | `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.2.0 |
 | `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
+| `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.0 |
 
 ## 构建
 
