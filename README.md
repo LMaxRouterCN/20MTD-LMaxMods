@@ -41,8 +41,8 @@
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
 | `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.1 |
 | `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.2.0 |
-| `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.0.0 |
-| `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.0.0 |
+| `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
+| `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.0 |
 
 ## 构建
 

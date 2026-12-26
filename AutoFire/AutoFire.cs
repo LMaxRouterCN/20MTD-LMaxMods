@@ -6,21 +6,24 @@ using flanne.UI;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 using UnityEngine.UI;
 
 namespace AutoFire
 {
     // 自动开火 / Auto Fire
     // 原版开火读的是 Input System 输入动作「Fire」（按住 LMB = Fire 一直为 1；松开 = canceled → 停火）。
-    // 本模组给这个动作直接加上 Ctrl 键的绑定（<Keyboard>/leftCtrl、rightCtrl），按住 Ctrl 走的完全是「按住左键」同一条输入路径
-    // ——开火、停顿、自动换弹、开火时减速（ShootingState 的 moveSpeedMultiplier）全都和按住左键一模一样。
-    // 进入战斗后：和原版一样在屏幕底部操作指引里多出一条「Ctrl (Hold)-自动开火」（整条克隆原版「Space (Toggle)-自动射击」那格，跟着原版一起显示/隐藏/排版）。
+    // 本模组做成开关：按一下 Ctrl（左右都算）＝ 持续按住左键（一直开火），再按一下 Ctrl ＝ 松开（停火）。
+    // 做法：往 Input System 里加一块「虚拟键盘」（不抢真实键盘的 Keyboard.current），只给 Fire 动作加一条专属于它的 <Keyboard>/scrollLock 绑定；
+    // 开关 ON 时让虚拟键盘「按住 ScrollLock」并一直保持，OFF 时松开——对游戏来说和真的按住左键一模一样，
+    // 开火、停顿、自动换弹、开火时减速（ShootingState 的 moveSpeedMultiplier）全都走原版同一条路径。
+    // 进入战斗后：和原版一样在屏幕底部操作指引里多出一条「Ctrl (Toggle)-自动开火」（整条克隆原版「Space (Toggle)-自动射击」那格，跟着原版一起显示/隐藏/排版）。
     [BepInPlugin(GUID, PluginName, Version)]
     public class AutoFirePlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.autofire";
         public const string PluginName = "Auto Fire";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         internal void Awake()
         {
@@ -33,48 +36,79 @@ namespace AutoFire
 
     internal sealed class AutoFireWatcher : MonoBehaviour
     {
-        const string CtrlLeft = "<Keyboard>/leftCtrl";
-        const string CtrlRight = "<Keyboard>/rightCtrl";
+        const string SimKeyPath = "<Keyboard>/scrollLock";   // 虚拟键盘的专用模拟键（ScrollLock 平常没人按，不会和游戏按键冲突）
+        const string VirtualDeviceName = "LMaxAutoFireKeyboard";
+        Keyboard virtualKb;         // 虚拟键盘（全局只建一次，InputSystem 的设备本来就不随场景销毁）
         PlayerController boundPc;   // 已处理过的那一局的 PlayerController
         bool hintDone;              // 本局底部操作指引是否已注入成功
+        bool autoOn;                // 开关状态：true = 虚拟键盘按住 ScrollLock（持续开火）
 
         void Update()
         {
             try
             {
                 var pc = PlayerController.Instance;
-                if (pc == null) { boundPc = null; hintDone = false; return; }   // 不在局内（主菜单 / 结算后）
+                if (pc == null)
+                {
+                    // 不在局内（主菜单 / 结算后）：离开局内时把模拟按住松开，开关归零
+                    if (autoOn) { autoOn = false; Release(); }
+                    boundPc = null; hintDone = false;
+                    return;
+                }
                 if (!ReferenceEquals(pc, boundPc))
                 {
                     boundPc = pc;
                     hintDone = false;
-                    AddCtrlBinding(pc);
+                    autoOn = false;
+                    Release();
+                    Setup(pc);
                 }
                 // 原版指引可能要等战斗界面出来后文字才齐，没找到就隔几帧再试（每 8 帧一次，找到即停）
                 if (!hintDone && (Time.frameCount & 7) == 0) hintDone = HudHint.Ensure("Ctrl", "自动开火");
+                if (PauseController.isPaused) return;   // 暂停菜单里不响应
+                var kb = Keyboard.current;
+                if (kb == null) return;
+                // Ctrl 按下沿：翻转开关（左右 Ctrl 都算，同一帧两个都按只算一次）
+                if (kb.leftCtrlKey.wasPressedThisFrame || kb.rightCtrlKey.wasPressedThisFrame)
+                {
+                    autoOn = !autoOn;
+                    Apply();
+                    Debug.Log("[AutoFire] Ctrl 切换：自动开火 " + (autoOn ? "ON（持续按住左键）" : "OFF"));
+                }
             }
             catch (Exception e) { Debug.LogWarning("[AutoFire] Update failed: " + e); }
         }
 
-        // 给原版「Fire」动作加上 Ctrl 键绑定（已加过就不重复加：同一份 actions 资产可能被多次复用）
-        static void AddCtrlBinding(PlayerController pc)
+        // 进战斗时做两件事：没建过虚拟键盘就建一块（若它抢了 current 就把真实键盘让回 current）；给 Fire 动作补上专属的模拟绑定
+        void Setup(PlayerController pc)
         {
+            if (virtualKb == null)
+            {
+                var realKb = Keyboard.current;   // 建之前真正的键盘
+                virtualKb = InputSystem.AddDevice<Keyboard>(VirtualDeviceName);
+                // 新设备可能被 Input System 当成 current（最后使用的键盘）——被抢了就立刻让真实键盘重新成为 current，不影响游戏里的其它键盘判断
+                if (realKb != null && !ReferenceEquals(Keyboard.current, realKb)) realKb.MakeCurrent();
+                Debug.Log("[AutoFire] 已建虚拟键盘 deviceId=" + virtualKb.deviceId + " current=" + (Keyboard.current != null ? Keyboard.current.name : "null") + " devices=" + InputSystem.devices.Count);
+            }
             var pi = pc.playerInput;
             if (pi == null) { Debug.LogWarning("[AutoFire] playerInput 为空，跳过"); return; }
             var actions = pi.actions;
             if (actions == null) { Debug.LogWarning("[AutoFire] actions 为空，跳过"); return; }
             var fire = actions.FindAction("Fire", false);
             if (fire == null) { Debug.LogWarning("[AutoFire] 找不到 Fire 动作"); return; }
-            bool hasLeft = false, hasRight = false;
-            foreach (var b in fire.bindings)
-            {
-                if (b.path == CtrlLeft) hasLeft = true;
-                if (b.path == CtrlRight) hasRight = true;
-            }
-            if (!hasLeft) fire.AddBinding(CtrlLeft);
-            if (!hasRight) fire.AddBinding(CtrlRight);
-            Debug.Log("[AutoFire] Fire 动作加 Ctrl 绑定：left 已有=" + hasLeft + " right 已有=" + hasRight + " 绑定总数=" + fire.bindings.Count + " actionEnabled=" + fire.enabled);
+            bool has = false;
+            foreach (var b in fire.bindings) { if (b.path == SimKeyPath) { has = true; break; } }
+            if (!has) fire.AddBinding(SimKeyPath);
+            Debug.Log("[AutoFire] Fire 动作绑定模拟键：已有=" + has + " 绑定总数=" + fire.bindings.Count + " actionEnabled=" + fire.enabled);
         }
+
+        // 把开关状态落到虚拟键盘上：ON = 按住 ScrollLock（保持该状态，游戏一直读为 1），OFF = 全松开
+        void Apply()
+        {
+            if (virtualKb == null) return;
+            InputSystem.QueueStateEvent(virtualKb, autoOn ? new KeyboardState(Key.ScrollLock) : new KeyboardState());
+        }
+        void Release() { if (virtualKb != null) InputSystem.QueueStateEvent(virtualKb, new KeyboardState()); }
     }
 
     // 底部操作指引注入：
@@ -129,29 +163,11 @@ namespace AutoFire
                         rt.anchoredPosition = new Vector2(c1.anchoredPosition.x + (container.childCount - 2) * step, c1.anchoredPosition.y);
                     }
                 }
-                // 2) 换字：Keybind / HoldPrompt / Action 三段
+                // 2) 换字：Keybind / HoldPrompt / Action 三段（本模组是「按一下开、再按一下关」的开关，提示词保持原版的「(Toggle)」）
                 var kb = node.Find("Keybind"); if (kb != null) { var t = kb.GetComponent<TMP_Text>(); if (t != null) t.text = keyText; }
-                var hp = node.Find("HoldPrompt"); if (hp != null) { var t = hp.GetComponent<TMP_Text>(); if (t != null) t.text = "(Hold)"; }
+                var hp = node.Find("HoldPrompt"); if (hp != null) { var t = hp.GetComponent<TMP_Text>(); if (t != null) t.text = "(Toggle)"; }
                 var ac = node.Find("Action"); if (ac != null) { var t = ac.GetComponent<TMP_Text>(); if (t != null) { t.text = actionText; injected = t; } }
                 if (injected == null) { Debug.LogWarning("[HudHint] 克隆体里找不到 Action 文本"); return false; }
-                // 3) 原版两侧文字都是右对齐：提示词从「(Toggle)」换成更短的「(Hold)」后，左端往右缩了一截，
-                //    「键名→提示」之间的空隙就变大了。把按键名右移（原提示词宽 − 新提示词宽）补回去，空隙和原版一致。
-                try
-                {
-                    var ohp = entry.Find("HoldPrompt");
-                    var ohT = ohp != null ? ohp.GetComponent<TMP_Text>() : null;
-                    var chp = hp != null ? hp.GetComponent<TMP_Text>() : null;
-                    var ck = kb as RectTransform;
-                    if (ohT != null && chp != null && ck != null)
-                    {
-                        ohT.ForceMeshUpdate(); chp.ForceMeshUpdate();
-                        float w0 = ohT.textBounds.size.x, w1 = chp.textBounds.size.x;   // 原版「(Toggle)」/ 克隆「(Hold)」的字形宽度（本地单位）
-                        string al = ohT.alignment.ToString();
-                        float delta = al.Contains("Right") ? (w0 - w1) : (al.Contains("Center") ? (w0 - w1) * 0.5f : 0f);
-                        if (delta > 0f) ck.anchoredPosition = new Vector2(ck.anchoredPosition.x + delta, ck.anchoredPosition.y);
-                    }
-                }
-                catch (Exception e) { Debug.LogWarning("[HudHint] 空隙校正失败: " + e.Message); }
                 return true;
             }
             catch (Exception e) { Debug.LogWarning("[HudHint] Ensure failed: " + e); return false; }

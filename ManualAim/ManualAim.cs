@@ -12,7 +12,7 @@ using UnityEngine.UI;
 namespace ManualAim
 {
     // 手动瞄准 / Manual Aim
-    // 按住 Shift（左/右 Shift 都算）：子弹散布 ×0.6（-40%）、移速 ×0.8（-20%）；松开立即还原。
+    // 按住 Shift（左/右 Shift 都算）：子弹散布 ×0.4（-60%）、移速 ×0.8（-20%）；松开立即还原。
     // 只动原版属性修正器 flanne.StatMod 的倍率加成（和 LMaxLevelBoosts 同一套手法），不碰资产、不改游戏逻辑。
     // 进入战斗后：和原版一样在屏幕底部操作指引里多出一条「Shift (Hold)-手动瞄准」（整条克隆原版「Space (Toggle)-自动射击」那格，跟着原版一起显示/隐藏/排版）。
     [BepInPlugin(GUID, PluginName, Version)]
@@ -20,7 +20,7 @@ namespace ManualAim
     {
         public const string GUID = "com.lmaxrouter.mtd.manualaim";
         public const string PluginName = "Manual Aim";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         internal void Awake()
         {
@@ -35,7 +35,7 @@ namespace ManualAim
     // 用「当前总倍率 × ratio」的增量写法（delta = (1 + bonus) × (ratio - 1)），撤回时乘倒数，精确可逆。
     internal sealed class ManualAimWatcher : MonoBehaviour
     {
-        internal const float SpreadRatio = 0.6f;   // 散布 -40%
+        internal const float SpreadRatio = 0.4f;   // 散布 -60%（×0.4）
         internal const float MoveRatio = 0.8f;     // 移速 -20%
         // StatMod._multiplierBonus 是私有字段，读它才知道当前总倍率是多少（同 LMaxLevelBoosts）
         static readonly FieldInfo MultBonusField = AccessTools.Field(typeof(StatMod), "_multiplierBonus");
@@ -71,7 +71,7 @@ namespace ManualAim
                 float mv = shift ? MoveRatio : 1f / MoveRatio;
                 ApplyRatio(stats, StatType.Spread, sp);      // 散布
                 ApplyRatio(stats, StatType.MoveSpeed, mv);   // 移速
-                Debug.Log("[ManualAim] 手动瞄准" + (shift ? "按住：散布×0.6、移速×0.8" : "松开：还原"));
+                Debug.Log("[ManualAim] 手动瞄准" + (shift ? "按住：散布×0.4、移速×0.8" : "松开：还原"));
             }
             catch (Exception e) { Debug.LogWarning("[ManualAim] Update failed: " + e); }
         }
