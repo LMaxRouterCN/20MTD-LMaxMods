@@ -28,11 +28,11 @@
 | 文件 | 是什么 |
 |---|---|
 | `TomeOfGlassNoInstantKill.cs` | 源码：`TomeUtil` + 3 个 Harmony 补丁 |
-| `TomeOfGlassNoInstantKill.csproj` | 重建工程：`MTDGameDir` 默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`，换机改这一处或 `-p:MTDGameDir=...` |
+| `TomeOfGlassNoInstantKill.csproj` | 工程文件：只写 `<AssemblyName>TomeOfGlassNoInstantKill</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `bin\Debug\net462\TomeOfGlassNoInstantKill.dll` | 编译产物（0 警告 0 错误） |
 
 插件信息：GUID `com.lmaxrouter.mtd.tomeofglass.noinstantkill`，显示名 `Tome of Glass - No Instant Kill`，版本 `1.0.0`，类 `TomeOfGlassPlugin`。
 
 ## 重建
 
-`dotnet build -c Debug` → `bin\Debug\net462\TomeOfGlassNoInstantKill.dll`
+仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build TomeOfGlassNoInstantKill\TomeOfGlassNoInstantKill.csproj`）→ `TomeOfGlassNoInstantKill\bin\Debug\net462\TomeOfGlassNoInstantKill.dll`

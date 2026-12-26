@@ -14,13 +14,13 @@
 |---|---|
 | `LMaxCodex.dll` | 模组本体 1.0.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 |
 | `LMaxCodex.cs` | 源码 565 行，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
-| `LMaxCodex.csproj` | 重建工程：`MTDGameDir` 默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`，换机改这一处或 `-p:MTDGameDir=...` |
+| `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
 | `LMaxArsenal-2.1.1-package.dll` | 旧版存档留档，不装 |
 
 ## 重建
 
-`dotnet build -c Debug` → `bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
 
 ## 1.0.0（相对 2.1.6）改了什么
 
