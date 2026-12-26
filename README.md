@@ -26,6 +26,12 @@
 └─ LMaxLevelBoosts/             # ⑤ LMax 的等级增益
    ├─ LMaxLevelBoosts.cs / .csproj
    └─ README.md
+├─ ManualAim/                   # ⑥ 手动瞄准
+│  ├─ ManualAim.cs / .csproj
+│  └─ README.md
+└─ AutoFire/                    # ⑦ 自动开火
+   ├─ AutoFire.cs / .csproj
+   └─ README.md
 ```
 
 | 目录 | dll（装到 BepInEx/plugins/） | 插件名 | GUID | 版本 |
@@ -35,6 +41,8 @@
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
 | `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.1 |
 | `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.2.0 |
+| `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.0.0 |
+| `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.0.0 |
 
 ## 构建
 
