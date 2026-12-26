@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.0.2）
+# LMax Weapons（LMax 的武器 · 1.0.3）
 
 给《20 Minutes Till Dawn》新增一把武器：**爆炸狙击枪 / Explosive Sniper Rifle**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -15,7 +15,7 @@
 | 弹速 | 初始同原版十字弩（运行时抄 `CrossbowData.projectileSpeed`，不写死） |
 | 散布 / 不精准 | 0 / 0（指哪打哪） |
 | 子弹外形 | 「尾部更长的菱形」（风筝形）：128×48 贴图，最宽处靠前 64%，尾段约 81px、头段约 46px；长度与原版圆形子弹直径一致（0.2 世界单位） |
-| 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，32 PPU = 每像素 1/32 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 0.75, 0.09375）给 `Firepoint`；选枪格子、手持枪身、Loadout 共用 |
+| 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，16 PPU = 每像素 1/16 世界单位，和原版 16×16 @16PPU 枪贴图的像素大小一致 → 2.0×0.5625 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 1.5, 0.1875）给 `Firepoint`；选枪格子用 `type = Simple` + `preserveAspect = true` 保持宽高比适应居中显示 |
 | 解锁价格 | 5000 点（走原版 `Unlockable` 解锁流程，点击 Unlock 按钮真实扣 5000 点并写入存档） |
 
 ## 选枪菜单
@@ -49,13 +49,13 @@
 2. 标题 → 开始游戏 → 选角色 → 选枪界面最右下角（第 12 格）显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩）；点 Unlock 按钮扣 5000 点解锁，解锁后格子显示新枪图标；悬停左侧描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5，描述「子弹飞得越快，伤害越高：伤害 = 基础伤害 ×（当前弹速 ÷ 基础弹速，基础弹速等于十字弩弹速）。命中敌人时爆炸。自带穿透 2，弹匣 5 发。」
 3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘 PNG 狙击枪（握持像素钉在角色手部、枪口朝准星、不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
-5. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(0.750, 0.094)`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2` 和 `已把「爆炸狙击枪」注入选枪菜单，条目下标 11，共 12 把枪`；无 Harmony / 注入报错。
+5. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2` 和 `已把「爆炸狙击枪」注入选枪菜单，条目下标 11，共 12 把枪`；无 Harmony / 注入报错。
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.0.2） |
+| `LMaxWeapons.dll` | 模组本体（1.0.3） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -66,13 +66,17 @@
 - 枪模型删掉了 `Animator`，所以没有原版开火后坐动画（保留 `PF_MuzzleFlash` 枪口火光）；枪声借用十字弩。
 - 枪身贴图是嵌入 DLL 的手绘 PNG（`Assets/ExplosiveSniperRifle.png`，Point 采样），不修改游戏目录里的任何资产；子弹贴图仍是运行时 `Texture2D` 生成，退出即消失。
 - 手绘 PNG 里的两个纯红像素（坐标 28,3 和 29,3）目前原样保留显示，没有特殊用途；如果只是画图时的标记色，改图重编即可。
-- 手绘 32×9 贴图在 UI 里（选枪格子 / 战斗左上角 Loadout 图标）按原始像素尺寸显示，看起来会比原版 16×16 图标小一圈；如果要做大号菜单图标，需要另外给 UI 做缩放或独立精灵。
+- 手绘 32×9 贴图在选枪格子里用 `preserveAspect = true` 等比适应正方形格子（会按宽度撑满、上下留空居中）；战斗左上角 Loadout 图标原样不拉伸。
 - 爆炸只对撞到带 `Health` 的目标触发（和原版 `Projectile.OnCollisionEnter2D` 判定一致）；撞墙 / 障碍物不炸。
 - 进化是专门配的 3 个属性进化（避免 20 级进化菜单强制抽 3 个时越界），不换枪。
 - 弹药 / 伤害等数值都写了常量在 `WeaponsPlugin` 顶部，想调手感直接改常量重编。
 
 ## Changelog
 
+- **1.0.3**：新一版手绘贴图 + 显示修正。
+  - 更新 `Assets/ExplosiveSniperRifle.png` 为新一版手绘 PNG（仍为 32×9，手握 `(7,6)` / 枪口 `(31,3)` 锚点不变）。
+  - 选枪界面 `LoadoutItem` 的 `Image` 改为 `type = Image.Type.Simple` 且 `preserveAspect = true`，修正 32×9 贴图被拉伸成正方形糊成一块的问题。
+  - `SniperPixelsPerUnit` 由 32 改为 16，让战斗中枪身每像素大小与原版枪贴图（16×16 @16PPU）一致；`Firepoint` 偏移由锚点按新 PPU 自动换算为 `(1.5, 0.1875)`。
 - **1.0.2**：枪身贴图换成手绘 PNG。
   - 新增 `Assets/ExplosiveSniperRifle.png`（32×9）并嵌入 DLL；删除旧的 16×16 ASCII 像素画 `IconRows` / `BuildIconSprite`。
   - 新增 `LoadSniperSpriteFromResource()`：`LoadImage` 读 PNG → 扫描 `#333333`（手握）和 `#2D2D2D`（枪口）锚点 → 用握持像素做 Sprite pivot、枪口相对偏移写入 `SniperMuzzleOffset` 给 `Firepoint`；找不到锚点会打 Warning 并退回默认位置。

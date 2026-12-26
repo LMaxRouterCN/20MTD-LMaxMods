@@ -35,7 +35,8 @@ namespace LMaxWeapons
     //   - 贴图里用颜色标了两个锚点，代码启动时自动扫描像素定位（换图/挪锚点不用改代码）：
     //       #333333 = 手握位置 → 作为 Sprite 的 pivot，枪身挂在枪根原点
     //       #2D2D2D = 枪口     → 决定 Firepoint 的局部坐标（枪口火光 / 子弹出生点对齐枪口像素）
-    //   - 32 PPU：每像素 1/32 世界单位，和旧 16×16 @16PPU 的像素密度一致
+    //   - 像素密度和原版枪贴图一致（16×16 @16PPU → 本贴图也走 16 PPU）：32×9 贴图 → 2.0×0.5625 世界单位
+    // 1.0.3：选枪界面图标保持宽高比适应格子；战斗内枪身像素大小与同原版（PPU 32 → 16）；更新手绘贴图
     // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -45,11 +46,11 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.0.2";
+        public const string Version = "1.0.3";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
-        const float SniperPixelsPerUnit = 32f;             // 32 PPU：每像素 1/32 世界单位，和旧 16×16 @16PPU 像素密度一致
+        const float SniperPixelsPerUnit = 16f;             // 16 PPU：每像素 1/16 世界单位，和原版枪贴图（16×16 @16PPU）的单像素大小一致；32×9 → 2.0×0.5625 世界单位
         const byte GripMarkerR = 0x33, GripMarkerG = 0x33, GripMarkerB = 0x33;       // #333333 = 手握位置锚点像素
         const byte MuzzleMarkerR = 0x2D, MuzzleMarkerG = 0x2D, MuzzleMarkerB = 0x2D; // #2D2D2D = 枪口位置锚点像素
 
@@ -592,6 +593,10 @@ namespace LMaxWeapons
                     {
                         loadoutImg.sprite = SniperIcon;
                         loadoutImg.color = Color.white;
+                        // 选枪格子的 RectTransform 是正方形，32×9 的枪图直接拉伸会被压成方块糊成一片；
+                        // type = Simple + preserveAspect = true 即 UI 的「保持宽高比 / 适应」：在格子内等比缩放居中显示，不再拉伸变形
+                        loadoutImg.type = Image.Type.Simple;
+                        loadoutImg.preserveAspect = true;
                     }
                 }
 
