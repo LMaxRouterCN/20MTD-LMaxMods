@@ -1,4 +1,4 @@
-# LMax Codex（1.4.1）· 升级图鉴
+# LMax Codex（1.4.2）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.4.1：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见） |
+| `LMaxCodex.dll` | 模组本体 1.4.2：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,12 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.4.2（相对 1.4.1）改了什么
+
+- **真正修掉翻页时新页文字先露到图鉴框外再滑进来**（1.4.1 的单层裁剪没修好）：实测逐帧抓图发现，新页刚 `FillPage` 建出来的 TMP 文字头 1~2 帧整段画在窗体右侧外面，之后才被裁掉。根因是 uGUI 的帧更新顺序：`CanvasUpdateRegistry.PerformUpdate` 先跑 `ClipperRegistry.Cull()`（`RectMask2D` 在这里把裁剪矩形 `SetClipRect` 下发给各 CanvasRenderer），**之后**才跑 Graphic/TMP 的重建（`Graphic.Rebuild → TMP.UpdateMaterial → canvasRenderer.SetMaterial`），新文字的裁剪刚好被同帧的材质重建冲掉，本帧渲染就没了裁剪
+- 修复：`CodexUI.ClipRefresher`（挂在 `CanvasGo` 上，用 `Canvas.willRenderCanvases`——它排在 uGUI 更新和 TMP 自己的重建之后、真正渲染之前）在 `SwitchTo`（翻页）、`RefreshAll`（开窗）、`ExportMd` 重铺后的 `ClipKickFrames = 6` 帧里，每帧调用 `CodexUI.ForceClipNow()`：对一个页面 Graphic 调 `RectMask2D.AddClippable` 把 `m_ForceClip` 立起来，再同步 `PerformClipping()` 强制把所有裁剪重刷一遍，保证这一帧渲染时裁剪已生效
+- 实测（真实 0.22s 翻页速度逐帧抓图）：第 0 帧起文字就被严格裁在窗体左右边缘，不再外露
 
 ## 1.4.1（相对 1.4.0）改了什么
 

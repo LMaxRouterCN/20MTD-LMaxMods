@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.4.1")]
+    [BepInPlugin(GUID, "LMax Codex", "1.4.2")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.4.1";
+        public const string Version = "1.4.2";
 
         internal void Awake()
         {
@@ -354,6 +354,7 @@ namespace LMaxCodex
         internal static int CurrentPage;        // 0 或 1
         internal static float CurrentOffset;    // 当前横向偏移（= 当前页 * PageW，动画途中是中间值）
         internal static PageSlide Slider;
+        internal static ClipRefresher Clipper;   // 内容重建后补刷裁剪的渲染前回调
         internal static TMP_FontAsset Font;
         internal static bool Visible;
         internal static string ExportedNote;
@@ -388,6 +389,61 @@ namespace LMaxCodex
                     CodexUI.ApplyPageOffset(To);
                 }
             }
+        }
+
+        // 内容重建后的「补裁一次」：
+        // CanvasUpdateRegistry.PerformUpdate 的顺序是【先 ClipperRegistry.Cull()（RectMask2D 在这里给各 CanvasRenderer
+        // SetClipRect/EnableRectClipping）→ 再跑 Graphic.Rebuild（TMP 在这里重建网格/材质）】。
+        // 刚被 FillPage 新建出来的 TMP 文字头一两帧正好赶上重建，本帧的矩形裁剪对它们不生效，
+        // 于是翻页/开窗时会先看到新页文字整段露在窗体左右外侧，随后才被裁掉（用户报的「先露出来再滑进去」）。
+        // 这里挂 Canvas.willRenderCanvases：订阅晚于 uGUI 与 TMP，回调在所有重建之后、真正渲染之前，
+        // 每次 Kick 之后的几帧里重新强制 pagesClip 刷一遍裁剪，让该帧渲染时裁剪已经生效。
+        internal sealed class ClipRefresher : MonoBehaviour
+        {
+            int framesLeft;   // 还需要补刷的帧数
+
+            // 每次页面内容重建 / 翻页后调用；frames 为要覆盖的帧数
+            public void Kick(int frames) { if (frames > framesLeft) framesLeft = frames; }
+
+            void OnEnable() { Canvas.willRenderCanvases += OnWillRenderCanvases; }
+            void OnDisable() { Canvas.willRenderCanvases -= OnWillRenderCanvases; framesLeft = 0; }
+
+            void OnWillRenderCanvases()
+            {
+                if (framesLeft <= 0) return;
+                framesLeft--;
+                CodexUI.ForceClipNow();
+            }
+        }
+
+        // 立刻强制 pagesClip 的 RectMask2D 对全部子级重刷一遍裁剪。
+        // RectMask2D 平时只在裁剪矩形变化或 m_ForceClip 时才重新 SetClipRect；
+        // AddClippable 会把 m_ForceClip 置 true（对已在集合里的对象重复调用也安全，只是立 flag），
+        // 紧跟着同步 PerformClipping 就会立刻把裁剪重新下发到每个 CanvasRenderer。
+        internal static void ForceClipNow()
+        {
+            if (PagesClip == null || Pages == null) return;
+            var mask = PagesClip.GetComponent<RectMask2D>();
+            if (mask == null) return;
+            var anchor = FirstPageGraphic();
+            if (anchor != null) mask.AddClippable(anchor);   // 重复 Add 已在集合里的对象是安全的，只为把 m_ForceClip 立起来
+            mask.PerformClipping();
+        }
+
+        // 随便找一个页面里的 Graphic，配合 AddClippable 用来触发 RectMask2D 的强制重刷
+        static MaskableGraphic FirstPageGraphic()
+        {
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                var page = Pages[i];
+                if (page == null || page.Content == null) continue;
+                for (int c = 0; c < page.Content.childCount; c++)
+                {
+                    var g = page.Content.GetChild(c).GetComponentInChildren<MaskableGraphic>(true);
+                    if (g != null) return g;
+                }
+            }
+            return null;
         }
 
         // 局内准星补绘：游戏自己的准星是 ShootingCursor.cursorTransform，挂在游戏自己的 Canvas 上，排序低于图鉴（32760）会被盖住。
@@ -535,6 +591,8 @@ namespace LMaxCodex
 
             // 翻页动画驱动器（挂在 Canvas 上，随窗口开关启停）
             Slider = CanvasGo.AddComponent<PageSlide>();
+            // 渲染前补刷裁剪的回调器（同样挂在 Canvas 上，随窗口开关启停）
+            Clipper = CanvasGo.AddComponent<ClipRefresher>();
 
             // 翻页裁剪区：顶 52 起、底留 12；里面横向并排三页，超出部分裁掉。
             // 注意：只在这里挂唯一一个 RectMask2D（整棵翻页区共用这一个裁剪器）；
@@ -609,7 +667,12 @@ namespace LMaxCodex
             float target = idx * PageW;
             if (Slider != null) Slider.Play(CurrentOffset, target);
             else ApplyPageOffset(target);
+            // 新页文字刚建出来这几帧还没被 RectMask2D 真正裁上（见 ClipRefresher 注释），请它在渲染前补刷裁剪
+            if (Clipper != null) Clipper.Kick(ClipKickFrames);
         }
+
+        // 每次内容重建 / 开始翻页后，需要渲染前补刷裁剪的帧数（实测新建 TMP 文字约 2 帧后裁剪才稳定，留点余量）
+        const int ClipKickFrames = 6;
 
         // 打开窗口时把两页都重铺一遍，并直接归位到当前页（不播翻页动画）
         static void RefreshAll()
@@ -620,6 +683,8 @@ namespace LMaxCodex
             for (int i = 0; i < Pages.Length; i++) FillPage(i);
             if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
             ApplyPageOffset(CurrentPage * PageW);
+            // 刚铺出来的三页文字同样要补刷裁剪，避免开窗那几帧右侧关着的页漏字
+            if (Clipper != null) Clipper.Kick(ClipKickFrames);
         }
 
         // 重铺某一页：先清空该页的 content，再按页号分派
@@ -807,7 +872,11 @@ namespace LMaxCodex
                 var path = Application.dataPath + "/../LMax_升级图鉴.md";
                 File.WriteAllText(path, CodexData.BuildMd(), new UTF8Encoding(false));
                 ExportedNote = "<color=#9fe6a8>已导出：游戏根目录/LMax_升级图鉴.md</color>";
-                if (Visible) FillPage(0);
+                if (Visible)
+                {
+                    FillPage(0);
+                    if (Clipper != null) Clipper.Kick(ClipKickFrames);   // 重铺后同样补刷几帧裁剪
+                }
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] export failed: " + e); }
         }
