@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using BepInEx;
 using flanne;
 using flanne.Core;
@@ -14,8 +15,9 @@ namespace AutoFire
     // 自动开火 / Auto Fire
     // 原版开火读的是 Input System 输入动作「Fire」（按住 LMB = Fire 一直为 1；松开 = canceled → 停火）。
     // 本模组做成开关：按一下 Ctrl（左右都算）＝ 持续按住左键（一直开火），再按一下 Ctrl ＝ 松开（停火）。
-    // 做法：往 Input System 里加一块「虚拟键盘」（不抢真实键盘的 Keyboard.current），只给 Fire 动作加一条专属于它的 <Keyboard>/scrollLock 绑定；
-    // 开关 ON 时让虚拟键盘「按住 ScrollLock」并一直保持，OFF 时松开——对游戏来说和真的按住左键一模一样，
+    // 做法：给 Fire 动作加一条 <Keyboard>/scrollLock 绑定；开关 ON 期间每帧把「真实键盘当前按下的键 + ScrollLock」合并成一份键盘状态推给真实键盘。
+    // （不能用额外的虚拟键盘：PlayerInput 会把配对设备换成虚拟键盘，真实键盘一按键又切回真实键盘，Fire 的绑定控件被重解析回真实键盘，自动开火就断了。）
+    // 真实键盘本来就是配对设备，不会被踢出 Fire 的绑定。对游戏来说和真的按住左键一样：
     // 开火、停顿、自动换弹、开火时减速（ShootingState 的 moveSpeedMultiplier）全都走原版同一条路径。
     // 进入战斗后：和原版一样在屏幕底部操作指引里多出一条「Ctrl (Toggle)-自动开火」（整条克隆原版「Space (Toggle)-自动射击」那格，跟着原版一起显示/隐藏/排版）。
     [BepInPlugin(GUID, PluginName, Version)]
@@ -23,7 +25,7 @@ namespace AutoFire
     {
         public const string GUID = "com.lmaxrouter.mtd.autofire";
         public const string PluginName = "Auto Fire";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         internal void Awake()
         {
@@ -36,12 +38,11 @@ namespace AutoFire
 
     internal sealed class AutoFireWatcher : MonoBehaviour
     {
-        const string SimKeyPath = "<Keyboard>/scrollLock";   // 虚拟键盘的专用模拟键（ScrollLock 平常没人按，不会和游戏按键冲突）
-        const string VirtualDeviceName = "LMaxAutoFireKeyboard";
-        Keyboard virtualKb;         // 虚拟键盘（全局只建一次，InputSystem 的设备本来就不随场景销毁）
+        const string SimKeyPath = "<Keyboard>/scrollLock";   // 模拟按住的键（ScrollLock 平常没人按，不会和游戏按键冲突）
         PlayerController boundPc;   // 已处理过的那一局的 PlayerController
         bool hintDone;              // 本局底部操作指引是否已注入成功
-        bool autoOn;                // 开关状态：true = 虚拟键盘按住 ScrollLock（持续开火）
+        bool autoOn;                // 开关状态：true = 持续按住左键（一直开火）
+        readonly List<Key> keysBuf = new List<Key>(16);   // 合并键盘状态用的临时表（复用，避免每帧分配）
 
         void Update()
         {
@@ -50,17 +51,26 @@ namespace AutoFire
                 var pc = PlayerController.Instance;
                 if (pc == null)
                 {
-                    // 不在局内（主菜单 / 结算后）：离开局内时把模拟按住松开，开关归零
-                    if (autoOn) { autoOn = false; Release(); }
+                    // 不在局内（主菜单 / 结算后）：开关归零；若之前开着，立刻把真实键盘上模拟按住的 ScrollLock 剥掉
+                    if (autoOn)
+                    {
+                        autoOn = false;
+                        var k = Keyboard.current;
+                        if (k != null) PushPhysical(k);
+                    }
                     boundPc = null; hintDone = false;
                     return;
                 }
                 if (!ReferenceEquals(pc, boundPc))
                 {
+                    if (autoOn)
+                    {
+                        autoOn = false;
+                        var k = Keyboard.current;
+                        if (k != null) PushPhysical(k);
+                    }
                     boundPc = pc;
                     hintDone = false;
-                    autoOn = false;
-                    Release();
                     Setup(pc);
                 }
                 // 原版指引可能要等战斗界面出来后文字才齐，没找到就隔几帧再试（每 8 帧一次，找到即停）
@@ -72,24 +82,19 @@ namespace AutoFire
                 if (kb.leftCtrlKey.wasPressedThisFrame || kb.rightCtrlKey.wasPressedThisFrame)
                 {
                     autoOn = !autoOn;
-                    Apply();
+                    if (autoOn) PushMerged(kb); else PushPhysical(kb);   // 开：立刻按住 ScrollLock；关：立刻把 ScrollLock 剥掉
                     Debug.Log("[AutoFire] Ctrl 切换：自动开火 " + (autoOn ? "ON（持续按住左键）" : "OFF"));
                 }
+                // 开关 ON 期间每帧重推「真实按键 + ScrollLock」：真实键盘每来一次新按键事件（WASD、Q…）都会把整份键盘状态覆盖一次，
+                // 覆盖那一刻 ScrollLock 没了、Fire 会被清 0；这一推在下一帧把 ScrollLock 补回去，自动开火不断
+                if (autoOn) PushMerged(kb);
             }
             catch (Exception e) { Debug.LogWarning("[AutoFire] Update failed: " + e); }
         }
 
-        // 进战斗时做两件事：没建过虚拟键盘就建一块（若它抢了 current 就把真实键盘让回 current）；给 Fire 动作补上专属的模拟绑定
+        // 进战斗时给原版「Fire」动作补上 <Keyboard>/scrollLock 绑定（已存在不重复加：同一份 actions 资产可能被多次复用）
         void Setup(PlayerController pc)
         {
-            if (virtualKb == null)
-            {
-                var realKb = Keyboard.current;   // 建之前真正的键盘
-                virtualKb = InputSystem.AddDevice<Keyboard>(VirtualDeviceName);
-                // 新设备可能被 Input System 当成 current（最后使用的键盘）——被抢了就立刻让真实键盘重新成为 current，不影响游戏里的其它键盘判断
-                if (realKb != null && !ReferenceEquals(Keyboard.current, realKb)) realKb.MakeCurrent();
-                Debug.Log("[AutoFire] 已建虚拟键盘 deviceId=" + virtualKb.deviceId + " current=" + (Keyboard.current != null ? Keyboard.current.name : "null") + " devices=" + InputSystem.devices.Count);
-            }
             var pi = pc.playerInput;
             if (pi == null) { Debug.LogWarning("[AutoFire] playerInput 为空，跳过"); return; }
             var actions = pi.actions;
@@ -102,13 +107,22 @@ namespace AutoFire
             Debug.Log("[AutoFire] Fire 动作绑定模拟键：已有=" + has + " 绑定总数=" + fire.bindings.Count + " actionEnabled=" + fire.enabled);
         }
 
-        // 把开关状态落到虚拟键盘上：ON = 按住 ScrollLock（保持该状态，游戏一直读为 1），OFF = 全松开
-        void Apply()
+        // 推一份「当前按下的真实按键 + 强制按住 ScrollLock」的键盘状态（开关 ON 时每帧调用）
+        void PushMerged(Keyboard kb)
         {
-            if (virtualKb == null) return;
-            InputSystem.QueueStateEvent(virtualKb, autoOn ? new KeyboardState(Key.ScrollLock) : new KeyboardState());
+            keysBuf.Clear();
+            foreach (var k in kb.allKeys) if (k.isPressed) keysBuf.Add(k.keyCode);
+            if (!keysBuf.Contains(Key.ScrollLock)) keysBuf.Add(Key.ScrollLock);   // 确保模拟键一定在
+            InputSystem.QueueStateEvent(kb, new KeyboardState(keysBuf.ToArray()));
         }
-        void Release() { if (virtualKb != null) InputSystem.QueueStateEvent(virtualKb, new KeyboardState()); }
+
+        // 推一份「只有当前按下的真实按键、不含模拟的 ScrollLock」的键盘状态（关开关 / 离开局内时把 ScrollLock 剥掉）
+        void PushPhysical(Keyboard kb)
+        {
+            keysBuf.Clear();
+            foreach (var k in kb.allKeys) if (k.isPressed && k.keyCode != Key.ScrollLock) keysBuf.Add(k.keyCode);
+            InputSystem.QueueStateEvent(kb, new KeyboardState(keysBuf.ToArray()));
+        }
     }
 
     // 底部操作指引注入：
