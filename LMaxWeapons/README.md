@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.5）
+# LMax Weapons（LMax 的武器 · 1.1.6）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -41,9 +41,9 @@
 2. 爆炸波前**整圈同步引爆**：每隔 0.2 秒（整圈共用一个计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）；不再让各点位独立计时 / 新点位立即引爆，所以视觉是从内向外一圈一圈的同心圆环，不再是螺旋状。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N = ceil(π / (2·asin(Re·scale / (2r))))`（`r ≤ Re·scale/2` 时为 1），宁可重叠不漏缝。最大半径处约 29 个点位；内圈爆炸范围只有 50%～56%，点位数会比满范围时更多。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
 4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return，连 `HPChange(0)` / 受击事件都不发），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径被最外圈余波扫到的目标封顶 200%。每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。**1.1.3 修复**：Unity 的 `OnCollisionEnter2D` / `OnTriggerEnter2D` 对 `enabled=false` 的 MonoBehaviour 仍会派发，1.1.2 只禁用原版 `HarmfulOnContact` 挡不住它继续每次碰撞固定扣 50 血（把径向伤害曲线盖住）；现在 M.A.D.M.A.N. 用独立克隆模板，模板上直接 `DestroyImmediate` 移除 `HarmfulOnContact`，并注册独立对象池 tag（`PF_MadmanExplosion`），与爆炸狙击枪的 `PF_ExplosiveSniperExplosion` 对象池彻底隔离；M.A.D.M.A.N. 只结算 `MadmanExplosionDamage` 的径向伤害（保留 `HarmfulOnContact.HitNotification` 通知），狙击枪仍走原版固定伤害。**1.1.5 自伤规则**：原版爆炸 tag 是 `HarmfulToPlayer`，玩家 `PlayerHealth` 碰到会掉 1 心（原版手雷自伤机制）；M.A.D.M.A.N. 的爆炸**保留该 tag**，但对带 `MadmanExplosionDamage` 的爆炸加了 `PlayerHealth.CheckCollision` 前置补丁：按玩家当前位置距 origin 的真实距离套同一条伤害曲线，0 伤害（前 10% 射程）时跳过扣血，>0 伤害时放行原版扣血（1 心/次，带无敌帧、闪避与防护判定）。即「该无伤就无伤，该有伤就照常掉血」。
-5. 单个爆炸节点的范围（`localScale`）也随同一进度 `t` 从 50% 线性增到 100%（`MadmanExplosionScaleAtRadius`）；中心 r=0 和 10% 射程以内是 50%，最外圈 100%。
+5. 单个爆炸节点的范围（`localScale`）也随同一进度 `t` 从 50% 线性增到 100%（`MadmanExplosionScaleAtRadius`）；10% 射程处是 50%，最外圈 100%。1.1.6 起玩家脚下（r=0）的起点点位已取消，不再生成中心爆炸/播起爆音效，波从第一个 0.2s 圈（r≈1.0）开始引爆。
 6. 伤害取开火瞬间的 `pc.gun.damage`（已含 BulletDamage 升级），传给波的每个爆炸作为 `baseDamage`。
-7. 波到达最大半径时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波消失已不足半个圈间隔（0.1s），这一圈会跳过，由最外圈统一补，避免两圈相隔几毫秒叠在一起。**每圈（含起点 r=0 和收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`；仍不逐次震屏。
+7. 波到达最大半径时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波消失已不足半个圈间隔（0.1s），这一圈会跳过，由最外圈统一补，避免两圈相隔几毫秒叠在一起。**每圈（含收尾最外圈；1.1.6 起无玩家脚下起点爆炸）只播一次原版爆炸音效** `ExplosionSound.Play(null)`；仍不逐次震屏。
 8. 爆炸对象池从 50 扩到 80：整圈同步引爆时，当前圈最多 29 个 + 上一圈（0.3s 生命周期内）约 27 个，峰值约 56，80 足够（池本身也支持不够自动扩容）。
 9. 选枪菜单里在爆炸狙击枪之后追加第 13 个枪格（克隆十字弩条目），同样禁用 `*Victories` 文本、`preserveAspect=true`。
 
@@ -79,14 +79,14 @@
 2. 标题 → 开始游戏 → 选角色 → 选枪界面第 12 格是爆炸狙击枪，第 13 格是 M.A.D.M.A.N.；两格都显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩），各自点 Unlock 扣 5000 点解锁。爆炸狙击枪描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5；M.A.D.M.A.N. 描述：伤害 50 / 射速 2.0 / 每发弹丸 01 / 弹匣 01 / 换弹 3.0，附带「整圈同步引爆、每圈一次音效、最大射程前 10% 无伤害、之后线性到最外圈 200%」说明。
 3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘 PNG 狙击枪（握持像素钉在角色手部、枪口朝准星、不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
-5. 选 M.A.D.M.A.N. 进局：手上是原版榴弹发射器模型；左键开火只听见枪声 / 枪口火光 / 原版开火动画，弹匣变成 001/001，随后 3 秒换弹条；角色脚下出现一个原版爆炸（50% 范围、0 伤害 + 一次爆炸音效），之后每隔 0.2 秒沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。每个爆炸节点的范围从 50% 线性增大到 100%；敌人按自己离你的真实距离吃伤害：最大射程前 10% 范围内严格 0 伤害（哪怕被爆炸圈盖住也不掉血），10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage 升级同步增长）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波到达约 9.09 世界单位半径时整圈同时爆一圈满范围、200% 伤害后结束。
+5. 选 M.A.D.M.A.N. 进局：手上是原版榴弹发射器模型；左键开火只听见枪声 / 枪口火光 / 原版开火动画，弹匣变成 001/001，随后 3 秒换弹条；玩家脚下不再出现爆炸（1.1.6 取消起点点位），0.2 秒后开始沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。每个爆炸节点的范围从 50% 线性增大到 100%；敌人按自己离你的真实距离吃伤害：最大射程前 10% 范围内严格 0 伤害（哪怕被爆炸圈盖住也不掉血），10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage 升级同步增长）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波到达约 9.09 世界单位半径时整圈同时爆一圈满范围、200% 伤害后结束。
 6. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] 原版火炮射程=4.5464 → M.A.D.M.A.N. 爆炸波最大半径=9.0928，爆炸碰撞半径=1.000`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2`、`[LMaxWeapons] M.A.D.M.A.N. 组装完成：damage=50 ammo=1 reload=3 waveSpeed=5 interval=0.2 range=9.093` 和 `已把「爆炸狙击枪」注入选枪菜单…` / `已把「M.A.D.M.A.N.」注入选枪菜单…`（共 13 把枪）；无 Harmony / 注入报错。
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.5） |
+| `LMaxWeapons.dll` | 模组本体（1.1.6） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -96,7 +96,7 @@
 - 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
 - 爆炸狙击枪删掉了模型 `Animator`（没有原版开火后坐动画，保留 `PF_MuzzleFlash` 枪口火光，枪声借用十字弩）；M.A.D.M.A.N. 直接复用原版榴弹发射器模型（保留原版开火动画 / 枪口火光 / 枪声），图标暂用榴弹发射器图标。
 - M.A.D.M.A.N. 数值（基础伤害 50、射击间隔 0.5s、换弹 3.0s、波速 5 单位/秒、爆炸圈间隔 0.2s、前 10% 射程无伤害、最外圈 200%、解锁价 5000、3 个进化内容）与狙击枪一样都是 `WeaponsPlugin` 顶部常量，可按手感直接改常量重编。
-- M.A.D.M.A.N. 每圈（含起点 r=0 与收尾最外圈）只调用一次 `ExplosionSound.Play(null)`，不会因为一圈有 29 个爆炸就叠 29 次音效；不逐次震屏。原版 `SoundEffectSO` 对同名音效有最多 10 个同时播放的限流，如果实测觉得音效太密 / 尾声被吞，可调大 `MadmanExplosionInterval` 或后续换更短的音效。
+- M.A.D.M.A.N. 每圈（1.1.6 起含收尾最外圈，不再有起点 r=0 爆炸）只调用一次 `ExplosionSound.Play(null)`，不会因为一圈有 29 个爆炸就叠 29 次音效；不逐次震屏。原版 `SoundEffectSO` 对同名音效有最多 10 个同时播放的限流，如果实测觉得音效太密 / 尾声被吞，可调大 `MadmanExplosionInterval` 或后续换更短的音效。
 - 选枪菜单现在 13 格（原版 11 + 新 2）：若原版网格布局为固定 6 列会排成三行（6+6+1），`Buttons` 容器按拉伸锚点留白，正常不溢出；实机请顺手看一眼第 13 格位置。
 - 枪身贴图是嵌入 DLL 的手绘 PNG（`Assets/ExplosiveSniperRifle.png`，Point 采样），不修改游戏目录里的任何资产；子弹贴图仍是运行时 `Texture2D` 生成，退出即消失。
 - 手绘 PNG 里的两个纯红像素（坐标 28,3 和 29,3）目前原样保留显示，没有特殊用途；如果只是画图时的标记色，改图重编即可。
@@ -107,6 +107,9 @@
 
 ## Changelog
 
+- **1.1.6**：取消玩家脚下起点（r=0）爆炸点位。
+  - `MadmanWave.Init` 不再调用 `SpawnMadmanExplosionAt(origin, ...)`，也不再播起点那一次 `PlayExplosionSound()`；波从第一个 `cycleInterval` 圈（0.2s 后 r≈1.0）开始引爆。
+  - 其余圈的点位数量、爆炸范围 50%→100%、伤害曲线、对玩家的 0 伤区/有伤区自伤判定、音效节奏均未改动；版本号升到 1.1.6。
 - **1.1.5**：自伤改为按 M.A.D.M.A.N. 伤害曲线判定（替换 1.1.4 的一刀切 Untagged 方案）。
   - 新增 **Harmony 补丁 6（`PlayerHurtByMadmanPatch`）**：`PlayerHealth.CheckCollision` prefix —— 对带 `MadmanExplosionDamage` 的爆炸按玩家所在位置距 origin 的真实距离调用 `MadmanDamageAtDistance`：结果 0（前 10% 无伤区）返回 `false` 跳过原版 `HarmfulToPlayer` 扣血；结果 >0 放行原版逻辑（玩家掉 1 心，带无敌帧/闪避/防护判定）。其它带 `HarmfulToPlayer` tag 的物体不受影响。
   - `MadmanExplosionDamage` 新增 `WouldHarmAt(Vector3 worldPos)` 给补丁复用同一条曲线；专用爆炸模板保留原版 `HarmfulToPlayer` tag，移除 1.1.4 的 `Untagged` 改动；版本号升到 1.1.5。

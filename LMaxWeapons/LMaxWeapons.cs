@@ -67,6 +67,8 @@ namespace LMaxWeapons
 //     保留原版 HarmfulToPlayer tag，挂 PlayerHealth.CheckCollision 前置补丁：对带 MadmanExplosionDamage 的爆炸，
 //     先按玩家距 origin 的真实距离套同一条伤害曲线，算出 0 伤害（前 10% 射程）就跳过原版扣血；
 //     算出 >0 伤害就放行原版 PlayerHealth 扣血（和原版手雷自伤一样：1 颗心、带无敌帧/闪避/防护判定）
+// 1.1.6：取消玩家脚下起点（r=0）的那个爆炸点位：Init 不再生成中心爆炸也不播那次起爆音效，波改为第一圈（0.2s 后 r≈1.0）才开始引爆；
+//     其余圈的点位、爆炸范围、伤害曲线、对玩家的自伤判定等全部不变。
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -76,7 +78,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.5";
+        public const string Version = "1.1.6";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -1020,7 +1022,7 @@ namespace LMaxWeapons
             if (!proj.isSecondary) NotificationExtensions.PostNotification(proj, ExplosiveProjectile.ProjExplodeEvent);
         }
 
-        // 每圈播一次原版爆炸音效（M.A.D.M.A.N. 的整圈/起点/收尾最外圈都走这里；爆炸狙击枪仍走 SpawnExplosion 内原逻辑）
+        // 每圈播一次原版爆炸音效（M.A.D.M.A.N. 的每个整圈 / 收尾最外圈都走这里；爆炸狙击枪仍走 SpawnExplosion 内原逻辑）
         internal static void PlayExplosionSound()
         {
             if (ExplosionSound != null) ExplosionSound.Play(null);
@@ -1340,7 +1342,7 @@ namespace LMaxWeapons
     //     最大射程前 10% 为 0，10% 处开始 0% → 200% 线性，最外圈 200%；重叠几个爆炸就结算几次。
     //   - 单个爆炸的范围（localScale）随半径进度线性 50% → 100%（与伤害共用同一进度：10% 处 50%，最外圈 100%）；
     //     点位数量用「缩放后的实际爆炸半径」计算，保证内圈小爆炸也能覆盖圆周、不漏缝。
-    //   - 每圈（含起点和收尾最外圈）只播放一次原版爆炸音效。
+    //   - 每圈（含收尾最外圈；1.1.6 起不再有玩家脚下的起点爆炸）只播放一次原版爆炸音效。
     //   - 波到达最大半径时，再沿最外圈补一圈满伤害（200%）爆炸然后销毁波对象。
     public sealed class MadmanWave : MonoBehaviour
     {
@@ -1354,8 +1356,7 @@ namespace LMaxWeapons
         float ringTimer;    // 距离下一次整圈引爆还剩多少秒（整圈共用一个计时器，保证同步）
         bool initialized;
 
-        // 初始化：记录参数，并立刻在最中心（r=0）放一次起爆点（算第 1 圈，播一次音效）。
-        // 起点进度为 0：范围 50%，且这一下爆炸圈半径（0.5）完全落在 10% 无伤区（~0.909）内，伤害恒为 0。
+        // 初始化：记录参数，不在玩家脚下放爆炸（1.1.6 取消 r=0 起点点位）；波从第一个 0.2s 圈开始引爆。
         public void Init(Vector2 origin, float maxRadius, float expandSpeed, float cycleInterval, float explosionRadius, float baseDamage)
         {
             this.origin = origin;
@@ -1367,11 +1368,6 @@ namespace LMaxWeapons
             this.age = 0f;
             this.ringTimer = this.cycleInterval;
             initialized = true;
-
-            // 起点（最大射程的 0%）无伤害，只播原版爆炸特效 + 一次音效；起点爆炸范围取 50%
-            float centerScale = WeaponsPlugin.MadmanExplosionScaleAtRadius(0f, this.maxRadius);
-            WeaponsPlugin.SpawnMadmanExplosionAt(origin, origin, this.maxRadius, this.baseDamage, centerScale);
-            WeaponsPlugin.PlayExplosionSound();
         }
 
         void Update()
