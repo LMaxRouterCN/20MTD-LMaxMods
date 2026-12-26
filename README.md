@@ -24,9 +24,9 @@
 
 | 目录 | dll（装到 BepInEx/plugins/） | 插件名 | GUID | 版本 |
 |---|---|---|---|---|
-| `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.3.0 |
+| `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.4.0 |
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
-| `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.1 |
+| `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
 
 ## 构建
 

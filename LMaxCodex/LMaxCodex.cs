@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.3.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.4.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.3.0";
+        public const string Version = "1.4.0";
 
         internal void Awake()
         {
@@ -390,6 +390,59 @@ namespace LMaxCodex
             }
         }
 
+        // 局内准星补绘：游戏自己的准星是 ShootingCursor.cursorTransform，挂在游戏自己的 Canvas 上，排序低于图鉴（32760）会被盖住。
+        // 做法：在 CanvasGo 最上层放一个同精灵的 Image 副本，LateUpdate 里每帧抄真准星的位置/旋转/尺寸/图片（只抄不接管），
+        // 这样图鉴开着时准星仍画在图鉴之上；离局 / 原准星隐藏时副本跟着隐藏。
+        internal sealed class CursorGhost : MonoBehaviour
+        {
+            public RectTransform Target;
+            public Image TargetImage;
+            static readonly FieldInfo CursorTransformF = AccessTools.Field(typeof(ShootingCursor), "cursorTransform");
+            RectTransform srcRt;
+            Image srcImg;
+
+            void LateUpdate()
+            {
+                try
+                {
+                    if (Target == null) return;
+                    var sc = ShootingCursor.Instance;
+                    var t = (sc != null && CursorTransformF != null) ? CursorTransformF.GetValue(sc) as RectTransform : null;
+                    if (t == null || !t.gameObject.activeInHierarchy)
+                    {
+                        if (Target.gameObject.activeSelf) Target.gameObject.SetActive(false);
+                        return;
+                    }
+                    if (!ReferenceEquals(t, srcRt))
+                    {
+                        srcRt = t;
+                        srcImg = t.GetComponent<Image>();
+                        if (srcImg == null) srcImg = t.GetComponentInChildren<Image>(true);
+                    }
+                    if (srcImg == null)
+                    {
+                        if (Target.gameObject.activeSelf) Target.gameObject.SetActive(false);
+                        return;
+                    }
+                    if (!Target.gameObject.activeSelf) Target.gameObject.SetActive(true);
+
+                    // 先摆 pivot / 尺寸 / 旋转，最后抄世界坐标（RectTransform.position 指 pivot 点的世界位置）
+                    Target.pivot = t.pivot;
+                    Vector3 ls = t.lossyScale;
+                    Target.sizeDelta = Vector2.Scale(t.rect.size, new Vector2(Mathf.Abs(ls.x), Mathf.Abs(ls.y)));
+                    Target.rotation = t.rotation;
+                    Target.position = t.position;
+
+                    TargetImage.sprite = srcImg.sprite;
+                    TargetImage.color = srcImg.color;
+                    TargetImage.preserveAspect = srcImg.preserveAspect;
+                    TargetImage.type = srcImg.type;
+                    TargetImage.fillAmount = srcImg.fillAmount;
+                }
+                catch { }
+            }
+        }
+
         // 开窗滑入：窗口从屏幕底边升到居中；easeOutBack 带一丁点过冲，落点有点「弹上来」的手感
         internal sealed class SlideIn : MonoBehaviour
         {
@@ -492,6 +545,15 @@ namespace LMaxCodex
             for (int i = 0; i < Pages.Length; i++) Pages[i] = BuildPage(i, H - 64f);
             CurrentPage = 0;
             ApplyPageOffset(0f);
+
+            // 准星补绘层：放在 CanvasGo 最后一个子物体（同 Canvas 内后画的盖在上面；Canvas 重新 SetActive 时它跟着图鉴一起停）
+            var ghostRt = NewRect("cursorGhost", CanvasGo.transform, new Rect(0, 0, 32, 32));
+            var ghostImg = ghostRt.gameObject.AddComponent<Image>();
+            ghostImg.raycastTarget = false;
+            ghostRt.gameObject.SetActive(false);
+            var ghost = CanvasGo.AddComponent<CursorGhost>();
+            ghost.Target = ghostRt;
+            ghost.TargetImage = ghostImg;
         }
 
         // 造一页：root(ScrollRect) > viewport(透明接收层 + RectMask2D) > content(行容器)

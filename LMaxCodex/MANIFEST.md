@@ -1,4 +1,4 @@
-# LMax Codex（1.3.0）· 升级图鉴
+# LMax Codex（1.4.0）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.3.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」） |
+| `LMaxCodex.dll` | 模组本体 1.4.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 局内准星补绘层（图鉴开着时准星仍可见） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,11 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.4.0（相对 1.3.0）改了什么
+
+- **局内准星补绘（`CodexUI.CursorGhost`）**：游戏自己的准星是 `ShootingCursor.cursorTransform`，在游戏自己的 Canvas 上，排序低于图鉴 Canvas（32760）会被盖住看不见。现在在 `CanvasGo` 最上层（最后一个子物体）放一个 `Image` 副本 `cursorGhost`，`LateUpdate` 每帧抄真准星的 pivot / 世界尺寸（`rect.size * lossyScale` 抵消两边 CanvasScaler 差异）/ 旋转 / 世界坐标，以及 `Image` 的 sprite、color、preserveAspect、type、fillAmount；真准星不存在或隐藏（`activeInHierarchy == false`）时副本跟着隐藏。只抄不接管，不影响游戏自己的瞄准逻辑
+- 主菜单/非战斗场景没有 `ShootingCursor.Instance`，副本保持隐藏
 
 ## 1.3.0（相对 1.2.0）改了什么
 

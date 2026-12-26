@@ -18,7 +18,7 @@ namespace RunesInEndlessMode
     {
         public const string GUID = "com.lmaxrouter.mtd.runesinendlessmode";
         public const string PluginName = "Runes in Endless Mode";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
 
         internal void Awake()
         {
@@ -70,12 +70,28 @@ namespace RunesInEndlessMode
     }
 
     // 模式选择界面的描述文字：ToggleGroupMenu<MapData> 选中项一变就调 MapDescription.Refresh()，
-    // 里面只做 descriptionTMP.text = data.description。Postfix 里把「符文不可用」那个模式（runesDisabled=true）的描述整段换成模组文案。
+    // 里面只做 descriptionTMP.text = data.description。Postfix 里把「符文不可用」那个模式（runesDisabled=true）的描述里
+    // 最后那一句（「符文不可用。」/「Runes disabled.」等）换成模组文案，前面的得分/多次升级说明原样保留。
     [HarmonyPatch(typeof(MapDescription), "Refresh")]
     internal static class EndlessDescriptionPatch
     {
-        internal const string NewDescription = "[RunesInEndlessMode]: 无尽模式中符文依然可用!";
+        internal const string NewSentence = "[RunesInEndlessMode]: 无尽模式中符文依然可用!";
         static readonly FieldInfo DescTmpF = AccessTools.Field(typeof(MapDescription), "descriptionTMP");
+
+        // 原版中文："挑战更高得分吧！<br>升级可以多次选择!<br>符文不可用。"
+        // 只替换最后一句：有 <br> 就按最后一段换；没有就找「符文不可用」/ "Runes disabled" 位置；都找不到才整段换
+        internal static string ReplaceLastSentence(string original)
+        {
+            if (string.IsNullOrEmpty(original)) return NewSentence;
+            const string br = "<br>";
+            int idx = original.LastIndexOf(br, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) return original.Substring(0, idx + br.Length) + NewSentence;
+            int z = original.IndexOf("符文不可用", StringComparison.Ordinal);
+            if (z >= 0) return original.Substring(0, z) + NewSentence;
+            int e = original.IndexOf("Runes disabled", StringComparison.OrdinalIgnoreCase);
+            if (e >= 0) return original.Substring(0, e) + NewSentence;
+            return NewSentence;
+        }
 
         static void Postfix(MapDescription __instance)
         {
@@ -84,7 +100,7 @@ namespace RunesInEndlessMode
                 var data = __instance.data;
                 if (data == null || !data.runesDisabled) return;
                 var tmp = DescTmpF != null ? DescTmpF.GetValue(__instance) as TMP_Text : null;
-                if (tmp != null) tmp.text = NewDescription;
+                if (tmp != null) tmp.text = ReplaceLastSentence(data.description);
             }
             catch (Exception e)
             {

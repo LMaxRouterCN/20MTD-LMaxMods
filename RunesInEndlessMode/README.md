@@ -19,8 +19,9 @@ foreach (RuneData rune in Loadout.RuneSelection) rune.Apply(player);
 
 这样不修改 ScriptableObject 资产数据，只在这一帧的 Start 执行期间「开闸」。
 
-另外给 `flanne.UI.MapDescription.Refresh` 挂 Postfix：模式选择界面选中「无尽模式」（`runesDisabled = true`）时，把描述文字整段替换成
-`[RunesInEndlessMode]: 无尽模式中符文依然可用!`（原版是「挑战更高得分吧！升级可以多次选择! 符文不可用。」）。
+另外给 `flanne.UI.MapDescription.Refresh` 挂 Postfix：模式选择界面选中「无尽模式」（`runesDisabled = true`）时，
+把原版描述（`挑战更高得分吧！<br>升级可以多次选择!<br>符文不可用。`）的**最后一句**（「符文不可用。」/「Runes disabled.」等）替换成
+`[RunesInEndlessMode]: 无尽模式中符文依然可用!`，前面的得分/多次升级说明原样保留。
 
 ## 文件
 
@@ -43,5 +44,6 @@ dotnet build RunesInEndlessMode\RunesInEndlessMode.csproj -c Debug
 
 ## 版本
 
+- 1.0.2 — 描述替换改为只换最后一句「符文不可用。」/「Runes disabled.」，前面的原版描述保留
 - 1.0.1 — 模式选择界面的无尽模式描述文字替换为 `[RunesInEndlessMode]: 无尽模式中符文依然可用!`
 - 1.0.0 — 初版：Prefix 临时置 `runesDisabled=false`，Postfix 还原；GUID `com.lmaxrouter.mtd.runesinendlessmode`
