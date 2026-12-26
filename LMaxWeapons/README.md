@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.0.0）
+# LMax Weapons（LMax 的武器 · 1.0.1）
 
 给《20 Minutes Till Dawn》新增一把武器：**爆炸狙击枪 / Explosive Sniper Rifle**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -16,11 +16,13 @@
 | 散布 / 不精准 | 0 / 0（指哪打哪） |
 | 子弹外形 | 「尾部更长的菱形」（风筝形）：128×48 贴图，最宽处靠前 64%，尾段约 81px、头段约 46px；长度与原版圆形子弹直径一致（0.2 世界单位） |
 | 枪身图标 | 16×16 像素画狙击枪（深紫描边 / 青绿枪身 / 奶油高光，和原版图标同色板）；选枪界面格子、手持枪身、Loadout 共用 |
+| 解锁价格 | 5000 点（走原版 `Unlockable` 解锁流程，点击 Unlock 按钮真实扣 5000 点并写入存档） |
 
 ## 选枪菜单
 
 - 标题界面加载后，克隆原版十字弩的选枪条目追加到 `GunMenu/Buttons` 末尾（第 12 格，下标 11），显示名「爆炸狙击枪」。
-- 自动调用原版 `Unlockable.Unlock()` 再删掉 `Unlockable`，所以条目一定可点、不显示锁 / 价格；去掉克隆来的十字弩战绩星星。
+- 解锁价格 5000：保留克隆来的 `Unlockable`，反射改 `unlockCost = 5000` 和 `unlockCostTMP.text = "Unlock<br>5000"`，并追加到 `TitleScreenController.gunUnlocker.unlockables` 数组末尾；之后原版 `LoadData` 会把新槽位按存档设为锁定（锁图标 + Unlock 5000），点击按钮走原版 `UnlockWithPoints()` 扣 5000 点解锁，`Save()` 时新槽位一起写入 `gamedata.json` 持久化。
+- 去掉克隆来的十字弩战绩星星子物体（先 `SetActive(false)` 再销毁，不残留「15 ✦」）；销毁克隆条目 `LoadoutItem` 上的十字弩 `Animator`（`AC_CrossbowUI` 会逐帧把格子图标改回十字弩 `T_Crossbow_SS_0`），保证格子显示新枪图标。
 - 存档 `gunHighestClear` 长度为 20，下标 11 不会越界；原版选枪菜单本身不持久化「上次选中的枪」（重启游戏后回到默认选中项），新条目跟随原版行为。
 - 20 级枪械进化菜单固定抽 3 个进化，所以给它配了 3 个只改属性、不换枪的进化：
   - **极速膛线**：弹速 +50%（子弹飞得更快，伤害也随之提高）
@@ -32,18 +34,20 @@
 
 - **组装**：标题场景加载后（`WeaponInstaller.OnSceneLoaded`，`scene.buildIndex == 0`）从 `Resources.FindObjectsOfTypeAll<GunData>()` 找到 `RevolverData` / `CrossbowData` / `GrenadeLauncherData`：
   - `Instantiate(RevolverData)` 当枪数据底子，改所有数值、名称本地化 key、图标、模型、子弹、进化列表；
-  - 模型克隆左轮 `PF_Revolver`，删掉 `Animator`（否则开火动画会把贴图切回左轮帧），`GunSprite` 换成自绘图标，`Firepoint` 前移到 `x = 0.68` 对齐枪口；
-  - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；
-  - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 50 个，`dontDestroy = true`）。
+  - 模型克隆左轮 `PF_Revolver`，删掉 `Animator`（否则开火动画会把贴图切回左轮帧），`GunSprite` 换成自绘图标，`Firepoint` 前移到 `x = 0.68` 对齐枪口；模板本体保持 `SetActive(false)` 隐藏；
+  - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；模板同样保持 `SetActive(false)`；
+  - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`，克隆后立即 `SetActive(false)`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 50 个，`dontDestroy = true`）。
+  - 三个模板都隐藏是为了不让它们作为活动物体留在 `DontDestroyOnLoad` 场景原点（之前会导致标题界面屏幕中央出现枪贴图、战斗中枪贴图粘在地上）。
 - **Harmony 补丁 1（弹速增伤）**：`Gun.GetProjectileRecipe` postfix —— 只对 `gunData` 是本模组的枪生效，`recipe.damage *= recipe.projectileSpeed / data.projectileSpeed`。原版 `GetProjectileRecipe` 里 `recipe.projectileSpeed = stats[ProjectileSpeed].Modify(gunData.projectileSpeed)`，所以所有弹速加成 / 削减都会实时反映到伤害倍率；没有弹速加成时倍率正好 ×1。
 - **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
-- **Harmony 补丁 3（本地化补种）**：`LocalizationSystem.UpdateDictionaries` postfix —— 切语言重建字典后重新写入自定义词条。
+- **Harmony 补丁 3（模型模板临时激活）**：`Gun.LoadGun` prefix / postfix —— 只对新枪生效：前置把隐藏模板 `SetActive(true)`，让 `Instantiate` 出来的枪模型是激活状态、`GetComponentsInChildren<Shooter>()` 能收集到开火组件；后置立刻把模板 `SetActive(false)` 藏回原位。参数名 `gunToLoad` 必须与原版一致。
+- **Harmony 补丁 4（本地化补种）**：`LocalizationSystem.UpdateDictionaries` postfix —— 切语言重建字典后重新写入自定义词条。
 
 ## 装机和验证
 
 1. `LMaxWeapons.dll` → 游戏目录 `BepInEx/plugins/`（和仓库其它模组一起装即可），重启游戏。
-2. 标题 → 开始游戏 → 选角色 → 选枪界面最右下角（第 12 格）出现「爆炸狙击枪」，无锁 / 无价格；悬停左侧描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5，描述「子弹飞得越快，伤害越高；命中敌人时爆炸。自带穿透 2，弹匣 5 发。」
-3. 进局：左上角弹药 005/005、手持自绘狙击枪；开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
+2. 标题 → 开始游戏 → 选角色 → 选枪界面最右下角（第 12 格）显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩）；点 Unlock 按钮扣 5000 点解锁，解锁后格子显示新枪图标；悬停左侧描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5，描述「子弹飞得越快，伤害越高：伤害 = 基础伤害 ×（当前弹速 ÷ 基础弹速，基础弹速等于十字弩弹速）。命中敌人时爆炸。自带穿透 2，弹匣 5 发。」
+3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘狙击枪（不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
 5. 加载日志应有：`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2` 和 `已把「爆炸狙击枪」注入选枪菜单，条目下标 11，共 12 把枪`；无 Harmony / 注入报错。
 
@@ -51,7 +55,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.0.0） |
+| `LMaxWeapons.dll` | 模组本体（1.0.1） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
 
@@ -66,6 +70,11 @@
 
 ## Changelog
 
+- **1.0.1**：修复与补充。
+  - 解锁价格设为 5000 点：保留原版 `Unlockable` 并追加进 `gunUnlocker.unlockables`，真实扣点、解锁、存档持久化；去掉锁图标 / Unlock 按钮强制隐藏。
+  - 武器描述加入伤害计算公式（中英文）。
+  - 模型 / 子弹 / 爆炸模板统一 `SetActive(false)`，新增 `Gun.LoadGun` prefix/postfix 在加载期间临时激活模型模板，修复标题界面屏幕中央和战斗中地面粘住枪贴图。
+  - 选枪条目销毁 `LoadoutItem` 上的 `AC_CrossbowUI` 动画器，修正新枪图标被换回十字弩的问题；战绩子物体立即隐藏再销毁。
 - **1.0.0**：初版，新增武器「爆炸狙击枪」。
   - 修复：选枪条目注入时机早于原版解锁加载，克隆源当时还是锁定外观 → 改为先调用 `Unlockable.Unlock()` 再销毁组件并兜底隐藏 `LockSprite` / `UnlockButton`，不再显示「Unlock 3150」和锁图标。
   - 补齐 3 个进化的描述本地化 key，并给 `LocalizationSystem.UpdateDictionaries` 挂补种补丁，切语言不丢文本。

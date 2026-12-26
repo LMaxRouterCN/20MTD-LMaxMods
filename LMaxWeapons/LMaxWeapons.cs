@@ -10,6 +10,7 @@ using flanne.TitleScreen;
 using flanne.UI;
 using flanne.UIExtensions;
 using HarmonyLib;
+using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -24,6 +25,11 @@ namespace LMaxWeapons
     //   - 弹匣 5 发（maxAmmo = 5，走原版 StatType.MaxAmmo 管线）
     //   - 子弹飞行速度初始值和原版十字弩一样（运行时直接抄 CrossbowData.projectileSpeed，不写死）
     //   - 子弹外形是「尾部更长的菱形」：运行时生成的风筝形（前尖短、尾尖长）贴图，替换掉原版圆形子弹贴图
+    // 1.0.1 修复与补充：
+    //   - 解锁价格 5000：保留克隆条目的 Unlockable 并追加进原版 gunUnlocker.unlockables（真实扣点解锁 + 存档持久化）
+    //   - 武器描述里写明伤害计算公式
+    //   - 模型/子弹/爆炸模板统一 SetActive(false) 藏起来（Gun.LoadGun 时由补丁临时激活），消除屏幕中央/战斗地面粘住贴图
+    //   - 选枪界面图标：销毁克隆条目 LoadoutItem 上的十字弩 Animator（AC_CrossbowUI 会把图标换回十字弩），并彻底隐藏战绩子物体
     // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -33,9 +39,10 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         // ---------------- 爆炸狙击枪数值（想调手感改这里就行） ----------------
+        internal const int SniperUnlockCost = 5000;       // 解锁价格（点数，走原版 Unlockable 解锁流程，会真实扣点并持久化）
         internal const float SniperDamage = 40f;           // 基础单发伤害（弹速倍率在命中前还会乘上去）
         internal const float SniperShotCooldown = 0.5f;    // 射击间隔（秒）
         internal const int SniperMaxAmmo = 5;              // 弹匣容量：5 发
@@ -73,9 +80,10 @@ namespace LMaxWeapons
         {
             Instance = this;
 
-            // 两个 Harmony 补丁：
+            // Harmony 补丁：
             // 1) Gun.GetProjectileRecipe 后置：新枪的伤害 ×（当前弹速 / 基础弹速）
             // 2) Projectile.OnCollisionEnter2D 后置：新枪的子弹命中敌人后爆一次
+            // 3) Gun.LoadGun 前置/后置：加载新枪模型时临时把隐藏模板激活，加载完再藏回去（保证克隆体拿到 Shooter 等组件）
             try
             {
                 var harmony = new Harmony(GUID);
@@ -90,6 +98,15 @@ namespace LMaxWeapons
                     harmony.Patch(hitMethod, postfix: new HarmonyMethod(typeof(ProjectileExplodePatch), nameof(ProjectileExplodePatch.Postfix)));
                 else
                     Logger.LogError("[LMaxWeapons] 找不到 Projectile.OnCollisionEnter2D，命中爆炸补丁没打上");
+
+                var loadGunMethod = AccessTools.Method(typeof(Gun), "LoadGun");
+                if (loadGunMethod != null)
+                {
+                    harmony.Patch(loadGunMethod,
+                        prefix: new HarmonyMethod(typeof(GunLoadTemplatePatch), nameof(GunLoadTemplatePatch.Prefix)),
+                        postfix: new HarmonyMethod(typeof(GunLoadTemplatePatch), nameof(GunLoadTemplatePatch.Postfix)));
+                }
+                else Logger.LogWarning("[LMaxWeapons] 找不到 Gun.LoadGun，新枪模型可能加载不出来");
 
                 // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
                 if (!localizationPatched)
@@ -159,8 +176,11 @@ namespace LMaxWeapons
                     if (expSrc != null)
                     {
                         // 克隆一份爆炸预制体并改名——ObjectPooler 是按名字当 tag 的，不能和原版榴弹的爆炸撞名
+                        // 注意这只是模板：立刻 SetActive(false) 藏起来，避免模板本身留在场景原点显示/生效；
+                        // 对象池会用 Instantiate 克隆出自己的池对象，命中时再激活池对象。
                         ExplosionPrefab = UnityEngine.Object.Instantiate(expSrc);
                         ExplosionPrefab.name = "PF_ExplosiveSniperExplosion";
+                        ExplosionPrefab.SetActive(false);
                         UnityEngine.Object.DontDestroyOnLoad(ExplosionPrefab);
                     }
                 }
@@ -299,6 +319,8 @@ namespace LMaxWeapons
         }
 
         // 克隆左轮模型：去掉 Animator（否则开枪动画会把贴图换回左轮帧），枪身贴图换成狙击枪图标，开火点前移对准枪口
+        // 返回的是「模板」：保持 SetActive(false) 藏起来，避免这个克隆体直接留在场景原点显示（标题界面屏幕中间 / 战斗地面粘住）。
+        // 进战斗时 Gun.LoadGun 会 Instantiate 它；GunLoadTemplatePatch 负责加载期间临时激活模板、加载后立刻藏回去。
         static GameObject BuildSniperModel(GameObject revolverModel)
         {
             var go = UnityEngine.Object.Instantiate(revolverModel);
@@ -321,11 +343,12 @@ namespace LMaxWeapons
             }
             var firepoint = go.transform.Find("Firepoint");
             if (firepoint != null) firepoint.localPosition = new Vector3(0.68f, 0f, 0f);   // 图标枪口在 +0.68 左右，枪口火焰对齐这里
-            go.SetActive(true);
+            go.SetActive(false);   // 模板隐藏；Gun.LoadGun 加载时由补丁临时激活
             return go;
         }
 
         // 克隆左轮子弹：换 Sprite 贴图 + 挂 SniperBulletMarker 标记
+        // 同样保持 SetActive(false) 当模板，避免子弹克隆体粘在场景原点；对象池（ObjectPooler）克隆池对象时会自己 SetActive(false) 管理激活。
         static GameObject BuildSniperBullet(GameObject revolverBullet, Sprite kiteSprite)
         {
             var go = UnityEngine.Object.Instantiate(revolverBullet);
@@ -339,7 +362,7 @@ namespace LMaxWeapons
                 if (sr != null) sr.sprite = kiteSprite;   // 颜色保持原版子弹的奶油色
             }
             go.AddComponent<SniperBulletMarker>();
-            go.SetActive(true);
+            go.SetActive(false);   // 模板隐藏；池对象由 ObjectPooler 克隆并在发射时激活
             return go;
         }
 
@@ -389,8 +412,8 @@ namespace LMaxWeapons
                     bool chinese = f.Name == "localizedCH" || f.Name == "localizedTC";
                     dict[KeyName] = chinese ? "爆炸狙击枪" : "Explosive Sniper Rifle";
                     dict[KeyDesc] = chinese
-                        ? "子弹飞得越快，伤害越高；命中敌人时爆炸。自带穿透 2，弹匣 5 发。"
-                        : "The faster the bullet flies, the more damage it deals. Explodes on hit. Innately pierces 2. 5-round magazine.";
+                        ? "子弹飞得越快，伤害越高：伤害 = 基础伤害 ×（当前弹速 ÷ 基础弹速，基础弹速等于十字弩弹速）。命中敌人时爆炸。自带穿透 2，弹匣 5 发。"
+                        : "The faster the bullet flies, the more damage it deals: Damage = Base Damage × (Current Speed ÷ Base Speed; Base Speed equals the Crossbow's). Explodes on hit. Innately pierces 2. 5-round magazine.";
                     dict[KeyEvoSpeed] = chinese ? "极速膛线" : "Hyper Rifling";
                     dict[KeyEvoSpeed + "_desc"] = chinese
                         ? "弹速 +50%（子弹飞得更快，伤害也随之提高）"
@@ -458,39 +481,51 @@ namespace LMaxWeapons
                 clone.transform.SetAsLastSibling();
                 clone.SetActive(true);
 
-                // 去掉 Unlockable：
-                // 注意注入时机在 TitleScreenController.Start（gunUnlocker.LoadData）之前，此刻克隆源十字弩还处在
-                // 预制体的「未解锁」外观（UnlockButton 激活、锁图标显示、按钮不可点），直接删组件会把这套锁定外观永久留下。
-                // 所以先调用它自己的 Unlock() 把解锁外观/可交互状态恢复正常，再删掉组件（它不在 unlockables 数组里，留着没意义）。
+                // 解锁价格 5000：保留克隆来的 Unlockable，改价格并把组件挂进 gunUnlocker.unlockables，
+                // 之后原版 InitState 的 LoadData 会按存档数组把新槽位设成锁定（锁图标 + Unlock 5000 按钮）；
+                // 点击按钮走原版 UnlockWithPoints() 真实扣 5000 点解锁，Save() 时新槽位一起写进存档持久化。
                 var unlockable = clone.GetComponent<Unlockable>();
                 if (unlockable != null)
                 {
-                    unlockable.Unlock();
-                    UnityEngine.Object.Destroy(unlockable);
+                    var costField = FindField(typeof(Unlockable), "unlockCost");
+                    costField?.SetValue(unlockable, SniperUnlockCost);
+                    var costTmpField = FindField(typeof(Unlockable), "unlockCostTMP");
+                    var costTmp = costTmpField?.GetValue(unlockable) as TMP_Text;
+                    if (costTmp != null) costTmp.text = "Unlock<br>" + SniperUnlockCost;   // 跟原版 Unlockable.Awake 的文本格式一致
+                    RegisterGunUnlockable(tsc, unlockable);
                 }
+                else Log?.LogWarning("[LMaxWeapons] 克隆条目上没有 Unlockable，无法设置 5000 解锁价格");
 
-                // 去掉克隆来的「战绩星星」子物体（原本显示的是十字弩的通关记录，对不上新枪）
+                // 去掉克隆来的「战绩」子物体（原本显示的是十字弩的通关记录，对不上新枪）
+                // 先 SetActive(false) 立即隐藏，再 Destroy 销毁（不等帧末，避免残留 15 战绩字样）
                 for (int i = clone.transform.childCount - 1; i >= 0; i--)
                 {
                     var ch = clone.transform.GetChild(i);
-                    if (ch.name.EndsWith("Victories", StringComparison.Ordinal)) UnityEngine.Object.Destroy(ch.gameObject);
+                    if (ch.name.EndsWith("Victories", StringComparison.Ordinal))
+                    {
+                        ch.gameObject.SetActive(false);
+                        UnityEngine.Object.Destroy(ch.gameObject);
+                    }
                 }
 
-                // 锁定图标 / 解锁按钮再保险关一次（Unlock() 已经关过，防止克隆源状态差异）
-                foreach (var img in clone.GetComponentsInChildren<Image>(true))
-                {
-                    if (img.name == "LockSprite") img.enabled = false;
-                }
-                var unlockBtnT = clone.transform.Find("UnlockButton");
-                if (unlockBtnT != null) unlockBtnT.gameObject.SetActive(false);
-
-                // 换菜单图标：LoadoutItem 的 Image 就是选枪界面格子里显示的那张枪图
+                // 换菜单图标：LoadoutItem 的 Image 就是选枪界面格子里显示的那张枪图。
+                // 注意 LoadoutItem 上带着十字弩的 AC_CrossbowUI 动画器，运行后会逐帧把 Image.sprite 覆写成
+                // T_Crossbow_SS_0（十字弩图标）；克隆体不需要这个动画器，先禁用再销毁它，图标才能保持新枪贴图。
                 var loadoutItem = clone.transform.Find("LoadoutItem");
-                var loadoutImg = loadoutItem != null ? loadoutItem.GetComponent<Image>() : null;
-                if (loadoutImg != null)
+                if (loadoutItem != null)
                 {
-                    loadoutImg.sprite = SniperIcon;
-                    loadoutImg.color = Color.white;
+                    var iconAnim = loadoutItem.GetComponent<Animator>();
+                    if (iconAnim != null)
+                    {
+                        iconAnim.enabled = false;
+                        UnityEngine.Object.Destroy(iconAnim);
+                    }
+                    var loadoutImg = loadoutItem.GetComponent<Image>();
+                    if (loadoutImg != null)
+                    {
+                        loadoutImg.sprite = SniperIcon;
+                        loadoutImg.color = Color.white;
+                    }
                 }
 
                 // 把条目的数据换成新枪
@@ -512,6 +547,36 @@ namespace LMaxWeapons
             catch (Exception e)
             {
                 Log?.LogWarning("[LMaxWeapons] 注入选枪菜单失败: " + e);
+            }
+        }
+
+        // 把新枪的 Unlockable 追加到 TitleScreenController.gunUnlocker.unlockables 数组末尾：
+        // - InitState.Enter 里 gunUnlocker.LoadData(SaveSystem.data.gunUnlocks) 会把存档数组按新长度扩容，
+        //   新槽位默认 false → 自动调用 Lock()，显示锁图标 + Unlock 5000 按钮；
+        // - 点击按钮走原版 Unlockable.UnlockWithPoints()，扣 5000 点并调用 Unlock()；
+        // - 原版 Save() 会通过 get_unlockData() 把新槽位一起写进 gamedata.json，重启后保持已解锁。
+        internal static void RegisterGunUnlockable(TitleScreenController tsc, Unlockable unlockable)
+        {
+            try
+            {
+                if (tsc == null || tsc.gunUnlocker == null || unlockable == null) return;
+                var field = FindField(typeof(UnlockablesManager), "unlockables");
+                if (field == null) { Log?.LogWarning("[LMaxWeapons] 找不到 UnlockablesManager.unlockables"); return; }
+                var oldArr = field.GetValue(tsc.gunUnlocker) as Unlockable[];
+                if (oldArr != null)
+                {
+                    for (int i = 0; i < oldArr.Length; i++)
+                        if (ReferenceEquals(oldArr[i], unlockable)) return;   // 防重复追加
+                }
+                int len = oldArr != null ? oldArr.Length : 0;
+                var arr = new Unlockable[len + 1];
+                if (oldArr != null) Array.Copy(oldArr, arr, len);
+                arr[len] = unlockable;
+                field.SetValue(tsc.gunUnlocker, arr);
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 注册枪械解锁项失败: " + e);
             }
         }
 
@@ -654,7 +719,44 @@ namespace LMaxWeapons
         }
     }
 
-    // 补丁 3：切换语言时原版 LocalizationSystem.UpdateDictionaries() 会整份替换所有语言的字典，
+    // 补丁 3：Gun.LoadGun 加载新枪时，临时激活隐藏的模型模板。
+    // 原因：新枪模板平时 SetActive(false) 藏起来（否则克隆体会粘在场景原点显示）；
+    // 但 LoadGun 内部是 Instantiate(model) 后立刻 GetComponentsInChildren<Shooter>()（默认不含未激活对象），
+    // 模板不激活会导致克隆体也是 inactive、Shooter 列表为空 → 开不了枪。
+    // 所以前置激活模板（Instantiate 出来的克隆体因此 active），后置立刻把模板藏回 inactive；克隆体已经独立留在玩家手上。
+    // 参数名 gunToLoad 必须和原版 Gun.LoadGun(GunData gunToLoad) 一致。
+    internal static class GunLoadTemplatePatch
+    {
+        public static void Prefix(GunData gunToLoad)
+        {
+            try
+            {
+                if (gunToLoad == null || !ReferenceEquals(gunToLoad, WeaponsPlugin.SniperGun)) return;
+                if (WeaponsPlugin.SniperGun != null && WeaponsPlugin.SniperGun.model != null)
+                    WeaponsPlugin.SniperGun.model.SetActive(true);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] GunLoadTemplatePatch.Prefix failed: " + e);
+            }
+        }
+
+        public static void Postfix(GunData gunToLoad)
+        {
+            try
+            {
+                if (gunToLoad == null || !ReferenceEquals(gunToLoad, WeaponsPlugin.SniperGun)) return;
+                if (WeaponsPlugin.SniperGun != null && WeaponsPlugin.SniperGun.model != null)
+                    WeaponsPlugin.SniperGun.model.SetActive(false);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] GunLoadTemplatePatch.Postfix failed: " + e);
+            }
+        }
+    }
+
+    // 补丁 4：切换语言时原版 LocalizationSystem.UpdateDictionaries() 会整份替换所有语言的字典，
     // 把本模组塞进去的自定义文本冲掉；这里在它跑完后立刻补种回去（只在资源已组装后生效，幂等）。
     internal static class LocalizationSeedPatch
     {
