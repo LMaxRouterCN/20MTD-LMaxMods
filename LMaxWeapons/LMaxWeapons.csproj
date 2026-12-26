@@ -2,4 +2,8 @@
   <PropertyGroup>
     <AssemblyName>LMaxWeapons</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- 爆炸狙击枪的手绘枪身贴图：作为嵌入资源打进 DLL（LogicalName 固定，运行时按这个名字读） -->
+    <EmbeddedResource Include="Assets\ExplosiveSniperRifle.png" LogicalName="LMaxWeapons.ExplosiveSniperRifle.png" />
+  </ItemGroup>
 </Project>

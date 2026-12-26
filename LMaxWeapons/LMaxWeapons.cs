@@ -30,6 +30,12 @@ namespace LMaxWeapons
     //   - 武器描述里写明伤害计算公式
     //   - 模型/子弹/爆炸模板统一 SetActive(false) 藏起来（Gun.LoadGun 时由补丁临时激活），消除屏幕中央/战斗地面粘住贴图
     //   - 选枪界面图标：销毁克隆条目 LoadoutItem 上的十字弩 Animator（AC_CrossbowUI 会把图标换回十字弩），并彻底隐藏战绩子物体
+    // 1.0.2 枪身贴图换成手绘 PNG（作为嵌入资源打进 DLL：Assets/ExplosiveSniperRifle.png，32×9）：
+    //   - 运行时直接从嵌入资源读 PNG 生成 Texture2D/Sprite，不再用代码逐像素拼 16×16 图标
+    //   - 贴图里用颜色标了两个锚点，代码启动时自动扫描像素定位（换图/挪锚点不用改代码）：
+    //       #333333 = 手握位置 → 作为 Sprite 的 pivot，枪身挂在枪根原点
+    //       #2D2D2D = 枪口     → 决定 Firepoint 的局部坐标（枪口火光 / 子弹出生点对齐枪口像素）
+    //   - 32 PPU：每像素 1/32 世界单位，和旧 16×16 @16PPU 的像素密度一致
     // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -39,7 +45,13 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
+
+        // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
+        const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
+        const float SniperPixelsPerUnit = 32f;             // 32 PPU：每像素 1/32 世界单位，和旧 16×16 @16PPU 像素密度一致
+        const byte GripMarkerR = 0x33, GripMarkerG = 0x33, GripMarkerB = 0x33;       // #333333 = 手握位置锚点像素
+        const byte MuzzleMarkerR = 0x2D, MuzzleMarkerG = 0x2D, MuzzleMarkerB = 0x2D; // #2D2D2D = 枪口位置锚点像素
 
         // ---------------- 爆炸狙击枪数值（想调手感改这里就行） ----------------
         internal const int SniperUnlockCost = 5000;       // 解锁价格（点数，走原版 Unlockable 解锁流程，会真实扣点并持久化）
@@ -66,7 +78,8 @@ namespace LMaxWeapons
         internal static GunData CrossbowGun;                     // 原版十字弩的数据（抄弹速用）
         internal static GunData RevolverGun;                     // 原版左轮的数据（克隆底子）
         internal static GunData GrenadeGun;                      // 原版榴弹发射器的数据（抄爆炸预制体/音效/震屏）
-        internal static Sprite SniperIcon;                       // 新枪图标（16x16 像素画，选枪菜单 / 枪身 / Loadout 都用它）
+        internal static Sprite SniperIcon;                       // 新枪图标/枪身贴图（手绘 PNG 嵌入资源生成，32×9，pivot 在握持像素）
+        internal static Vector2 SniperMuzzleOffset;              // 枪口像素相对握持像素的世界坐标偏移（未旋转的局部空间，Firepoint 用）
         internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体
         internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
         internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
@@ -158,8 +171,9 @@ namespace LMaxWeapons
                 CrossbowGun = crossbow;
                 GrenadeGun = grenade;
 
-                // 1) 两张运行时贴图：16x16 像素风狙击枪图标 + 风筝形子弹
-                SniperIcon = BuildIconSprite();
+                // 1) 两张运行时贴图：嵌入资源里的手绘枪身 PNG（32×9）+ 代码生成的风筝形子弹
+                // （枪贴图加载时会顺带算出握持 pivot 和枪口偏移 SniperMuzzleOffset）
+                SniperIcon = LoadSniperSpriteFromResource();
                 Sprite bulletSprite = BuildKiteBulletSprite();
 
                 // 2) 从榴弹发射器的子弹上拿到原版爆炸三件套（爆炸预制体 / 震屏 / 音效）
@@ -242,51 +256,101 @@ namespace LMaxWeapons
             }
         }
 
-        // 16x16 像素画狙击枪图标（配色和原版枪图标一致：深紫描边 / 青绿枪身 / 奶油高光；枪口朝右）
-        static readonly string[] IconRows =
+        // 从嵌入资源读取手绘枪身 PNG（Assets/ExplosiveSniperRifle.png，32×9）并生成 Sprite：
+        // - 纹理用 Point 采样（像素画不发虚）
+        // - 自动扫描像素找两个锚点：手握像素 #333333 作为 Sprite 的 pivot（旋转中心/挂点），
+        //   枪口像素 #2D2D2D 相对手握像素的偏移存进 SniperMuzzleOffset（给 Firepoint 用）
+        // - 换图时只要保留这两个颜色标记，位置会自动跟着变，不需要改代码
+        static Sprite LoadSniperSpriteFromResource()
         {
-            "................",
-            "................",
-            "....######......",
-            "...#cccccc#.....",
-            "...#tttttt#.....",
-            "....##tt##......",
-            ".###########....",
-            "#tttccccccccc#..",
-            "#ttt#tttttttt#..",
-            "#tt#.#tttt####..",
-            ".##..#ttt#......",
-            ".....#tt#.......",
-            ".....##.........",
-            "................",
-            "................",
-            "................",
-        };
-
-        static Sprite BuildIconSprite()
-        {
-            const int N = 16;
-            Color32 dark = new Color32(39, 32, 48, 255);    // #272030 描边
-            Color32 teal = new Color32(61, 85, 85, 255);    // #3D5555 枪身
-            Color32 cream = new Color32(245, 214, 193, 255); // #F5D6C1 高光
-            Color32 clear = new Color32(0, 0, 0, 0);
-            var px = new Color32[N * N];
-            for (int row = 0; row < N; row++)
+            byte[] bytes = null;
+            var asm = Assembly.GetExecutingAssembly();
+            using (var stream = asm.GetManifestResourceStream(SniperTextureResource))
             {
-                string line = IconRows[row];
-                for (int col = 0; col < N; col++)
+                if (stream != null)
                 {
-                    char c = line[col];
-                    Color32 v = c == '#' ? dark : c == 't' ? teal : c == 'c' ? cream : clear;
-                    // ASCII 第 0 行是图案顶部；Unity Texture2D 第 0 行在底部 → 上下翻转
-                    px[(N - 1 - row) * N + col] = v;
+                    bytes = new byte[stream.Length];
+                    int offset = 0;
+                    while (offset < bytes.Length)
+                    {
+                        int read = stream.Read(bytes, offset, bytes.Length - offset);
+                        if (read <= 0) break;
+                        offset += read;
+                    }
                 }
             }
-            var tex = new Texture2D(N, N, TextureFormat.RGBA32, false) { name = "T_ExplosiveSniperRifle", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-            tex.SetPixels32(px);
-            tex.Apply(false, false);
-            var spr = Sprite.Create(tex, new Rect(0, 0, N, N), new Vector2(0.5f, 0.5f), 16f);   // 16 PPU → 1x1 世界单位，和原版 Still 贴图一致
+            if (bytes == null)
+            {
+                Log?.LogError("[LMaxWeapons] 找不到嵌入贴图资源 " + SniperTextureResource + "，枪身贴图无法加载");
+                return null;
+            }
+
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            tex.name = "T_ExplosiveSniperRifle";
+            if (!tex.LoadImage(bytes, false))
+            {
+                Log?.LogError("[LMaxWeapons] 嵌入贴图 " + SniperTextureResource + " 不是有效 PNG");
+                UnityEngine.Object.Destroy(tex);
+                return null;
+            }
+            tex.filterMode = FilterMode.Point;   // 像素画：最近邻采样，避免放大发虚
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            int w = tex.width, h = tex.height;
+            var px = tex.GetPixels32();          // 注意：GetPixels32 第 0 行在底部（y 从下往上）
+            double gripSumX = 0, gripSumY = 0, muzzleSumX = 0, muzzleSumY = 0;
+            int gripCount = 0, muzzleCount = 0;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    Color32 c = px[y * w + x];
+                    if (c.a == 0) continue;
+                    if (c.r == GripMarkerR && c.g == GripMarkerG && c.b == GripMarkerB)
+                    {
+                        gripSumX += x + 0.5; gripSumY += y + 0.5; gripCount++;
+                    }
+                    else if (c.r == MuzzleMarkerR && c.g == MuzzleMarkerG && c.b == MuzzleMarkerB)
+                    {
+                        muzzleSumX += x + 0.5; muzzleSumY += y + 0.5; muzzleCount++;
+                    }
+                }
+            }
+
+            float gripX, gripY, muzzleX, muzzleY;
+            if (gripCount > 0)
+            {
+                gripX = (float)(gripSumX / gripCount);
+                gripY = (float)(gripSumY / gripCount);
+            }
+            else
+            {
+                gripX = w * 0.25f; gripY = h * 0.25f;
+                Log?.LogWarning("[LMaxWeapons] 枪贴图里没找到手握锚点 #333333，退回默认握持点");
+            }
+            if (muzzleCount > 0)
+            {
+                muzzleX = (float)(muzzleSumX / muzzleCount);
+                muzzleY = (float)(muzzleSumY / muzzleCount);
+            }
+            else
+            {
+                muzzleX = w - 0.5f; muzzleY = gripY;
+                Log?.LogWarning("[LMaxWeapons] 枪贴图里没找到枪口锚点 #2D2D2D，退回默认枪口位置");
+            }
+
+            // Sprite.Create 的 pivot 是 0..1 归一化坐标（左下角为 0,0），用像素中心计算
+            var pivot = new Vector2(gripX / w, gripY / h);
+            // 枪口相对握持像素的世界偏移（未旋转的局部空间，y 轴向上和 Unity 一致）
+            SniperMuzzleOffset = new Vector2((muzzleX - gripX) / SniperPixelsPerUnit, (muzzleY - gripY) / SniperPixelsPerUnit);
+
+            var spr = Sprite.Create(tex, new Rect(0, 0, w, h), pivot, SniperPixelsPerUnit);
             spr.name = "T_ExplosiveSniperRifle";
+            // 日志里的像素坐标按“左上角为原点”打印，方便对着图核对
+            Log?.LogMessage("[LMaxWeapons] 枪贴图加载完成：" + w + "x" + h
+                + " 握持像素(" + (int)gripX + "," + (h - 1 - (int)gripY) + ")"
+                + " 枪口像素(" + (int)muzzleX + "," + (h - 1 - (int)muzzleY) + ")"
+                + " 局部枪口偏移=" + SniperMuzzleOffset.ToString("F3"));
             return spr;
         }
 
@@ -318,7 +382,9 @@ namespace LMaxWeapons
             return spr;
         }
 
-        // 克隆左轮模型：去掉 Animator（否则开枪动画会把贴图换回左轮帧），枪身贴图换成狙击枪图标，开火点前移对准枪口
+        // 克隆左轮模型：去掉 Animator（否则开枪动画会把贴图换回左轮帧），枪身换成手绘狙击枪贴图
+        // 手绘贴图的 Sprite pivot 已经设在“手握”像素（#333333）上，所以 GunSprite 放回枪根局部原点即可，
+        // 枪根旋转时握持点就钉在角色手部；Firepoint 用“枪口像素（#2D2D2D）相对握持像素的偏移”来摆。
         // 返回的是「模板」：保持 SetActive(false) 藏起来，避免这个克隆体直接留在场景原点显示（标题界面屏幕中间 / 战斗地面粘住）。
         // 进战斗时 Gun.LoadGun 会 Instantiate 它；GunLoadTemplatePatch 负责加载期间临时激活模板、加载后立刻藏回去。
         static GameObject BuildSniperModel(GameObject revolverModel)
@@ -339,10 +405,11 @@ namespace LMaxWeapons
                     sr.sprite = SniperIcon;
                     sr.color = Color.white;
                 }
-                gunSprite.localPosition = new Vector3(0.3f, 0f, 0f);
+                gunSprite.localPosition = Vector3.zero;   // pivot 在手握像素上，放原点即握持点对齐枪根
             }
             var firepoint = go.transform.Find("Firepoint");
-            if (firepoint != null) firepoint.localPosition = new Vector3(0.68f, 0f, 0f);   // 图标枪口在 +0.68 左右，枪口火焰对齐这里
+            if (firepoint != null)
+                firepoint.localPosition = new Vector3(SniperMuzzleOffset.x, SniperMuzzleOffset.y, 0f);   // 对齐手绘贴图的枪口像素
             go.SetActive(false);   // 模板隐藏；Gun.LoadGun 加载时由补丁临时激活
             return go;
         }
