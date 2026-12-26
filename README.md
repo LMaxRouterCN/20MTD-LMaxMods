@@ -21,7 +21,10 @@
    ├─ RunesInEndlessMode.cs / .csproj
    └─ README.md
 ├─ SimpleHealthBars/            # ④ 简单血条
-   ├─ SimpleHealthBars.cs / .csproj
+│  ├─ SimpleHealthBars.cs / .csproj
+│  └─ README.md
+└─ LMaxLevelBoosts/             # ⑤ LMax 的等级增益
+   ├─ LMaxLevelBoosts.cs / .csproj
    └─ README.md
 ```
 
@@ -31,6 +34,7 @@
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
 | `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.1 |
+| `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.0.0 |
 
 ## 构建
 

@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RunesInEndlessMode", "Runes
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SimpleHealthBars", "SimpleHealthBars\SimpleHealthBars.csproj", "{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LMaxLevelBoosts", "LMaxLevelBoosts\LMaxLevelBoosts.csproj", "{FBCFBFBC-5DC3-4BBA-91B4-D0C44C3275F8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +38,9 @@ Global
 		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A1DEBB8A-FB81-40FC-8208-4A4B19F8973D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FBCFBFBC-5DC3-4BBA-91B4-D0C44C3275F8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FBCFBFBC-5DC3-4BBA-91B4-D0C44C3275F8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FBCFBFBC-5DC3-4BBA-91B4-D0C44C3275F8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FBCFBFBC-5DC3-4BBA-91B4-D0C44C3275F8}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
