@@ -17,7 +17,7 @@ using UnityEngine.UI;
 
 namespace LMaxArsenal
 {
-    [BepInPlugin(GUID, "LMax Arsenal", "2.1.2")]
+    [BepInPlugin(GUID, "LMax Arsenal", "2.1.3")]
     public class ArsenalPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.arsenal";
@@ -697,10 +697,45 @@ namespace LMaxArsenal
     {
         internal static GameObject CanvasGo;
         internal static RectTransform ContentRt;
+        internal static ScrollRect Scroll;
         internal static TMP_FontAsset Font;
         internal static float RowW;
         internal static bool Visible;
         internal static string ExportedNote;
+
+        // 开窗滑入：窗口从屏幕底边升到居中；easeOutBack 带一丁点过冲，落点有点「弹上来」的手感
+        internal sealed class SlideIn : MonoBehaviour
+        {
+            public Vector2 from;
+            public Vector2 to;
+            public float duration = 0.28f;
+            float t;
+            bool played;
+
+            void OnEnable()
+            {
+                t = 0f;
+                played = false;
+                Apply(0f);
+            }
+
+            void Update()
+            {
+                if (played) return;
+                t += Time.unscaledDeltaTime;
+                float k = Mathf.Clamp01(t / duration);
+                Apply(k);
+                if (k >= 1f) played = true;   // 不 disable 组件：下次窗口重新激活时 OnEnable 还要再播一遍
+            }
+
+            void Apply(float k)
+            {
+                const float c1 = 1.1f, c3 = c1 + 1f;
+                float x = k - 1f;
+                float e = 1f + c3 * x * x * x + c1 * x * x;
+                ((RectTransform)transform).anchoredPosition = Vector2.LerpUnclamped(from, to, e);
+            }
+        }
 
         internal static void Toggle()
         {
@@ -733,10 +768,13 @@ namespace LMaxArsenal
             var dimImg = dim.gameObject.AddComponent<Image>();
             dimImg.color = new Color(0, 0, 0, 0.86f);
 
-            // 窗体：屏幕居中
+            // 窗体：屏幕居中；打开时从屏幕底边（整扇在屏外）滑上来
             var win = NewRect("window", CanvasGo.transform, new Rect((sw - W) / 2f, (sh - H) / 2f, W, H));
             var winImg = win.gameObject.AddComponent<Image>();
             winImg.color = new Color(0.09f, 0.07f, 0.05f, 0.98f);
+            var slide = win.gameObject.AddComponent<SlideIn>();
+            slide.to = win.anchoredPosition;
+            slide.from = new Vector2(slide.to.x, -(sh + 12f));
 
             // 标题 + 关闭 + 导出（顶栏）
             var title = MakeText("title", win.transform, Font, 26, new Rect(12, 8, 380, 34), TextAlignmentOptions.Left);
@@ -749,6 +787,11 @@ namespace LMaxArsenal
             // 滚动区：顶 52 起、底留 12
             var scroll = NewRect("scroll", win.transform, new Rect(8, 52, W - 16, H - 64));
             var viewport = NewRect("viewport", scroll.transform, new Rect(0, 0, W - 16, H - 64));
+            // 透明接收层：滚轮/拖拽只从「射线命中的 Graphic」往父级冒泡到 ScrollRect；
+            // 之前这层没有 Graphic，命中落到窗体底板 winImg 上，事件到不了 ScrollRect，所以滚不动
+            var vpImg = viewport.gameObject.AddComponent<Image>();
+            vpImg.color = new Color(0f, 0f, 0f, 0f);
+            vpImg.raycastTarget = true;
             viewport.gameObject.AddComponent<RectMask2D>();
 
             // content：顶左锚，行由 FillRows 逐条铺（含图标），高度手填
@@ -762,7 +805,8 @@ namespace LMaxArsenal
             sr.vertical = true;
             sr.horizontal = false;
             sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
-            sr.scrollSensitivity = 28;
+            sr.scrollSensitivity = 120f; // 滚轮一格 ≈ 两行（原来的 28 一格只挪半行，太钝）
+            Scroll = sr;
         }
 
         // 逐条目铺行：每行＝图标（Powerup.icon 直取）＋名称/前置/描述
