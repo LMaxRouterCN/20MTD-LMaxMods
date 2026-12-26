@@ -54,6 +54,11 @@ namespace LMaxWeapons
 //   - 伤害曲线改到「命中目标距玩家开火位置的真实距离」上结算（0%～10% 射程严格 0 伤害，10%～100% 从 0% 线性到 200%）：
 //     原来伤害按波圈中心半径预先写死在 HarmfulOnContact.damageAmount 上，爆炸碰撞体半径 1.0 会把内圈目标也波及，看起来曲线没生效；
 //     现在每个爆炸带 MadmanExplosionDamage，命中时按目标到 origin 的距离套曲线，重叠几个爆炸仍各结算一次
+// 1.1.3：修复 M.A.D.M.A.N. 伤害曲线被原版固定 50 伤害遮盖的问题：
+//     Unity 的物理回调（OnCollisionEnter2D / OnTriggerEnter2D）即使 MonoBehaviour 被 enabled=false 也照样触发，
+//     之前只把原版 HarmfulOnContact 禁用，它仍会每次碰撞额外扣 50 血（还带受击事件），把径向伤害曲线盖住；
+//     现在给 M.A.D.M.A.N. 单独克隆一份爆炸模板并直接移除 HarmfulOnContact（独立对象池），狙击枪模板保持原样，
+//     两种伤害模式不再共用同一批池对象，也不靠 enabled 开关屏蔽物理回调
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -63,7 +68,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.2";
+        public const string Version = "1.1.3";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -123,7 +128,8 @@ namespace LMaxWeapons
         internal static Sprite MadmanIcon;                       // M.A.D.M.A.N. 的选枪图标（暂时借用原版榴弹发射器的图标）
         internal static float MadmanRange = MadmanRangeFallback; // M.A.D.M.A.N. 爆炸波最大半径（= 原版火炮射程 × 2）
         internal static float ExplosionRadius = 1f;              // 爆炸碰撞半径（从原版爆炸预制体的 CircleCollider2D 读出，用于计算波前点位数量）
-        internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体
+        internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体（爆炸狙击枪用，保留原版 HarmfulOnContact 固定伤害）
+        internal static GameObject MadmanExplosionPrefab;        // M.A.D.M.A.N. 专用爆炸模板（从 ExplosionPrefab 再克隆并移除 HarmfulOnContact，只挂径向伤害组件，独立对象池）
         internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
         internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
         internal static bool Built;                              // 是否已经拼好整套资源
@@ -249,10 +255,20 @@ namespace LMaxWeapons
                         ExplosionPrefab = UnityEngine.Object.Instantiate(expSrc);
                         ExplosionPrefab.name = "PF_ExplosiveSniperExplosion";
                         ExplosionPrefab.SetActive(false);
-                        // 1.1.2：给爆炸模板挂上 M.A.D.M.A.N. 专用径向伤害组件（克隆进对象池的每个爆炸都会带）。
-                        // 狙击枪的爆炸仍走原版 HarmfulOnContact（SpawnExplosionAt 会关掉这个径向组件）；MADMAN 的爆炸则相反。
-                        ExplosionPrefab.AddComponent<MadmanExplosionDamage>();
                         UnityEngine.Object.DontDestroyOnLoad(ExplosionPrefab);
+
+                        // 1.1.3：M.A.D.M.A.N. 用独立的爆炸模板 + 独立对象池 tag。
+                        // 关键：Unity 的 OnCollisionEnter2D / OnTriggerEnter2D 对 enabled=false 的 MonoBehaviour 仍会触发，
+                        // 禁用原版 HarmfulOnContact 挡不住它的固定 50 伤害；这里直接从模板上把它移除（DestroyImmediate 立即生效，
+                        // 保证随后对象池克隆出来的每个对象都不带这个组件），再挂上按距离结算曲线的 MadmanExplosionDamage。
+                        // 爆炸狙击枪的 ExplosionPrefab 保持原版组件不动，两种伤害模式彻底隔离。
+                        MadmanExplosionPrefab = UnityEngine.Object.Instantiate(ExplosionPrefab);
+                        MadmanExplosionPrefab.name = "PF_MadmanExplosion";
+                        MadmanExplosionPrefab.SetActive(false);
+                        foreach (var harmful in MadmanExplosionPrefab.GetComponentsInChildren<Harmful>(true))
+                            UnityEngine.Object.DestroyImmediate(harmful);
+                        MadmanExplosionPrefab.AddComponent<MadmanExplosionDamage>();
+                        UnityEngine.Object.DontDestroyOnLoad(MadmanExplosionPrefab);
                     }
                 }
                 if (ExplosionPrefab == null)
@@ -861,15 +877,19 @@ namespace LMaxWeapons
             }
         }
 
-        // 每个场景加载后都把爆炸预制体注册进对象池（ObjectPooler.AddObject 遇到同名 tag 会直接 return，幂等）
+        // 每个场景加载后都把两份爆炸模板注册进对象池（ObjectPooler.AddObject 遇到同名 tag 会直接 return，幂等）：
+        //   - ExplosionPrefab       → 爆炸狙击枪（原版固定伤害）
+        //   - MadmanExplosionPrefab → M.A.D.M.A.N.（无 HarmfulOnContact，只走 MadmanExplosionDamage 径向伤害曲线）
         internal static void EnsureExplosionPool()
         {
             try
             {
-                if (ExplosionPrefab == null) return;
                 var op = ObjectPooler.SharedInstance;
                 if (op == null) return;
-                op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);
+                if (ExplosionPrefab != null)
+                    op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);
+                if (MadmanExplosionPrefab != null)
+                    op.AddObject(MadmanExplosionPrefab.name, MadmanExplosionPrefab, ExplosionPoolSize, true);
             }
             catch (Exception e)
             {
@@ -877,15 +897,15 @@ namespace LMaxWeapons
             }
         }
 
-        // 从对象池取出一个「尚未激活」的爆炸对象，摆好世界坐标和缩放，交给调用方配置伤害组件后再 SetActive(true)。
+        // 从指定模板的对象池取出一个「尚未激活」的爆炸对象，摆好世界坐标和缩放，交给调用方配置伤害组件后再 SetActive(true)。
         // 这样伤害组件一定在碰撞回调发生前配置好，避免激活瞬间就被物理碰撞用旧配置结算。
-        static GameObject GetPooledExplosionAt(Vector3 position, float scale)
+        static GameObject GetPooledExplosionAt(Vector3 position, float scale, GameObject prefab)
         {
-            if (ExplosionPrefab == null) return null;
+            if (prefab == null) return null;
             var op = ObjectPooler.SharedInstance;
             if (op == null) return null;
-            op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);   // 幂等；兼容对象池随场景重建
-            var go = op.GetPooledObject(ExplosionPrefab.name);
+            op.AddObject(prefab.name, prefab, ExplosionPoolSize, true);   // 幂等；兼容对象池随场景重建
+            var go = op.GetPooledObject(prefab.name);
             if (go == null) return null;
 
             if (scale <= 0f) scale = 1f;
@@ -894,42 +914,37 @@ namespace LMaxWeapons
             return go;
         }
 
-        // 从对象池取一个原版爆炸对象，摆到指定世界坐标并激活（固定伤害模式，给爆炸狙击枪用）。
-        // damageAmount <= 0 时禁用 HarmfulOnContact（只播爆炸特效，不触发任何生命值变化/受击事件）。
+        // 从对象池取一个狙击枪用爆炸对象，摆到指定世界坐标并激活（原版固定伤害模式，给爆炸狙击枪用）。
+        // damageAmount <= 0 时把碰撞体关掉（只播爆炸特效）：物理回调对 enabled=false 的组件仍会触发，禁组件挡不住 HarmfulOnContact。
         // 返回激活的爆炸对象；资源缺失或池不可用时返回 null。
         internal static GameObject SpawnExplosionAt(Vector3 position, int damageAmount, float scale = 1f)
         {
-            var go = GetPooledExplosionAt(position, scale);
+            var go = GetPooledExplosionAt(position, scale, ExplosionPrefab);
             if (go == null) return null;
 
-            // 固定伤害模式：关掉 M.A.D.M.A.N. 的径向伤害组件（池里可能是上一发 MADMAN 用过的对象）
-            var radial = go.GetComponent<MadmanExplosionDamage>();
-            if (radial != null) radial.enabled = false;
-
-            var harmful = go.GetComponent<Harmful>();
+            var harmful = go.GetComponent<HarmfulOnContact>();
             if (harmful != null)
             {
                 harmful.damageAmount = Mathf.Max(0, damageAmount);
-                // 原版爆炸靠 HarmfulOnContact 碰撞回调扣血；0 伤害爆炸不能触发 HPChange(0) / 受击事件，所以直接关掉伤害组件
-                harmful.enabled = damageAmount > 0;
+                // 池对象可能被 0 伤害爆炸复用，每次激活都按本次伤害恢复组件/碰撞体状态
+                harmful.enabled = true;
             }
+            // 0 伤害爆炸不触发任何碰撞回调（HPChange(0) / onHarm / 受击事件都不发）
+            foreach (var col in go.GetComponentsInChildren<Collider2D>(true))
+                col.enabled = damageAmount > 0;
 
             go.SetActive(true);
             return go;
         }
 
-        // M.A.D.M.A.N. 的爆炸（径向伤害模式）：
-        // 关掉原版固定伤害 HarmfulOnContact，改由 MadmanExplosionDamage 在命中时按「目标距 origin 的真实距离」套伤害曲线结算；
+        // M.A.D.M.A.N. 的爆炸（径向伤害模式，走 MadmanExplosionPrefab 独立对象池）：
+        // 模板上已经彻底移除了原版 HarmfulOnContact，只剩 MadmanExplosionDamage 按「目标距 origin 的真实距离」套伤害曲线结算；
         // 同一个目标被 N 个爆炸同时命中就各结算 N 次（4 个爆炸重叠 = 吃 4 次）。
         // scale 就是单个爆炸节点的范围倍率（50%～100%），会同时缩放视觉和 Collider2D.radius。
         internal static GameObject SpawnMadmanExplosionAt(Vector3 position, Vector2 origin, float maxRadius, float baseDamage, float scale)
         {
-            var go = GetPooledExplosionAt(position, scale);
+            var go = GetPooledExplosionAt(position, scale, MadmanExplosionPrefab);
             if (go == null) return null;
-
-            // 原版固定伤害组件关掉，改由径向组件结算（池对象复用时要每发重新关掉）
-            var harmful = go.GetComponent<Harmful>();
-            if (harmful != null) harmful.enabled = false;
 
             var radial = go.GetComponent<MadmanExplosionDamage>();
             if (radial == null) radial = go.AddComponent<MadmanExplosionDamage>();   // 兜底：模板缺组件时也能工作
@@ -1205,8 +1220,8 @@ namespace LMaxWeapons
         }
     }
 
-    // M.A.D.M.A.N. 的爆炸伤害组件（挂在 ExplosionPrefab 模板上，对象池克隆出来的每个爆炸都带）：
-    //   - 只在 M.A.D.M.A.N. 的爆炸上启用；爆炸狙击枪的固定伤害仍走原版 HarmfulOnContact（SpawnMadmanExplosionAt / SpawnExplosionAt 会互斥开关）。
+    // M.A.D.M.A.N. 的爆炸伤害组件（挂在 MadmanExplosionPrefab 模板上，该模板已移除原版 HarmfulOnContact，独立对象池克隆出来的每个爆炸都带）：
+    //   - 只负责 M.A.D.M.A.N. 的径向伤害曲线；爆炸狙击枪走 ExplosionPrefab 的原版 HarmfulOnContact 固定伤害，两者互不共用对象池。
     //   - 命中目标时按「目标离 origin（开火时玩家位置）的真实距离」套伤害曲线：
     //       distance ≤ 10% × maxRadius → 0 伤害（连受击事件都不发）；
     //       distance 10% ～ 100% × maxRadius → 0% → 200% × baseDamage 线性。
@@ -1242,7 +1257,8 @@ namespace LMaxWeapons
         // 命中一个带 Health 的目标：按它到 origin 的距离算伤害，0 伤害直接跳过（不触发 HPChange / 受击事件）
         void TryHit(GameObject target)
         {
-            if (!configured || target == null) return;
+            // Unity 对 enabled=false 的 MonoBehaviour 也会派发物理回调，这里显式尊重 enabled 开关
+            if (!enabled || !configured || target == null) return;
             var health = target.GetComponent<Health>();
             if (health == null) return;
 
@@ -1252,11 +1268,9 @@ namespace LMaxWeapons
 
             health.HPChange(-damage);
 
-            // 对齐原版 HarmfulOnContact 的附加行为（onHarm 事件 + HitNotification），保留原版升级/特效监听；
-            // 通知发送者尽量沿用原版 HarmfulOnContact 组件，避免有监听方按 sender 过滤时对不上。
-            var harmful = GetComponent<HarmfulOnContact>();
-            if (harmful != null && harmful.onHarm != null) harmful.onHarm.Invoke();
-            NotificationExtensions.PostNotification(harmful != null ? (object)harmful : this, HarmfulOnContact.HitNotification, target);
+            // 对齐原版 HarmfulOnContact 的附加通知（HitNotification），保留原版升级/特效监听；
+            // M.A.D.M.A.N. 的模板已移除 HarmfulOnContact，所以发送者用本组件自身。
+            NotificationExtensions.PostNotification(this, HarmfulOnContact.HitNotification, target);
         }
     }
 
