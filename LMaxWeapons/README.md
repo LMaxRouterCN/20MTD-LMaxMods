@@ -1,8 +1,8 @@
-# LMax Weapons（LMax 的武器 · 1.0.3）
+# LMax Weapons（LMax 的武器 · 1.1.0）
 
-给《20 Minutes Till Dawn》新增一把武器：**爆炸狙击枪 / Explosive Sniper Rifle**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
+给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
-## 武器特性
+## 武器一：爆炸狙击枪 / Explosive Sniper Rifle
 
 | 项目 | 数值 / 行为 |
 |---|---|
@@ -18,16 +18,42 @@
 | 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，16 PPU = 每像素 1/16 世界单位，和原版 16×16 @16PPU 枪贴图的像素大小一致 → 2.0×0.5625 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 1.5, 0.1875）给 `Firepoint`；选枪格子用 `type = Simple` + `preserveAspect = true` 保持宽高比适应居中显示 |
 | 解锁价格 | 5000 点（走原版 `Unlockable` 解锁流程，点击 Unlock 按钮真实扣 5000 点并写入存档） |
 
+## 武器二：M.A.D.M.A.N.
+
+| 项目 | 数值 |
+|---|---|
+| 解锁价格 | 5000 灵魂 |
+| 基础伤害（UI 基准，最外圈 ×200%） | 50 |
+| 弹匣 | 1 发 |
+| 射击间隔 | 0.5 秒 |
+| 换弹时间 | 3.0 秒 |
+| 爆炸波最大半径 | 9.0928 世界单位（原版火炮实际射程 ≈4.5464 ×2） |
+| 爆炸波扩散速度 | 5 世界单位 / 秒 |
+| 单点位爆炸循环间隔 | 0.2 秒 |
+| 原版爆炸碰撞半径 | 1.0 世界单位（`PF_GrenadeExplosion` 的 `CircleCollider2D.radius`） |
+| 模型 / 图标 | 暂用原版榴弹发射器模型与图标（`GrenadeLauncherData`） |
+| 进化 | 高爆载荷（伤害 +50%）、速装机构（换弹 +50%）、扩容弹仓（弹匣 +1） |
+
+### 机制
+
+1. 每次开火只释放**一个**从玩家位置向外匀速扩散的隐形爆炸波（没有自制贴图，执行 `Shooter.Shoot` 时拦截原版子弹生成并手动调用 `onShoot` 扣弹）。
+2. 爆炸波前按圆周均布点位，每个点位每 0.2 秒在当前半径处引爆一次原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完），直到波消失。
+3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 爆炸碰撞直径（2×1.0）推导 `N = ceil(π / (2·asin(Re / (2r))))`（`r ≤ 0.5` 时为 1），宁可重叠不漏缝。最大半径处约 29 个点位。
+4. 伤害随半径线性增长：`floor(baseDamage × 2 × (radius / maxRadius))`；`r=0` 为 0，最外圈 200% 满额。每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。
+5. 伤害取开火瞬间的 `pc.gun.damage`（已含 BulletDamage 升级）；0 伤害的爆炸会禁用 `HarmfulOnContact`，只播特效不触发 `HPChange(0)`。
+6. 波到达最大半径时，在最外圈整圈补一轮满额（200%）爆炸后销毁。为避免波前几十次爆炸音效 / 震屏叠成噪音，M.A.D.M.A.N. 的爆炸不逐次触发 `ExplosionSound` 与 `ExplosionShaker`（仅视觉爆炸），若需要逐次音效可再改。
+7. 爆炸对象池从 50 扩到 80，波末最外圈同时引爆约 29 个 + 飞行途中残留约 40 个，峰值在 80 以内（池本身也支持不够自动扩容）。
+8. 选枪菜单里在爆炸狙击枪之后追加第 13 个枪格（克隆十字弩条目），同样禁用 `*Victories` 文本、`preserveAspect=true`。
+
 ## 选枪菜单
 
-- 标题界面加载后，克隆原版十字弩的选枪条目追加到 `GunMenu/Buttons` 末尾（第 12 格，下标 11），显示名「爆炸狙击枪」。
+- 标题界面加载后，克隆原版十字弩的选枪条目追加到 `GunMenu/Buttons` 末尾：第 12 格「爆炸狙击枪」、第 13 格「M.A.D.M.A.N.」（注入逻辑已泛化为 `InjectOneWeapon`，各自幂等扫描 `GunIconUI`）。
 - 解锁价格 5000：保留克隆来的 `Unlockable`，反射改 `unlockCost = 5000` 和 `unlockCostTMP.text = "Unlock<br>5000"`，并追加到 `TitleScreenController.gunUnlocker.unlockables` 数组末尾；之后原版 `LoadData` 会把新槽位按存档设为锁定（锁图标 + Unlock 5000），点击按钮走原版 `UnlockWithPoints()` 扣 5000 点解锁，`Save()` 时新槽位一起写入 `gamedata.json` 持久化。
 - 去掉克隆来的十字弩战绩星星子物体（先 `SetActive(false)` 再销毁，不残留「15 ✦」）；销毁克隆条目 `LoadoutItem` 上的十字弩 `Animator`（`AC_CrossbowUI` 会逐帧把格子图标改回十字弩 `T_Crossbow_SS_0`），保证格子显示新枪图标。
 - 存档 `gunHighestClear` 长度为 20，下标 11 不会越界；原版选枪菜单本身不持久化「上次选中的枪」（重启游戏后回到默认选中项），新条目跟随原版行为。
-- 20 级枪械进化菜单固定抽 3 个进化，所以给它配了 3 个只改属性、不换枪的进化：
-  - **极速膛线**：弹速 +50%（子弹飞得更快，伤害也随之提高）
-  - **高爆装药**：伤害 +50%
-  - **贯穿弹芯**：穿透 +2
+- 20 级枪械进化菜单固定抽 3 个进化，所以给两把枪各配了 3 个只改属性、不换枪的进化：
+  - **爆炸狙击枪**：极速膛线（弹速 +50%，伤害随之提高）/ 高爆装药（伤害 +50%）/ 贯穿弹芯（穿透 +2）。
+  - **M.A.D.M.A.N.**：高爆载荷（伤害 +50%）/ 速装机构（换弹速率 +50%）/ 扩容弹仓（弹匣 +1）。
 - 本地化文本在运行时写入 `LocalizationSystem` 的语言字典（简体 / 繁体中文用中文，其余语言用英文），不写磁盘 CSV；切换语言时原版会重建字典，本模组挂了 `UpdateDictionaries` 后置补丁自动补种回去。
 
 ## 实现方式（原理）
@@ -38,24 +64,27 @@
   - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；模板同样保持 `SetActive(false)`；
   - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`，克隆后立即 `SetActive(false)`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 50 个，`dontDestroy = true`）。
   - 三个模板都隐藏是为了不让它们作为活动物体留在 `DontDestroyOnLoad` 场景原点（之前会导致标题界面屏幕中央出现枪贴图、战斗中枪贴图粘在地上）。
+  - **M.A.D.M.A.N. 组装**：克隆 `GrenadeLauncherData` 当枪数据底子；模型直接 `Instantiate(grenade.model)` 改名 `PF_MADMAN` 当隐藏模板（保留原版 `Animator` / `Shooter` / `PF_MuzzleFlash`，开火动作和枪口火光是原版的）；子弹用一个空 GameObject `PF_MADMANProjectile` 占位满足 `Gun.LoadGun` 的对象池注册（实际被拦截不生成）；图标暂用榴弹发射器图标；射程从原版 `FlameCannon` 的 `GunData.projectileSpeed` × `MoveComponent2D` 指数减速公式反推实际射程（`v0/drag × (1 - e^(-drag·ttl))` ≈ 4.5464）后 ×2；爆炸碰撞半径从 `PF_GrenadeExplosion` 的 `CircleCollider2D.radius` 读取（1.0）。
 - **Harmony 补丁 1（弹速增伤）**：`Gun.GetProjectileRecipe` postfix —— 只对 `gunData` 是本模组的枪生效，`recipe.damage *= recipe.projectileSpeed / data.projectileSpeed`。原版 `GetProjectileRecipe` 里 `recipe.projectileSpeed = stats[ProjectileSpeed].Modify(gunData.projectileSpeed)`，所以所有弹速加成 / 削减都会实时反映到伤害倍率；没有弹速加成时倍率正好 ×1。
 - **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
 - **Harmony 补丁 3（模型模板临时激活）**：`Gun.LoadGun` prefix / postfix —— 只对新枪生效：前置把隐藏模板 `SetActive(true)`，让 `Instantiate` 出来的枪模型是激活状态、`GetComponentsInChildren<Shooter>()` 能收集到开火组件；后置立刻把模板 `SetActive(false)` 藏回原位。参数名 `gunToLoad` 必须与原版一致。
 - **Harmony 补丁 4（本地化补种）**：`LocalizationSystem.UpdateDictionaries` postfix —— 切语言重建字典后重新写入自定义词条。
+- **Harmony 补丁 5（M.A.D.M.A.N. 开火拦截）**：`Shooter.Shoot` prefix —— 当前枪是 `MadmanGun` 且属于玩家当前枪时，生成 `MadmanWave`、用反射激活 `Shooter.muzzleFlashObject`、手动调用 `shooter.onShoot?.Invoke()` 走 `Gun.OnShooterShoot` 扣弹，然后返回 `false` 跳过原版 `Shooter.Shoot`，不生成普通子弹。`MadmanWave` 是运行时临时 GameObject，场景切换自动销毁；`PauseController.isPaused` 时冻结；按公式均布点位并复用对象池里的 `PF_GrenadeExplosion`（`SpawnExplosionAt` 统一设置伤害、缩放与 `HarmfulOnContact.enabled`）。
 
 ## 装机和验证
 
 1. `LMaxWeapons.dll` → 游戏目录 `BepInEx/plugins/`（和仓库其它模组一起装即可），重启游戏。
-2. 标题 → 开始游戏 → 选角色 → 选枪界面最右下角（第 12 格）显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩）；点 Unlock 按钮扣 5000 点解锁，解锁后格子显示新枪图标；悬停左侧描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5，描述「子弹飞得越快，伤害越高：伤害 = 基础伤害 ×（当前弹速 ÷ 基础弹速，基础弹速等于十字弩弹速）。命中敌人时爆炸。自带穿透 2，弹匣 5 发。」
+2. 标题 → 开始游戏 → 选角色 → 选枪界面第 12 格是爆炸狙击枪，第 13 格是 M.A.D.M.A.N.；两格都显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩），各自点 Unlock 扣 5000 点解锁。爆炸狙击枪描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5；M.A.D.M.A.N. 描述：伤害 50 / 射速 2.0 / 每发弹丸 01 / 弹匣 01 / 换弹 3.0，附带「最内圈 0%，最外圈 200%，中间线性递增，一次开火一个波，点位反复引爆」说明。
 3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘 PNG 狙击枪（握持像素钉在角色手部、枪口朝准星、不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
-5. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2` 和 `已把「爆炸狙击枪」注入选枪菜单，条目下标 11，共 12 把枪`；无 Harmony / 注入报错。
+5. 选 M.A.D.M.A.N. 进局：手上是原版榴弹发射器模型；左键开火只听见枪声 / 枪口火光 / 原版开火动画，弹匣变成 001/001，随后 3 秒换弹条；角色脚下出现一个原版爆炸（0 伤害），接着沿一圈隐形扩散波不断有原版爆炸向外推进（特效留在原地播完），靠近角色时爆炸稀疏、越往外圈越密；波到达约 9.09 世界单位半径时整圈同时爆一圈满额伤害（200% = 100 基础伤害，随 BulletDamage 升级同步增长）后结束。敌人站多个爆炸重叠处会多次扣血，中心 0 伤害爆炸不触发受击。
+6. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] 原版火炮射程=4.5464 → M.A.D.M.A.N. 爆炸波最大半径=9.0928，爆炸碰撞半径=1.000`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2`、`[LMaxWeapons] M.A.D.M.A.N. 组装完成：damage=50 ammo=1 reload=3 waveSpeed=5 interval=0.2 range=9.093` 和 `已把「爆炸狙击枪」注入选枪菜单…` / `已把「M.A.D.M.A.N.」注入选枪菜单…`（共 13 把枪）；无 Harmony / 注入报错。
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.0.3） |
+| `LMaxWeapons.dll` | 模组本体（1.1.0） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -63,7 +92,10 @@
 ## 已知取舍 / 注意
 
 - 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
-- 枪模型删掉了 `Animator`，所以没有原版开火后坐动画（保留 `PF_MuzzleFlash` 枪口火光）；枪声借用十字弩。
+- 爆炸狙击枪删掉了模型 `Animator`（没有原版开火后坐动画，保留 `PF_MuzzleFlash` 枪口火光，枪声借用十字弩）；M.A.D.M.A.N. 直接复用原版榴弹发射器模型（保留原版开火动画 / 枪口火光 / 枪声），图标暂用榴弹发射器图标。
+- M.A.D.M.A.N. 数值（基础伤害 50、射击间隔 0.5s、换弹 3.0s、波速 5 单位/秒、点位循环 0.2s、最外圈 200%、解锁价 5000、3 个进化内容）与狙击枪一样都是 `WeaponsPlugin` 顶部常量，可按手感直接改常量重编。
+- M.A.D.M.A.N. 的爆炸不逐次触发原版爆炸音效和震屏（只有视觉爆炸 + 一次开火枪声），避免波前密集爆炸的音频 / 震动叠成噪音；需要再改。
+- 选枪菜单现在 13 格（原版 11 + 新 2）：若原版网格布局为固定 6 列会排成三行（6+6+1），`Buttons` 容器按拉伸锚点留白，正常不溢出；实机请顺手看一眼第 13 格位置。
 - 枪身贴图是嵌入 DLL 的手绘 PNG（`Assets/ExplosiveSniperRifle.png`，Point 采样），不修改游戏目录里的任何资产；子弹贴图仍是运行时 `Texture2D` 生成，退出即消失。
 - 手绘 PNG 里的两个纯红像素（坐标 28,3 和 29,3）目前原样保留显示，没有特殊用途；如果只是画图时的标记色，改图重编即可。
 - 手绘 32×9 贴图在选枪格子里用 `preserveAspect = true` 等比适应正方形格子（会按宽度撑满、上下留空居中）；战斗左上角 Loadout 图标原样不拉伸。
@@ -73,6 +105,12 @@
 
 ## Changelog
 
+- **1.1.0**：新增第二把武器「M.A.D.M.A.N.」。
+  - `Version` 升到 `1.1.0`；选枪注入泛化为 `InjectOneWeapon`，克隆十字弩条目按顺序注入爆炸狙击枪（第 12 格）与 M.A.D.M.A.N.（第 13 格）。
+  - `BuildMadmanGun`：克隆 `GrenadeLauncherData`，弹匣 1、换弹 3.0s、基础伤害 50、射击间隔 0.5s；`ComputeFlameCannonRange` 用 `FlameCannon` 的弹速 + `MoveComponent2D.drag` + `TimeToLive.lifetime` 指数衰减公式反推原版火炮实际射程（≈4.5464）再 ×2 作为爆炸波最大半径；从 `PF_GrenadeExplosion` 读取爆炸碰撞半径 1.0。
+  - 新增 `Shooter.Shoot` prefix 拦截实际子弹生成，改为 `SpawnMadmanWave` 生成隐形扩散波 `MadmanWave`：波前均布点位循环引爆对象池里的原版爆炸（`PF_GrenadeExplosion`），点位数量按覆盖波周长公式向上取整随半径增加；伤害随半径线性 0→200%，独立爆炸独立结算；波到达最大半径时最外圈补一整圈满额爆炸后销毁；0 伤害爆炸禁用 `HarmfulOnContact` 只播特效。
+  - `SpawnExplosion` 拆出 `SpawnExplosionAt` 公共池化爆炸生成；爆炸池 50 → 80；`GunLoadTemplatePatch` 泛化支持 `MadmanGun` 模型模板；`Gun.LoadGun` 仍自动收集 `Shooter`，开火时反射激活 `muzzleFlashObject`。
+  - M.A.D.M.A.N. 本地化文本（中英文名字 / 描述 / 3 个进化）写入 `SeedLocalizationKeys`。
 - **1.0.3**：新一版手绘贴图 + 显示修正。
   - 更新 `Assets/ExplosiveSniperRifle.png` 为新一版手绘 PNG（仍为 32×9，手握 `(7,6)` / 枪口 `(31,3)` 锚点不变）。
   - 选枪界面 `LoadoutItem` 的 `Image` 改为 `type = Image.Type.Simple` 且 `preserveAspect = true`，修正 32×9 贴图被拉伸成正方形糊成一块的问题。

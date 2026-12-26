@@ -5,6 +5,7 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Logging;
 using flanne;
+using flanne.Core;
 using flanne.PerkSystem;
 using flanne.TitleScreen;
 using flanne.UI;
@@ -37,6 +38,13 @@ namespace LMaxWeapons
     //       #2D2D2D = 枪口     → 决定 Firepoint 的局部坐标（枪口火光 / 子弹出生点对齐枪口像素）
     //   - 像素密度和原版枪贴图一致（16×16 @16PPU → 本贴图也走 16 PPU）：32×9 贴图 → 2.0×0.5625 世界单位
     // 1.0.3：选枪界面图标保持宽高比适应格子；战斗内枪身像素大小与同原版（PPU 32 → 16）；更新手绘贴图
+    // 1.1.0：新增第二把武器「M.A.D.M.A.N.」：
+    //   - 弹匣 1 发、换弹 3 秒、射速 0.5 秒/发；一次开火只在玩家当前位置生成一个向外扩散的隐形爆炸波
+    //   - 波前环形分布爆炸点位，每个点位按周期循环触发原版榴弹爆炸（PF_GrenadeExplosion）直到波到达最大半径消失
+    //   - 点位数量随波半径增长：按「爆炸碰撞半径能否完全覆盖波前圆周」精确计算并向上取整（宁可重叠，不能漏缝）
+    //   - 最大半径 = 原版火炮（FlameCannon）实际射程的 2 倍（运行时从火炮 GunData / 子弹 TimeToLive / MoveComponent2D.drag 算）
+    //   - 爆炸伤害随离玩家半径线性增长：r=0 时为 0，最外圈为武器当前伤害的 200%；每个爆炸独立结算，重叠几次就吃几次伤害
+    //   - 模型/图标复用原版榴弹发射器外观，进化给 3 个只改属性、不换枪的选项
     // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -46,7 +54,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.0.3";
+        public const string Version = "1.1.0";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -68,24 +76,47 @@ namespace LMaxWeapons
         internal const float SniperInaccuracy = 0f;        // 不精准度（0 = 指哪打哪）
         internal const float SniperSpeedFallback = 40f;    // 万一读不到十字弩数据时的兜底弹速（原版十字弩实际就是 40）
 
+        // ---------------- M.A.D.M.A.N. 数值（想调手感改这里就行） ----------------
+        internal const int MadmanUnlockCost = 5000;          // 解锁价格（点数，走原版 Unlockable 解锁流程）
+        internal const float MadmanDamage = 50f;             // 基础伤害：最外圈爆炸伤害 = 基础伤害 × 200%，最内圈（r=0）为 0，中间半径线性递增
+        internal const float MadmanShotCooldown = 0.5f;      // 射击间隔（秒），弹匣只有 1 发所以主要是限制升级弹匣后的连发
+        internal const int MadmanMaxAmmo = 1;                // 弹匣容量：1 发
+        internal const float MadmanReloadDuration = 3.0f;    // 换弹时间（秒）：比爆炸狙击枪/原版枪更长
+        internal const float MadmanWaveSpeed = 5.0f;         // 爆炸波向外扩散速度（世界单位/秒），射程约 9.09 → 整个波约 1.82 秒
+        internal const float MadmanExplosionInterval = 0.2f; // 波前每个点位循环引爆炸弹的间隔（秒）
+        internal const float MadmanOuterDamageMultiplier = 2f; // 最外圈伤害倍率：200%
+        internal const float MadmanRangeFallback = 9.1f;     // 万一读不到原版火炮射程时的兜底射程（已按 2 × 火炮实际射程 ≈ 9.09 算好）
+        internal const int ExplosionPoolSize = 80;           // 爆炸对象池初始数量（M.A.D.M.A.N. 波前同时活跃的爆炸较多，留足余量，池仍可自动扩容）
+
         // 本地化 key（运行时往 LocalizationSystem 的所有语言字典里塞文本，不动磁盘上的 csv）
         const string KeyName = "lmax_weapon_sniper_name";
         const string KeyDesc = "lmax_weapon_sniper_desc";
         const string KeyEvoSpeed = "lmax_weapon_sniper_evo_speed";
         const string KeyEvoDamage = "lmax_weapon_sniper_evo_damage";
         const string KeyEvoPierce = "lmax_weapon_sniper_evo_pierce";
+        const string KeyMadmanName = "lmax_weapon_madman_name";
+        const string KeyMadmanDesc = "lmax_weapon_madman_desc";
+        const string KeyMadmanEvoDamage = "lmax_weapon_madman_evo_damage";
+        const string KeyMadmanEvoReload = "lmax_weapon_madman_evo_reload";
+        const string KeyMadmanEvoAmmo = "lmax_weapon_madman_evo_ammo";
 
         internal static GunData SniperGun;                       // 运行时拼出来的新枪（全进程唯一，跨标题场景复用）
         internal static GunData CrossbowGun;                     // 原版十字弩的数据（抄弹速用）
         internal static GunData RevolverGun;                     // 原版左轮的数据（克隆底子）
-        internal static GunData GrenadeGun;                      // 原版榴弹发射器的数据（抄爆炸预制体/音效/震屏）
+        internal static GunData GrenadeGun;                      // 原版榴弹发射器的数据（抄爆炸预制体/音效/震屏 + 克隆 M.A.D.M.A.N. 模型/图标）
+        internal static GunData FlameCannonGun;                  // 原版火炮的数据（算 M.A.D.M.A.N. 射程用）
         internal static Sprite SniperIcon;                       // 新枪图标/枪身贴图（手绘 PNG 嵌入资源生成，32×9，pivot 在握持像素）
         internal static Vector2 SniperMuzzleOffset;              // 枪口像素相对握持像素的世界坐标偏移（未旋转的局部空间，Firepoint 用）
+        internal static GunData MadmanGun;                       // 第二把新枪 M.A.D.M.A.N.（全进程唯一）
+        internal static Sprite MadmanIcon;                       // M.A.D.M.A.N. 的选枪图标（暂时借用原版榴弹发射器的图标）
+        internal static float MadmanRange = MadmanRangeFallback; // M.A.D.M.A.N. 爆炸波最大半径（= 原版火炮射程 × 2）
+        internal static float ExplosionRadius = 1f;              // 爆炸碰撞半径（从原版爆炸预制体的 CircleCollider2D 读出，用于计算波前点位数量）
         internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体
         internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
         internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
         internal static bool Built;                              // 是否已经拼好整套资源
         static bool localizationPatched;                         // 本地化补丁是否已挂（只需一次）
+        static FieldInfo shooterMuzzleFlashField;                // Shooter.muzzleFlashObject 私有字段缓存：拦截射击时手动亮枪口火光
 
         internal static WeaponsPlugin Instance;
         internal static ManualLogSource Log => Instance != null ? Instance.Logger : null;
@@ -122,6 +153,14 @@ namespace LMaxWeapons
                 }
                 else Logger.LogWarning("[LMaxWeapons] 找不到 Gun.LoadGun，新枪模型可能加载不出来");
 
+                // 3) Shooter.Shoot 前置：M.A.D.M.A.N. 开火时不发射普通子弹，而是生成一圈从玩家向外扩散的爆炸波
+                //    （手动调用 shooter.onShoot 保证原版扣弹药 / OnShoot 事件链照常走）
+                var shooterMethod = AccessTools.Method(typeof(Shooter), "Shoot");
+                if (shooterMethod != null)
+                    harmony.Patch(shooterMethod, prefix: new HarmonyMethod(typeof(MadmanShooterPatch), nameof(MadmanShooterPatch.Prefix)));
+                else
+                    Logger.LogError("[LMaxWeapons] 找不到 Shooter.Shoot，M.A.D.M.A.N. 爆炸波补丁没打上");
+
                 // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
                 if (!localizationPatched)
                 {
@@ -143,7 +182,7 @@ namespace LMaxWeapons
             var go = new GameObject("LMaxWeapons");
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.AddComponent<WeaponInstaller>();
-            Logger.LogMessage("[LMaxWeapons] Awake — 爆炸狙击枪 armed");
+            Logger.LogMessage("[LMaxWeapons] Awake — 爆炸狙击枪 + M.A.D.M.A.N. armed");
         }
 
         // ====================================================================================
@@ -154,13 +193,14 @@ namespace LMaxWeapons
             if (Built) return;
             try
             {
-                GunData revolver = null, crossbow = null, grenade = null;
+                GunData revolver = null, crossbow = null, grenade = null, flame = null;
                 foreach (var g in Resources.FindObjectsOfTypeAll<GunData>())
                 {
                     if (g == null) continue;
                     if (g.name == "RevolverData") revolver = g;
                     else if (g.name == "CrossbowData") crossbow = g;
                     else if (g.name == "GrenadeLauncherData") grenade = g;
+                    else if (g.name == "FlameCannon") flame = g;
                 }
                 if (revolver == null || crossbow == null || grenade == null)
                 {
@@ -171,6 +211,7 @@ namespace LMaxWeapons
                 RevolverGun = revolver;
                 CrossbowGun = crossbow;
                 GrenadeGun = grenade;
+                FlameCannonGun = flame;
 
                 // 1) 两张运行时贴图：嵌入资源里的手绘枪身 PNG（32×9）+ 代码生成的风筝形子弹
                 // （枪贴图加载时会顺带算出握持 pivot 和枪口偏移 SniperMuzzleOffset）
@@ -202,23 +243,46 @@ namespace LMaxWeapons
                 if (ExplosionPrefab == null)
                     Log?.LogWarning("[LMaxWeapons] 没拿到原版榴弹的爆炸预制体，命中爆炸会没有视觉效果");
 
+                // 2.5) 读原版爆炸碰撞半径（CircleCollider2D.radius，原版榴弹爆炸是 1.0）和原版火炮实际射程：
+                //      M.A.D.M.A.N. 波前点位数量用 ExplosionRadius 算；最大半径 = 火炮射程 × 2。
+                ExplosionRadius = 1f;
+                if (ExplosionPrefab != null)
+                {
+                    var expCol = ExplosionPrefab.GetComponentInChildren<CircleCollider2D>(true);
+                    if (expCol != null && expCol.radius > 0f)
+                    {
+                        ExplosionRadius = expCol.radius;
+                    }
+                }
+                float flameRange = ComputeFlameCannonRange(flame);
+                if (flameRange > 0f)
+                {
+                    MadmanRange = flameRange * 2f;
+                    Log?.LogMessage("[LMaxWeapons] 原版火炮射程=" + flameRange.ToString("F4") + " → M.A.D.M.A.N. 爆炸波最大半径=" + MadmanRange.ToString("F4") + "，爆炸碰撞半径=" + ExplosionRadius.ToString("F2"));
+                }
+                else
+                {
+                    MadmanRange = MadmanRangeFallback;
+                    Log?.LogWarning("[LMaxWeapons] 没算出原版火炮射程（缺少 FlameCannon 数据），M.A.D.M.A.N. 射程退回兜底值 " + MadmanRangeFallback);
+                }
+
                 // 3) 克隆左轮模型 → 换掉动画器/贴图/开火点，做成狙击枪模型
                 GameObject model = BuildSniperModel(revolver.model);
 
                 // 4) 克隆左轮子弹 → 换子弹贴图（尾部更长的菱形）+ 挂标记组件（命中爆炸补丁靠它认人）
                 GameObject bullet = BuildSniperBullet(revolver.bullet, bulletSprite);
 
-                // 5) 本地化文本（枪名 / 描述 / 3 个进化名）
+                // 5) 本地化文本（两把枪的枪名 / 描述 / 进化名）
                 RegisterLocalization();
 
-                // 6) 3 个进化（20 级枪械进化菜单用；只加属性，不换枪）
-                var evos = new List<GunEvolution>
+                // 6) 爆炸狙击枪的 3 个进化（20 级枪械进化菜单用；只加属性，不换枪）
+                var sniperEvos = new List<GunEvolution>
                 {
-                    MakeEvolution(KeyEvoSpeed, "LMaxSniperEvo_Speed",
+                    MakeEvolution(KeyEvoSpeed, "LMaxSniperEvo_Speed", SniperIcon,
                         new StatChange { type = StatType.ProjectileSpeed, isFlatMod = false, value = 0.5f }),   // 弹速 +50%（顺带按特性抬伤害）
-                    MakeEvolution(KeyEvoDamage, "LMaxSniperEvo_Damage",
+                    MakeEvolution(KeyEvoDamage, "LMaxSniperEvo_Damage", SniperIcon,
                         new StatChange { type = StatType.BulletDamage, isFlatMod = false, value = 0.5f }),      // 伤害 +50%
-                    MakeEvolution(KeyEvoPierce, "LMaxSniperEvo_Pierce",
+                    MakeEvolution(KeyEvoPierce, "LMaxSniperEvo_Pierce", SniperIcon,
                         new StatChange { type = StatType.Piercing, isFlatMod = true, flatValue = 2 }),          // 穿透 +2
                 };
 
@@ -245,16 +309,115 @@ namespace LMaxWeapons
                 gun.disableManualReload = false;
                 gun.gunshotSFX = crossbow.gunshotSFX != null ? crossbow.gunshotSFX : revolver.gunshotSFX;   // 枪声借用十字弩的
                 gun.reloadSFXOverride = null;
-                gun.gunEvolutions = evos;
+                gun.gunEvolutions = sniperEvos;
 
                 SniperGun = gun;
-                Built = true;
                 Log?.LogMessage("[LMaxWeapons] 爆炸狙击枪组装完成：damage=" + gun.damage + " speed=" + gun.projectileSpeed + " ammo=" + gun.maxAmmo + " pierce=" + gun.piercing);
+
+                // 8) 组装第二把武器 M.A.D.M.A.N.
+                BuildMadmanGun(grenade);
+
+                Built = true;
+                Log?.LogMessage("[LMaxWeapons] M.A.D.M.A.N. 组装完成：damage=" + MadmanGun.damage + " ammo=" + MadmanGun.maxAmmo
+                    + " reload=" + MadmanGun.reloadDuration + " waveSpeed=" + MadmanWaveSpeed + " interval=" + MadmanExplosionInterval
+                    + " range=" + MadmanRange.ToString("F3"));
             }
             catch (Exception e)
             {
-                Log?.LogError("[LMaxWeapons] 组装爆炸狙击枪失败: " + e);
+                Log?.LogError("[LMaxWeapons] 组装新武器失败: " + e);
             }
+        }
+
+        // 计算原版火炮（FlameCannon）子弹的实际飞行距离：
+        //   弹速 = GunData.projectileSpeed（原版 15）
+        //   存活时间 = 子弹预制体上 TimeToLive.lifetime（原版 0.8 秒）
+        //   减速 = MoveComponent2D.drag（MoveSystem2D 每物理帧按 v *= exp(-drag * dt) 衰减；原版 3.0）
+        // 有阻力时总路程 = v0 / drag × (1 - e^(-drag × t))（原版 ≈ 4.546 世界单位），而不是简单的 v0×t。
+        // 读不到就返回 0，由调用方退回 MadmanRangeFallback。
+        static float ComputeFlameCannonRange(GunData flame)
+        {
+            try
+            {
+                if (flame == null || flame.bullet == null) return 0f;
+                float speed = flame.projectileSpeed;
+                var ttl = flame.bullet.GetComponent<TimeToLive>();
+                float lifetime = 0f;
+                if (ttl != null)
+                {
+                    var lifetimeField = FindField(typeof(TimeToLive), "lifetime");
+                    if (lifetimeField != null) lifetime = (float)lifetimeField.GetValue(ttl);
+                }
+                float drag = 0f;
+                var move = flame.bullet.GetComponent<MoveComponent2D>();
+                if (move != null) drag = move.drag;
+                if (speed <= 0f || lifetime <= 0f) return 0f;
+                if (drag > 0.0001f)
+                    return speed / drag * (1f - Mathf.Exp(-drag * lifetime));
+                return speed * lifetime;
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 计算原版火炮射程失败: " + e);
+                return 0f;
+            }
+        }
+
+        // 组装 M.A.D.M.A.N.：克隆榴弹发射器 GunData 当底子，模型/图标复用原版榴弹发射器（隐藏模板），
+        // 子弹用一个空壳占位对象（Gun.LoadGun 会按 bullet.name 注册对象池，不能为 null；实际开火被 Shooter 补丁拦截，不会生成这颗子弹）。
+        static void BuildMadmanGun(GunData grenade)
+        {
+            // 枪模型模板：克隆原版榴弹发射器（保留 Animator / Shooter / 枪口火光），平时 SetActive(false) 藏起来，
+            // Gun.LoadGun 时由 GunLoadTemplatePatch 临时激活；选枪菜单图标借用原版榴弹发射器图标。
+            GameObject madmanModel = UnityEngine.Object.Instantiate(grenade.model);
+            madmanModel.name = "PF_MADMAN";
+            UnityEngine.Object.DontDestroyOnLoad(madmanModel);
+            madmanModel.SetActive(false);
+
+            // 占位子弹：只为满足 Gun.LoadGun 里 ObjectPooler.AddObject(gunData.bulletOPTag, gunData.bullet, 5000)；
+            // 用空 GameObject 比克隆一颗带脚本/拖尾的子弹更轻，池里 5000 个空对象只是占位。
+            var dummyBullet = new GameObject("PF_MADMANProjectile");
+            UnityEngine.Object.DontDestroyOnLoad(dummyBullet);
+            dummyBullet.SetActive(false);
+
+            MadmanIcon = grenade.icon != null ? grenade.icon : SniperIcon;
+
+            // 3 个进化（20 级枪械进化菜单固定抽 3 个；只改属性，gunData 留空不换枪）
+            var madmanEvos = new List<GunEvolution>
+            {
+                MakeEvolution(KeyMadmanEvoDamage, "LMaxMadmanEvo_Damage", MadmanIcon,
+                    new StatChange { type = StatType.BulletDamage, isFlatMod = false, value = 0.5f }),   // 伤害 +50%
+                MakeEvolution(KeyMadmanEvoReload, "LMaxMadmanEvo_Reload", MadmanIcon,
+                    new StatChange { type = StatType.ReloadRate, isFlatMod = false, value = 0.5f }),      // 装填速度 +50%（换弹时间 ÷ 1.5）
+                MakeEvolution(KeyMadmanEvoAmmo, "LMaxMadmanEvo_Ammo", MadmanIcon,
+                    new StatChange { type = StatType.MaxAmmo, isFlatMod = true, flatValue = 1 }),         // 弹匣 +1
+            };
+
+            // 克隆榴弹发射器 GunData 当底子，改成 M.A.D.M.A.N. 的字段
+            var gun = UnityEngine.Object.Instantiate(grenade);
+            gun.name = "MADMANGunData";
+            gun.nameStringID = new LocalizedString { key = KeyMadmanName };
+            gun.descriptionStringID = new LocalizedString { key = KeyMadmanDesc };
+            gun.icon = MadmanIcon;
+            gun.model = madmanModel;
+            gun.bullet = dummyBullet;
+            gun.damage = MadmanDamage;
+            gun.shotCooldown = MadmanShotCooldown;
+            gun.maxAmmo = MadmanMaxAmmo;
+            gun.reloadDuration = MadmanReloadDuration;
+            gun.numOfProjectiles = 1;
+            gun.spread = 0f;
+            gun.knockback = 0f;
+            gun.projectileSpeed = MadmanWaveSpeed;   // 仅作记录；实际波速走 MadmanWaveSpeed 常量
+            gun.bounce = 0;
+            gun.piercing = 0;
+            gun.inaccuracy = 0f;
+            gun.isSummonGun = false;
+            gun.disableManualReload = false;
+            gun.gunshotSFX = grenade.gunshotSFX;
+            gun.reloadSFXOverride = null;
+            gun.gunEvolutions = madmanEvos;
+
+            MadmanGun = gun;
         }
 
         // 从嵌入资源读取手绘枪身 PNG（Assets/ExplosiveSniperRifle.png，32×9）并生成 Sprite：
@@ -434,12 +597,12 @@ namespace LMaxWeapons
             return go;
         }
 
-        // 造一个 GunEvolution：icon 用新枪图标，nameStrID 走本地化 key，statChanges 给进化效果，effects 空数组，gunData 留空（不换枪）
-        static GunEvolution MakeEvolution(string nameKey, string assetName, params StatChange[] changes)
+        // 造一个 GunEvolution：icon 用传入的武器图标，nameStrID 走本地化 key，statChanges 给进化效果，effects 空数组，gunData 留空（不换枪）
+        static GunEvolution MakeEvolution(string nameKey, string assetName, Sprite icon, params StatChange[] changes)
         {
             var evo = ScriptableObject.CreateInstance<GunEvolution>();
             evo.name = assetName;
-            evo.icon = SniperIcon;
+            evo.icon = icon;
             var t = typeof(GunEvolution);
             const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
             t.GetField("nameStrID", F).SetValue(evo, new LocalizedString { key = nameKey });
@@ -490,6 +653,18 @@ namespace LMaxWeapons
                     dict[KeyEvoDamage + "_desc"] = chinese ? "伤害 +50%" : "Damage +50%.";
                     dict[KeyEvoPierce] = chinese ? "贯穿弹芯" : "Piercing Core";
                     dict[KeyEvoPierce + "_desc"] = chinese ? "穿透 +2" : "Piercing +2.";
+
+                    // M.A.D.M.A.N. 的文本（名字保持缩写原样，中英文一致）
+                    dict[KeyMadmanName] = "M.A.D.M.A.N.";
+                    dict[KeyMadmanDesc] = chinese
+                        ? "每次开火从自身向外释放一圈不断扩散的爆炸波，波前点位会反复引爆原版爆炸直到波消失。离你越远伤害越高：最内圈伤害为 0%，最外圈为 200%，中间按距离线性递增。弹匣 1 发，换弹时间较长。"
+                        : "Each shot releases an expanding wave of explosions outward from you. Explosions repeat along the wavefront until the wave fades. The farther from you, the higher the damage: 0% at the center, 200% at the outer edge, scaling linearly in between. 1-round magazine and a long reload.";
+                    dict[KeyMadmanEvoDamage] = chinese ? "高爆载荷" : "High-Yield Load";
+                    dict[KeyMadmanEvoDamage + "_desc"] = chinese ? "伤害 +50%" : "Damage +50%.";
+                    dict[KeyMadmanEvoReload] = chinese ? "速装机构" : "Rapid Loader";
+                    dict[KeyMadmanEvoReload + "_desc"] = chinese ? "装填速度 +50%" : "Reload rate +50%.";
+                    dict[KeyMadmanEvoAmmo] = chinese ? "扩容弹仓" : "Extended Chamber";
+                    dict[KeyMadmanEvoAmmo + "_desc"] = chinese ? "弹匣 +1" : "Max ammo +1.";
                 }
             }
             catch (Exception e)
@@ -505,7 +680,7 @@ namespace LMaxWeapons
         {
             try
             {
-                if (!Built || SniperGun == null) return;
+                if (!Built || SniperGun == null || MadmanGun == null) return;
                 TitleScreenController tsc = null;
                 foreach (var t in Resources.FindObjectsOfTypeAll<TitleScreenController>())
                 {
@@ -523,8 +698,9 @@ namespace LMaxWeapons
                 var dataUIs = dataUIsField.GetValue(gm) as IList;
                 if (entries == null || dataUIs == null) return;
 
-                // 已经注入过（同一次标题场景里重复调用）就不重复加
                 var defaultDataField = FindField(typeof(DataUI<GunData>), "defaultData");
+
+                // 找原版十字弩条目作为克隆模板（已解锁、外观干净），找不到就退回第一个条目
                 int templateIndex = -1;
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -532,94 +708,112 @@ namespace LMaxWeapons
                     var ui = comp != null ? comp.GetComponent<GunIconUI>() : null;
                     if (ui == null) continue;
                     var dd = defaultDataField?.GetValue(ui) as GunData;
-                    if (dd == SniperGun) return;                 // 已经有我们的条目了
-                    if (dd == CrossbowGun) templateIndex = i;    // 优先克隆已解锁的十字弩条目
+                    if (dd == CrossbowGun) { templateIndex = i; break; }
                 }
-                if (templateIndex < 0) templateIndex = 0;        // 兜底克隆第一个（左轮）
-
+                if (templateIndex < 0) templateIndex = 0;
                 var templateComp = entries[templateIndex] as Component;
                 if (templateComp == null) return;
                 Transform buttons = gm.transform.Find("Buttons");
                 if (buttons == null) buttons = gm.transform;
 
-                // 克隆条目（Instantiate 会立刻跑 Awake：ButtonExtension 自己绑好 Button.onClick，GunIconUI 先拿默认数据）
-                GameObject clone = UnityEngine.Object.Instantiate(templateComp.gameObject);
-                clone.name = "ExplosiveSniper";
-                clone.transform.SetParent(buttons, false);
-                clone.transform.SetAsLastSibling();
-                clone.SetActive(true);
-
-                // 解锁价格 5000：保留克隆来的 Unlockable，改价格并把组件挂进 gunUnlocker.unlockables，
-                // 之后原版 InitState 的 LoadData 会按存档数组把新槽位设成锁定（锁图标 + Unlock 5000 按钮）；
-                // 点击按钮走原版 UnlockWithPoints() 真实扣 5000 点解锁，Save() 时新槽位一起写进存档持久化。
-                var unlockable = clone.GetComponent<Unlockable>();
-                if (unlockable != null)
-                {
-                    var costField = FindField(typeof(Unlockable), "unlockCost");
-                    costField?.SetValue(unlockable, SniperUnlockCost);
-                    var costTmpField = FindField(typeof(Unlockable), "unlockCostTMP");
-                    var costTmp = costTmpField?.GetValue(unlockable) as TMP_Text;
-                    if (costTmp != null) costTmp.text = "Unlock<br>" + SniperUnlockCost;   // 跟原版 Unlockable.Awake 的文本格式一致
-                    RegisterGunUnlockable(tsc, unlockable);
-                }
-                else Log?.LogWarning("[LMaxWeapons] 克隆条目上没有 Unlockable，无法设置 5000 解锁价格");
-
-                // 去掉克隆来的「战绩」子物体（原本显示的是十字弩的通关记录，对不上新枪）
-                // 先 SetActive(false) 立即隐藏，再 Destroy 销毁（不等帧末，避免残留 15 战绩字样）
-                for (int i = clone.transform.childCount - 1; i >= 0; i--)
-                {
-                    var ch = clone.transform.GetChild(i);
-                    if (ch.name.EndsWith("Victories", StringComparison.Ordinal))
-                    {
-                        ch.gameObject.SetActive(false);
-                        UnityEngine.Object.Destroy(ch.gameObject);
-                    }
-                }
-
-                // 换菜单图标：LoadoutItem 的 Image 就是选枪界面格子里显示的那张枪图。
-                // 注意 LoadoutItem 上带着十字弩的 AC_CrossbowUI 动画器，运行后会逐帧把 Image.sprite 覆写成
-                // T_Crossbow_SS_0（十字弩图标）；克隆体不需要这个动画器，先禁用再销毁它，图标才能保持新枪贴图。
-                var loadoutItem = clone.transform.Find("LoadoutItem");
-                if (loadoutItem != null)
-                {
-                    var iconAnim = loadoutItem.GetComponent<Animator>();
-                    if (iconAnim != null)
-                    {
-                        iconAnim.enabled = false;
-                        UnityEngine.Object.Destroy(iconAnim);
-                    }
-                    var loadoutImg = loadoutItem.GetComponent<Image>();
-                    if (loadoutImg != null)
-                    {
-                        loadoutImg.sprite = SniperIcon;
-                        loadoutImg.color = Color.white;
-                        // 选枪格子的 RectTransform 是正方形，32×9 的枪图直接拉伸会被压成方块糊成一片；
-                        // type = Simple + preserveAspect = true 即 UI 的「保持宽高比 / 适应」：在格子内等比缩放居中显示，不再拉伸变形
-                        loadoutImg.type = Image.Type.Simple;
-                        loadoutImg.preserveAspect = true;
-                    }
-                }
-
-                // 把条目的数据换成新枪
-                var gunIconUI = clone.GetComponent<GunIconUI>();
-                if (gunIconUI != null)
-                {
-                    defaultDataField?.SetValue(gunIconUI, SniperGun);
-                    gunIconUI.Set(SniperGun);
-                    dataUIs.Add(gunIconUI);
-                }
-                var buttonExt = clone.GetComponent<ButtonExtension>();
-                if (buttonExt != null) entries.Add(buttonExt);
-
-                // 新条目下标（只用于日志；选枪菜单本身不把选枪下标写进 PlayerPrefs，无需做下标恢复）
-                int newIndex = entries.Count - 1;
-
-                Log?.LogMessage("[LMaxWeapons] 已把「爆炸狙击枪」注入选枪菜单，条目下标 " + newIndex + "，共 " + entries.Count + " 把枪");
+                // 两把自定义枪都追加到选枪菜单末尾：先爆炸狙击枪，再 M.A.D.M.A.N.
+                // （顺序固定，保证 gunUnlocker.unlockables 的下标与旧存档里的爆炸狙击枪槽位对齐）
+                InjectOneWeapon(tsc, buttons, templateComp, SniperGun, SniperIcon, SniperUnlockCost, "ExplosiveSniper", defaultDataField, entries, dataUIs);
+                InjectOneWeapon(tsc, buttons, templateComp, MadmanGun, MadmanIcon, MadmanUnlockCost, "MADMAN", defaultDataField, entries, dataUIs);
             }
             catch (Exception e)
             {
                 Log?.LogWarning("[LMaxWeapons] 注入选枪菜单失败: " + e);
             }
+        }
+
+        // 往选枪菜单追加一把自定义枪（幂等：已存在同 GunData 的条目就直接跳过）
+        static void InjectOneWeapon(TitleScreenController tsc, Transform buttons, Component templateComp, GunData gun, Sprite icon,
+            int unlockCost, string cloneName, FieldInfo defaultDataField, IList entries, IList dataUIs)
+        {
+            if (gun == null || templateComp == null) return;
+
+            // 已经注入过（同一次标题场景里重复调用 / 另一把枪注入后）就不重复加
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var comp = entries[i] as Component;
+                var ui = comp != null ? comp.GetComponent<GunIconUI>() : null;
+                if (ui == null) continue;
+                var dd = defaultDataField?.GetValue(ui) as GunData;
+                if (ReferenceEquals(dd, gun)) return;
+            }
+
+            // 克隆条目（Instantiate 会立刻跑 Awake：ButtonExtension 自己绑好 Button.onClick，GunIconUI 先拿默认数据）
+            GameObject clone = UnityEngine.Object.Instantiate(templateComp.gameObject);
+            clone.name = cloneName;
+            clone.transform.SetParent(buttons, false);
+            clone.transform.SetAsLastSibling();
+            clone.SetActive(true);
+
+            // 解锁价格：保留克隆来的 Unlockable，改价格并把组件挂进 gunUnlocker.unlockables，
+            // 之后原版 InitState 的 LoadData 会按存档数组把新槽位设成锁定（锁图标 + Unlock 按钮）；
+            // 点击按钮走原版 UnlockWithPoints() 真实扣点解锁，Save() 时新槽位一起写进存档持久化。
+            var unlockable = clone.GetComponent<Unlockable>();
+            if (unlockable != null)
+            {
+                var costField = FindField(typeof(Unlockable), "unlockCost");
+                costField?.SetValue(unlockable, unlockCost);
+                var costTmpField = FindField(typeof(Unlockable), "unlockCostTMP");
+                var costTmp = costTmpField?.GetValue(unlockable) as TMP_Text;
+                if (costTmp != null) costTmp.text = "Unlock<br>" + unlockCost;   // 跟原版 Unlockable.Awake 的文本格式一致
+                RegisterGunUnlockable(tsc, unlockable);
+            }
+            else Log?.LogWarning("[LMaxWeapons] 克隆条目上没有 Unlockable，无法设置解锁价格");
+
+            // 去掉克隆来的「战绩」子物体（原本显示的是十字弩的通关记录，对不上新枪）
+            // 先 SetActive(false) 立即隐藏，再 Destroy 销毁（不等帧末，避免残留战绩字样）
+            for (int i = clone.transform.childCount - 1; i >= 0; i--)
+            {
+                var ch = clone.transform.GetChild(i);
+                if (ch.name.EndsWith("Victories", StringComparison.Ordinal))
+                {
+                    ch.gameObject.SetActive(false);
+                    UnityEngine.Object.Destroy(ch.gameObject);
+                }
+            }
+
+            // 换菜单图标：LoadoutItem 的 Image 就是选枪界面格子里显示的那张枪图。
+            // 注意 LoadoutItem 上带着十字弩的 AC_CrossbowUI 动画器，运行后会逐帧把 Image.sprite 覆写成
+            // T_Crossbow_SS_0（十字弩图标）；克隆体不需要这个动画器，先禁用再销毁它，图标才能保持新枪贴图。
+            var loadoutItem = clone.transform.Find("LoadoutItem");
+            if (loadoutItem != null)
+            {
+                var iconAnim = loadoutItem.GetComponent<Animator>();
+                if (iconAnim != null)
+                {
+                    iconAnim.enabled = false;
+                    UnityEngine.Object.Destroy(iconAnim);
+                }
+                var loadoutImg = loadoutItem.GetComponent<Image>();
+                if (loadoutImg != null)
+                {
+                    if (icon != null) loadoutImg.sprite = icon;
+                    loadoutImg.color = Color.white;
+                    // 选枪格子的 RectTransform 是正方形，非正方形枪图直接拉伸会被压变形糊成一片；
+                    // type = Simple + preserveAspect = true 即 UI 的「保持宽高比 / 适应」：在格子内等比缩放居中显示，不再拉伸变形
+                    loadoutImg.type = Image.Type.Simple;
+                    loadoutImg.preserveAspect = true;
+                }
+            }
+
+            // 把条目的数据换成新枪
+            var gunIconUI = clone.GetComponent<GunIconUI>();
+            if (gunIconUI != null)
+            {
+                defaultDataField?.SetValue(gunIconUI, gun);
+                gunIconUI.Set(gun);
+                dataUIs.Add(gunIconUI);
+            }
+            var buttonExt = clone.GetComponent<ButtonExtension>();
+            if (buttonExt != null) entries.Add(buttonExt);
+
+            // 日志里用英文资源名/枪名，方便和 README 对；条目下标只用于日志
+            Log?.LogMessage("[LMaxWeapons] 已把「" + gun.nameString + "」注入选枪菜单，条目下标 " + (entries.Count - 1) + "，共 " + entries.Count + " 把枪");
         }
 
         // 把新枪的 Unlockable 追加到 TitleScreenController.gunUnlocker.unlockables 数组末尾：
@@ -660,7 +854,7 @@ namespace LMaxWeapons
                 if (ExplosionPrefab == null) return;
                 var op = ObjectPooler.SharedInstance;
                 if (op == null) return;
-                op.AddObject(ExplosionPrefab.name, ExplosionPrefab, 50, true);
+                op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);
             }
             catch (Exception e)
             {
@@ -668,32 +862,75 @@ namespace LMaxWeapons
             }
         }
 
+        // 从对象池取一个原版爆炸对象，摆到指定世界坐标并激活。
+        // damageAmount <= 0 时禁用 HarmfulOnContact（只播爆炸特效，不触发任何生命值变化/受击事件）。
+        // 返回激活的爆炸对象；资源缺失或池不可用时返回 null。
+        internal static GameObject SpawnExplosionAt(Vector3 position, int damageAmount, float scale = 1f)
+        {
+            if (ExplosionPrefab == null) return null;
+            var op = ObjectPooler.SharedInstance;
+            if (op == null) return null;
+            op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);   // 幂等；兼容对象池随场景重建
+            var go = op.GetPooledObject(ExplosionPrefab.name);
+            if (go == null) return null;
+
+            var harmful = go.GetComponent<Harmful>();
+            if (harmful != null)
+            {
+                harmful.damageAmount = Mathf.Max(0, damageAmount);
+                // 原版爆炸靠 HarmfulOnContact 碰撞回调扣血；0 伤害爆炸不能触发 HPChange(0) / 受击事件，所以直接关掉伤害组件
+                harmful.enabled = damageAmount > 0;
+            }
+
+            if (scale <= 0f) scale = 1f;
+            go.transform.position = position;
+            go.transform.localScale = new Vector3(scale, scale, 1f);
+            go.SetActive(true);
+            return go;
+        }
+
         // ====================================================================================
-        // 三、命中爆炸：原版 Projectile.OnCollisionEnter2D 结算完直伤后，给我们的子弹补一次爆炸
+        // 三、命中爆炸：原版 Projectile.OnCollisionEnter2D 结算完直伤后，给爆炸狙击枪的子弹补一次爆炸
         //     （复刻 ExplosiveProjectile.SpawnExplosive：拿池里的爆炸物体，设伤害=子弹当前伤害、
         //      位置=子弹当前位置、缩放=子弹大小，激活，震屏 + 音效 + ProjExplodeEvent 通知）
         // ====================================================================================
         internal static void SpawnExplosion(Projectile proj)
         {
             if (proj == null || ExplosionPrefab == null) return;
-            var op = ObjectPooler.SharedInstance;
-            if (op == null) return;
-            op.AddObject(ExplosionPrefab.name, ExplosionPrefab, 50, true);   // 幂等；兼容对象池随场景重建
-            var go = op.GetPooledObject(ExplosionPrefab.name);
-            if (go == null) return;
-
-            var harmful = go.GetComponent<Harmful>();
-            if (harmful != null) harmful.damageAmount = Mathf.FloorToInt(proj.damage);
-
             float s = proj.transform.localScale.x;
             if (s <= 0f) s = 1f;
-            go.transform.position = proj.transform.position;
-            go.transform.localScale = new Vector3(s, s, 1f);
-            go.SetActive(true);
+            var go = SpawnExplosionAt(proj.transform.position, Mathf.FloorToInt(proj.damage), s);
+            if (go == null) return;
 
             if (ExplosionShaker != null) ExplosionShaker.Shake();
             if (ExplosionSound != null) ExplosionSound.Play(null);
             if (!proj.isSecondary) NotificationExtensions.PostNotification(proj, ExplosiveProjectile.ProjExplodeEvent);
+        }
+
+        // 在玩家当前位置释放一个 M.A.D.M.A.N. 爆炸波。
+        // - 最大半径 = MadmanRange（原版火炮射程 × 2）
+        // - 伤害基数 = 发射瞬间的 gun.damage（已含 BulletDamage 等升级修正）
+        // - 波本身不可见，波前点位由 MadmanWave 控制器循环触发原版爆炸特效；不逐次震屏/放爆炸音效，避免几十次爆炸叠在一起糊掉
+        internal static void SpawnMadmanWave(PlayerController pc)
+        {
+            if (pc == null || pc.gun == null) return;
+            float radius = MadmanRange > 0.5f ? MadmanRange : MadmanRangeFallback;
+            var waveGo = new GameObject("MadmanWave");
+            waveGo.transform.position = pc.transform.position;
+            var wave = waveGo.AddComponent<MadmanWave>();
+            wave.Init(pc.transform.position, radius, MadmanWaveSpeed, MadmanExplosionInterval,
+                ExplosionRadius > 0f ? ExplosionRadius : 1f, pc.gun.damage);
+        }
+
+        // 亮一下枪口火光（复刻原版 Shooter.Shoot 里的 muzzleFlashObject.SetActive(true)）。
+        // Shooter.muzzleFlashObject 是私有序列化字段，反射拿到后激活；找不到就算了。
+        internal static void TriggerMuzzleFlash(Shooter shooter)
+        {
+            if (shooter == null) return;
+            if (shooterMuzzleFlashField == null)
+                shooterMuzzleFlashField = FindField(typeof(Shooter), "muzzleFlashObject");
+            var flash = shooterMuzzleFlashField?.GetValue(shooter) as GameObject;
+            if (flash != null) flash.SetActive(true);
         }
 
         static FieldInfo FindField(Type type, string name)
@@ -791,21 +1028,26 @@ namespace LMaxWeapons
         }
     }
 
-    // 补丁 3：Gun.LoadGun 加载新枪时，临时激活隐藏的模型模板。
-    // 原因：新枪模板平时 SetActive(false) 藏起来（否则克隆体会粘在场景原点显示）；
+    // 补丁 3：Gun.LoadGun 加载本模组的枪时，临时激活隐藏的模型模板。
+    // 原因：新枪模型模板平时 SetActive(false) 藏起来（否则克隆体会粘在场景原点显示）；
     // 但 LoadGun 内部是 Instantiate(model) 后立刻 GetComponentsInChildren<Shooter>()（默认不含未激活对象），
     // 模板不激活会导致克隆体也是 inactive、Shooter 列表为空 → 开不了枪。
     // 所以前置激活模板（Instantiate 出来的克隆体因此 active），后置立刻把模板藏回 inactive；克隆体已经独立留在玩家手上。
     // 参数名 gunToLoad 必须和原版 Gun.LoadGun(GunData gunToLoad) 一致。
     internal static class GunLoadTemplatePatch
     {
+        static bool IsOurGun(GunData gunToLoad)
+        {
+            return gunToLoad != null
+                && (ReferenceEquals(gunToLoad, WeaponsPlugin.SniperGun) || ReferenceEquals(gunToLoad, WeaponsPlugin.MadmanGun));
+        }
+
         public static void Prefix(GunData gunToLoad)
         {
             try
             {
-                if (gunToLoad == null || !ReferenceEquals(gunToLoad, WeaponsPlugin.SniperGun)) return;
-                if (WeaponsPlugin.SniperGun != null && WeaponsPlugin.SniperGun.model != null)
-                    WeaponsPlugin.SniperGun.model.SetActive(true);
+                if (!IsOurGun(gunToLoad) || gunToLoad.model == null) return;
+                gunToLoad.model.SetActive(true);
             }
             catch (Exception e)
             {
@@ -817,9 +1059,8 @@ namespace LMaxWeapons
         {
             try
             {
-                if (gunToLoad == null || !ReferenceEquals(gunToLoad, WeaponsPlugin.SniperGun)) return;
-                if (WeaponsPlugin.SniperGun != null && WeaponsPlugin.SniperGun.model != null)
-                    WeaponsPlugin.SniperGun.model.SetActive(false);
+                if (!IsOurGun(gunToLoad) || gunToLoad.model == null) return;
+                gunToLoad.model.SetActive(false);
             }
             catch (Exception e)
             {
@@ -842,6 +1083,167 @@ namespace LMaxWeapons
             catch (Exception e)
             {
                 Debug.LogWarning("[LMaxWeapons] LocalizationSeedPatch failed: " + e);
+            }
+        }
+    }
+
+    // 补丁 5：M.A.D.M.A.N. 开火拦截。
+    // 原版 Gun.Update 每次开火会调用 Shooter.Shoot(...) 生成普通子弹；这里前置拦截：
+    //   - 不生成子弹（Gun.Update 里仍已调用 Gun.GetProjectileRecipe / PostNotification(ShootEvent) / 播放枪声 / 触发攻击动画）
+    //   - 在玩家当前位置生成一个 MadmanWave（一次开火只生成一个波）
+    //   - 手动点亮枪口火光并调用 shooter.onShoot.Invoke()，让原版 Gun.OnShooterShoot → OnShoot → Ammo.UseAmmo 扣弹链路照常运行
+    //   - 直接返回 false 跳过原版 Shooter.Shoot（不扣弹以外的原版弹丸生成、TweakProjectileRecipe、BulletShotEvent）
+    internal static class MadmanShooterPatch
+    {
+        public static bool Prefix(Shooter __instance)
+        {
+            if (__instance == null) return true;
+            try
+            {
+                var pc = PlayerController.Instance;
+                if (pc == null || pc.gun == null || !ReferenceEquals(pc.gun.gunData, WeaponsPlugin.MadmanGun)) return true;
+
+                // 只拦截玩家当前这把枪上的 Shooter，避免误伤其它 Gun / 召唤物上的射击组件
+                var ownerGun = __instance.GetComponentInParent<Gun>();
+                if (ownerGun != null && !ReferenceEquals(ownerGun, pc.gun)) return true;
+
+                WeaponsPlugin.SpawnMadmanWave(pc);
+                WeaponsPlugin.TriggerMuzzleFlash(__instance);
+                __instance.onShoot?.Invoke();   // 扣弹药 + 触发 Gun.OnShoot
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxWeapons] MadmanShooterPatch failed: " + e);
+            }
+            return false;   // 是本模组的 M.A.D.M.A.N. 就跳过原版子弹生成（即使上面出错也不能再生成一颗原版弹）
+        }
+    }
+
+    // M.A.D.M.A.N. 的爆炸波控制器：
+    //   - 波是不可见的，从玩家开火时的位置（origin）以 expandSpeed 向四周匀速扩散，到 maxRadius 消失。
+    //   - 波前有一圈点位（slots），每个点位有自己的倒计时，每隔 interval 就触发一次原版爆炸特效；
+    //     点位随波前一起向外移动（爆炸特效本身留在原地播完 0.3 秒，不跟着飞）。
+    //   - 点位数量 N(r) 按「爆炸圆能否完全覆盖半径为 r 的圆周」精确计算：
+    //       相邻点位圆心角 = 2π/N，相邻两点间弧的中点离最近点位的弦长 = 2r·sin(π/(2N))，
+    //       要求这个距离 ≤ 爆炸半径 Re（宁重叠不漏缝）→ N ≥ π / (2·asin(Re / (2r)))，向上取整；
+    //       当 r ≤ Re/2 时一个爆炸就能罩住整个圆周，N = 1。
+    //     半径越大 N 单调增加，新增的点位立即引爆一次，避免新出现的圆周空隙。
+    //   - 每个爆炸的伤害 = FloorToInt(baseDamage × 2 × (当前半径 / maxRadius))：r=0 为 0，最外圈 200%，中间线性；
+    //     伤害 0 的爆炸只播特效、不结算（SpawnExplosionAt 会禁用伤害组件）。
+    //   - 波到达最大半径时，再沿最外圈补一圈满伤害（200%）爆炸然后销毁波对象。
+    public sealed class MadmanWave : MonoBehaviour
+    {
+        struct PointSlot
+        {
+            public float timer;   // 距离下一次引爆还剩多少秒
+        }
+
+        readonly List<PointSlot> slots = new List<PointSlot>();
+        Vector2 origin;
+        float maxRadius;
+        float expandSpeed;
+        float cycleInterval;
+        float explosionRadius;
+        float baseDamage;
+        float age;
+        bool initialized;
+
+        // 初始化：记录参数，并立刻在最中心（r=0）放一次 0 伤害爆炸作为起爆点
+        public void Init(Vector2 origin, float maxRadius, float expandSpeed, float cycleInterval, float explosionRadius, float baseDamage)
+        {
+            this.origin = origin;
+            this.maxRadius = Mathf.Max(0.01f, maxRadius);
+            this.expandSpeed = Mathf.Max(0.01f, expandSpeed);
+            this.cycleInterval = Mathf.Max(0.01f, cycleInterval);
+            this.explosionRadius = Mathf.Max(0.01f, explosionRadius);
+            this.baseDamage = Mathf.Max(0f, baseDamage);
+            age = 0f;
+            initialized = true;
+            slots.Clear();
+
+            // 最靠近自己位置的爆炸伤害为 0：r=0 只播原版爆炸特效，不造成伤害
+            WeaponsPlugin.SpawnExplosionAt(origin, 0, 1f);
+            slots.Add(new PointSlot { timer = this.cycleInterval });   // 初始 1 个点位，中心那一下已引爆，下一次按周期来
+        }
+
+        void Update()
+        {
+            if (!initialized) return;
+            if (PauseController.isPaused) return;   // 暂停（ESC 菜单）时波冻结，和游戏时间一致
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+
+            float duration = maxRadius / expandSpeed;
+            age += dt;
+
+            // 到达最大射程：沿最外圈补一圈满伤害爆炸，然后波消失
+            if (age >= duration)
+            {
+                SpawnOuterRing();
+                Destroy(gameObject);
+                return;
+            }
+
+            float radius = age * expandSpeed;
+            int need = CalcPointCount(radius, explosionRadius);
+            while (slots.Count < need)
+            {
+                // 波前变长，需要增加点位；新点位本帧立即引爆一次补缝，之后按正常周期循环
+                slots.Add(new PointSlot { timer = 0f });
+            }
+
+            // 点位均匀分布在当前波前圆周上；离玩家越远伤害越高（线性 0% → 200%）
+            float step = Mathf.PI * 2f / slots.Count;
+            int damage = DamageAtRadius(radius);
+            for (int i = 0; i < slots.Count; i++)
+            {
+                PointSlot slot = slots[i];
+                slot.timer -= dt;
+                // 正常帧只会触发一次；低帧率/卡顿时允许同一帧补上错过的周期，避免漏爆
+                int guard = 0;
+                while (slot.timer <= 0f && guard < 8)
+                {
+                    float angle = i * step;
+                    Vector2 pos = origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
+                    WeaponsPlugin.SpawnExplosionAt(pos, damage, 1f);
+                    slot.timer += cycleInterval;
+                    guard++;
+                }
+                slots[i] = slot;
+            }
+        }
+
+        // 当前半径对应的单个爆炸伤害：r=0 → 0；r=maxRadius → baseDamage × 200%；中间线性
+        int DamageAtRadius(float radius)
+        {
+            float factor = WeaponsPlugin.MadmanOuterDamageMultiplier * Mathf.Clamp01(radius / maxRadius);
+            return Mathf.FloorToInt(baseDamage * factor);
+        }
+
+        // 按覆盖圆周所需的最少爆炸点数，向上取整（宁可重叠，不能漏缝）
+        internal static int CalcPointCount(float radius, float explosionRadius)
+        {
+            if (radius <= 0.0001f || explosionRadius <= 0f) return 1;
+            // 当半径 ≤ 爆炸半径的一半时，一个爆炸圆就能覆盖整个波前圆周
+            float ratio = explosionRadius / (2f * radius);
+            if (ratio >= 1f) return 1;
+            float halfArc = Mathf.Asin(ratio);   // 单个点位覆盖的半圆心角 = 2·asin(Re/(2r))，总覆盖角 = 4·asin(...)
+            float raw = Mathf.PI / (2f * halfArc);
+            // +1e-4 抵消浮点误差：数学上恰好整除时也宁可多 1 个点，不漏缝
+            return Mathf.Max(1, Mathf.CeilToInt(raw + 1e-4f));
+        }
+
+        // 波到达最大半径时的最外圈：满伤害（200%）覆盖一圈
+        void SpawnOuterRing()
+        {
+            int count = CalcPointCount(maxRadius, explosionRadius);
+            int damage = Mathf.FloorToInt(baseDamage * WeaponsPlugin.MadmanOuterDamageMultiplier);
+            float step = Mathf.PI * 2f / Mathf.Max(1, count);
+            for (int i = 0; i < count; i++)
+            {
+                float angle = i * step;
+                Vector2 pos = origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * maxRadius;
+                WeaponsPlugin.SpawnExplosionAt(pos, damage, 1f);
             }
         }
     }
