@@ -20,7 +20,7 @@ namespace LMaxInfoPanel
     {
         public const string GUID = "com.lmaxrouter.mtd.infopanel";
         public const string PluginName = "LMax Info Panel";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         internal void Awake()
         {
@@ -36,7 +36,7 @@ namespace LMaxInfoPanel
     internal sealed class XPMultiplierDisplay : MonoBehaviour
     {
         const string NodeName = "LMaxXPMultiplier";
-        const float Gap = 6f;         // 与 LevelDisplay 右边缘的间距（画布单位，原版画布 800x450）
+        const float Gap = 24f;        // 与 LevelDisplay 右边缘的间距（画布单位，原版画布 800x450；1.0.1 从 6 拉到 24，离「Level n」远一点）
         const float FontScale = 1f;   // 字号相对原版「Level」标签的倍数
         const string Prefix = "经验倍率×";
 
@@ -134,7 +134,9 @@ namespace LMaxInfoPanel
                 tmp.fontSize = 23f;
                 tmp.color = new Color(0.96f, 0.84f, 0.76f, 1f);
             }
-            tmp.alignment = TextAlignmentOptions.MidlineLeft;   // 左对齐 + 垂直居中（对齐 LevelDisplay 的高度中线）
+            // 左对齐 + 垂直居中：必须用 Left（本版本 TMP 的枚举里 Left = 垂直 Middle + 水平 Left，即 513），不能用 MidlineLeft——
+            // Midline 对齐的是字体自身的「中线」（x-height 中点，受降部空间影响），实际字形看起来比「Level n」偏低
+            tmp.alignment = TextAlignmentOptions.Left;
             tmp.raycastTarget = false;
             tmp.overflowMode = TextOverflowModes.Overflow;     // 别让行框把 × 这类字形裁掉
             tmp.extraPadding = true;
