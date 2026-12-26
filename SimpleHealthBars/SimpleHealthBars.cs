@@ -21,7 +21,7 @@ namespace SimpleHealthBars
     {
         public const string GUID = "com.lmaxrouter.mtd.simplehealthbars";
         public const string PluginName = "Simple Health Bars";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         internal void Awake()
         {
@@ -37,7 +37,10 @@ namespace SimpleHealthBars
     // 血条图层：一块常驻 Overlay Canvas + 每帧刷新
     internal sealed class HealthBarLayer : MonoBehaviour
     {
-        const int SortingOrder = 500;   // 压过游戏世界与一般 HUD，但低于图鉴窗口（32760）和准星层（32767）
+        // 压在世界之上、所有 UI 之下：ScreenSpaceOverlay Canvas 永远画在场景相机之后，
+// sortingOrder 只决定它和别的 Overlay Canvas 的先后。游戏 UI（升级选卡、ESC 菜单、HUD）都是默认 0，这里取负数垫在它们下面，
+// 所以血条不会盖到升级选择界面之类的弹窗上（1.0.0 用 500 会浮在选卡 UI 上面）。
+        const int SortingOrder = -100;
         const float BarHeight = 6f;     // 血条高度（屏幕像素）
         const float WidthRatio = 0.8f;  // 血条宽度 = 敌人精灵宽（换算成屏幕像素）× 该比例
         const float MinWidth = 30f;     // 血条宽度下限（屏幕像素）
