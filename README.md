@@ -22,7 +22,7 @@
 | 目录 | dll（装到 BepInEx/plugins/） | 插件名 | GUID | 版本 |
 |---|---|---|---|---|
 | `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.0.0 |
-| `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.0 |
+| `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
 
 ## 构建
 

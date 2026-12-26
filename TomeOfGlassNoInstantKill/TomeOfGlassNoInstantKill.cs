@@ -15,7 +15,7 @@ namespace TomeOfGlassNoInstantKill
     {
         public const string GUID = "com.lmaxrouter.mtd.tomeofglass.noinstantkill";
         public const string PluginName = "Tome of Glass - No Instant Kill";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         internal void Awake()
         {
@@ -90,22 +90,26 @@ namespace TomeOfGlassNoInstantKill
         }
     }
 
-    // 3) 描述同步：原版「造成…双倍。但受到任何伤害会立即死亡。」→ 受伤变 5 倍
+    // 3) 描述同步：原版 get_description 返回「statChanges 逐行（玻璃之书是 闪避几率上限 -100%<br>）+ 本地化描述」。
+    //    只替换描述里「受到任何伤害会立即死亡」那一句，前面的数值行原样保留（闪避 -100% 的数值效果还在，描述不能丢）
     [HarmonyPatch(typeof(Powerup), "get_description")]
     internal static class DescriptionPatch
     {
-        const string ZhDesc = "造成的所有伤害都是双倍。但受到的伤害变为 5 倍。";
-        const string EnDesc = "All damage dealt is doubled. Damage taken is multiplied by 5 instead of killing you instantly.";
-
         static void Postfix(Powerup __instance, ref string __result)
         {
             try
             {
-                if (!TomeUtil.IsTomePowerup(__instance)) return;
-                string name = __instance.nameString ?? "";
-                bool zh = name.IndexOf("玻璃", StringComparison.Ordinal) >= 0
-                          || (__result != null && __result.IndexOf("立即死亡", StringComparison.Ordinal) >= 0);
-                __result = zh ? ZhDesc : EnDesc;
+                if (!TomeUtil.IsTomePowerup(__instance) || string.IsNullOrEmpty(__result)) return;
+                string r = __result;
+                if (r.Contains("但受到任何伤害会立即死亡。"))
+                    r = r.Replace("但受到任何伤害会立即死亡。", "但受到的伤害变为<color=#f5d6c1>5 倍</color>。");
+                else if (r.Contains("但受到任何傷害會立即死亡。"))
+                    r = r.Replace("但受到任何傷害會立即死亡。", "但受到的傷害變為<color=#f5d6c1>5 倍</color>。");
+                else if (r.Contains("You instantly die from from taking any damage.")) // 原版英文文案自带重复 from
+                    r = r.Replace("You instantly die from from taking any damage.", "Damage you take is <color=#f5d6c1>multiplied by 5</color> instead of killing you instantly.");
+                else if (r.Contains("You instantly die from taking any damage."))
+                    r = r.Replace("You instantly die from taking any damage.", "Damage you take is <color=#f5d6c1>multiplied by 5</color> instead of killing you instantly.");
+                __result = r;
             }
             catch (Exception e) { Debug.LogWarning("[TomeOfGlass] description patch failed: " + e); }
         }
