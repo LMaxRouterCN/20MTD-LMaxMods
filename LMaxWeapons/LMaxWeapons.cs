@@ -49,6 +49,11 @@ namespace LMaxWeapons
 //   - 爆炸波前改为「整圈同步引爆」：每隔固定间隔，按当前半径重新均分一圈点位并同帧全部引爆（原来是各点位独立计时 + 新增点位立即引爆，会呈螺旋状）
 //   - 每圈（含起点和收尾最外圈）只播一次原版爆炸音效，不再每个爆炸各播一次
 //   - 伤害曲线：最大射程前 10% 无伤害，10% 处开始按距离线性递增，最外圈 200%
+// 1.1.2：M.A.D.M.A.N. 调整：
+//   - 单个爆炸节点的范围随距离线性 50% → 100%（与伤害共用 10%～100% 射程进度；点位覆盖公式改用缩放后的实际爆炸半径，小爆炸也不漏缝）
+//   - 伤害曲线改到「命中目标距玩家开火位置的真实距离」上结算（0%～10% 射程严格 0 伤害，10%～100% 从 0% 线性到 200%）：
+//     原来伤害按波圈中心半径预先写死在 HarmfulOnContact.damageAmount 上，爆炸碰撞体半径 1.0 会把内圈目标也波及，看起来曲线没生效；
+//     现在每个爆炸带 MadmanExplosionDamage，命中时按目标到 origin 的距离套曲线，重叠几个爆炸仍各结算一次
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -58,7 +63,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.1";
+        public const string Version = "1.1.2";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -89,6 +94,8 @@ namespace LMaxWeapons
         internal const float MadmanWaveSpeed = 5.0f;         // 爆炸波向外扩散速度（世界单位/秒），射程约 9.09 → 整个波约 1.82 秒
         internal const float MadmanExplosionInterval = 0.2f; // 爆炸圈间隔（秒）：每隔这么久整圈点位同时引爆一次；相邻两圈半径相差 波速×间隔 = 1.0
         internal const float MadmanNoDamageRadiusFraction = 0.1f; // 最大射程前 10% 范围内无伤害（从 10% 处开始 0% → 200% 线性）
+        internal const float MadmanMinExplosionScale = 0.5f;   // 单个爆炸节点最小范围倍率：50%（最内圈 / 前 10% 射程）
+        internal const float MadmanMaxExplosionScale = 1f;     // 单个爆炸节点最大范围倍率：100%（最外圈）
         internal const float MadmanOuterDamageMultiplier = 2f; // 最外圈伤害倍率：200%
         internal const float MadmanRangeFallback = 9.1f;     // 万一读不到原版火炮射程时的兜底射程（已按 2 × 火炮实际射程 ≈ 9.09 算好）
         internal const int ExplosionPoolSize = 80;           // 爆炸对象池初始数量（M.A.D.M.A.N. 波前同时活跃的爆炸较多，留足余量，池仍可自动扩容）
@@ -242,6 +249,9 @@ namespace LMaxWeapons
                         ExplosionPrefab = UnityEngine.Object.Instantiate(expSrc);
                         ExplosionPrefab.name = "PF_ExplosiveSniperExplosion";
                         ExplosionPrefab.SetActive(false);
+                        // 1.1.2：给爆炸模板挂上 M.A.D.M.A.N. 专用径向伤害组件（克隆进对象池的每个爆炸都会带）。
+                        // 狙击枪的爆炸仍走原版 HarmfulOnContact（SpawnExplosionAt 会关掉这个径向组件）；MADMAN 的爆炸则相反。
+                        ExplosionPrefab.AddComponent<MadmanExplosionDamage>();
                         UnityEngine.Object.DontDestroyOnLoad(ExplosionPrefab);
                     }
                 }
@@ -662,8 +672,8 @@ namespace LMaxWeapons
                     // M.A.D.M.A.N. 的文本（名字保持缩写原样，中英文一致）
                     dict[KeyMadmanName] = "M.A.D.M.A.N.";
                     dict[KeyMadmanDesc] = chinese
-                        ? "每次开火从自身向外释放一圈不断扩散的爆炸波，波前整圈点位同时引爆原版爆炸直到波消失，每圈响一次。离你越远伤害越高：最大射程前 10% 无伤害，从 10% 处开始按距离线性提升，最外圈 200%。弹匣 1 发，换弹时间较长。"
-                        : "Each shot releases an expanding wave of explosions outward from you. All explosion points on the wavefront detonate together once per ring until the wave fades, with one sound per ring. The farther from you, the higher the damage: no damage within the first 10% of max range, then scaling linearly from 0% at 10% range up to 200% at the outer edge. 1-round magazine and a long reload.";
+                        ? "每次开火从自身向外释放一圈不断扩散的爆炸波，波前整圈点位同时引爆原版爆炸直到波消失，每圈响一次。离你越远伤害越高、爆炸范围也越大：最大射程前 10% 无伤害，从 10% 处开始伤害按距离从 0% 线性提升到最外圈 200%，单个爆炸范围从 50% 线性增大到 100%。弹匣 1 发，换弹时间较长。"
+                        : "Each shot releases an expanding wave of explosions outward from you. All explosion points on the wavefront detonate together once per ring until the wave fades, with one sound per ring. The farther from you, the higher the damage and the larger each blast: no damage within the first 10% of max range, then damage scales linearly from 0% at 10% range up to 200% at the outer edge, and individual blast radius grows linearly from 50% to 100%. 1-round magazine and a long reload.";
                     dict[KeyMadmanEvoDamage] = chinese ? "高爆载荷" : "High-Yield Load";
                     dict[KeyMadmanEvoDamage + "_desc"] = chinese ? "伤害 +50%" : "Damage +50%.";
                     dict[KeyMadmanEvoReload] = chinese ? "速装机构" : "Rapid Loader";
@@ -867,10 +877,9 @@ namespace LMaxWeapons
             }
         }
 
-        // 从对象池取一个原版爆炸对象，摆到指定世界坐标并激活。
-        // damageAmount <= 0 时禁用 HarmfulOnContact（只播爆炸特效，不触发任何生命值变化/受击事件）。
-        // 返回激活的爆炸对象；资源缺失或池不可用时返回 null。
-        internal static GameObject SpawnExplosionAt(Vector3 position, int damageAmount, float scale = 1f)
+        // 从对象池取出一个「尚未激活」的爆炸对象，摆好世界坐标和缩放，交给调用方配置伤害组件后再 SetActive(true)。
+        // 这样伤害组件一定在碰撞回调发生前配置好，避免激活瞬间就被物理碰撞用旧配置结算。
+        static GameObject GetPooledExplosionAt(Vector3 position, float scale)
         {
             if (ExplosionPrefab == null) return null;
             var op = ObjectPooler.SharedInstance;
@@ -878,6 +887,24 @@ namespace LMaxWeapons
             op.AddObject(ExplosionPrefab.name, ExplosionPrefab, ExplosionPoolSize, true);   // 幂等；兼容对象池随场景重建
             var go = op.GetPooledObject(ExplosionPrefab.name);
             if (go == null) return null;
+
+            if (scale <= 0f) scale = 1f;
+            go.transform.position = position;
+            go.transform.localScale = new Vector3(scale, scale, 1f);
+            return go;
+        }
+
+        // 从对象池取一个原版爆炸对象，摆到指定世界坐标并激活（固定伤害模式，给爆炸狙击枪用）。
+        // damageAmount <= 0 时禁用 HarmfulOnContact（只播爆炸特效，不触发任何生命值变化/受击事件）。
+        // 返回激活的爆炸对象；资源缺失或池不可用时返回 null。
+        internal static GameObject SpawnExplosionAt(Vector3 position, int damageAmount, float scale = 1f)
+        {
+            var go = GetPooledExplosionAt(position, scale);
+            if (go == null) return null;
+
+            // 固定伤害模式：关掉 M.A.D.M.A.N. 的径向伤害组件（池里可能是上一发 MADMAN 用过的对象）
+            var radial = go.GetComponent<MadmanExplosionDamage>();
+            if (radial != null) radial.enabled = false;
 
             var harmful = go.GetComponent<Harmful>();
             if (harmful != null)
@@ -887,11 +914,59 @@ namespace LMaxWeapons
                 harmful.enabled = damageAmount > 0;
             }
 
-            if (scale <= 0f) scale = 1f;
-            go.transform.position = position;
-            go.transform.localScale = new Vector3(scale, scale, 1f);
             go.SetActive(true);
             return go;
+        }
+
+        // M.A.D.M.A.N. 的爆炸（径向伤害模式）：
+        // 关掉原版固定伤害 HarmfulOnContact，改由 MadmanExplosionDamage 在命中时按「目标距 origin 的真实距离」套伤害曲线结算；
+        // 同一个目标被 N 个爆炸同时命中就各结算 N 次（4 个爆炸重叠 = 吃 4 次）。
+        // scale 就是单个爆炸节点的范围倍率（50%～100%），会同时缩放视觉和 Collider2D.radius。
+        internal static GameObject SpawnMadmanExplosionAt(Vector3 position, Vector2 origin, float maxRadius, float baseDamage, float scale)
+        {
+            var go = GetPooledExplosionAt(position, scale);
+            if (go == null) return null;
+
+            // 原版固定伤害组件关掉，改由径向组件结算（池对象复用时要每发重新关掉）
+            var harmful = go.GetComponent<Harmful>();
+            if (harmful != null) harmful.enabled = false;
+
+            var radial = go.GetComponent<MadmanExplosionDamage>();
+            if (radial == null) radial = go.AddComponent<MadmanExplosionDamage>();   // 兜底：模板缺组件时也能工作
+            radial.Configure(origin, maxRadius, baseDamage);
+            radial.enabled = true;
+
+            go.SetActive(true);
+            return go;
+        }
+
+        // 最大射程进度（0～1）：
+        //   radius ≤ 10% × maxRadius → 0（无伤区）
+        //   10% 处 ～ maxRadius → 线性 0 → 1
+        // 伤害曲线和单点爆炸范围曲线共用这个进度，保证「也改成线性递增」的节奏一致。
+        internal static float MadmanProgressAtRadius(float radius, float maxRadius)
+        {
+            maxRadius = Mathf.Max(0.0001f, maxRadius);
+            float noDamageRadius = maxRadius * MadmanNoDamageRadiusFraction;
+            if (radius <= noDamageRadius) return 0f;
+            return Mathf.Clamp01((radius - noDamageRadius) / Mathf.Max(0.0001f, maxRadius - noDamageRadius));
+        }
+
+        // 单个爆炸节点的范围倍率：随进度线性 50% → 100%（最内 10% 射程为 50%，最外圈 100%）
+        internal static float MadmanExplosionScaleAtRadius(float radius, float maxRadius)
+        {
+            return Mathf.Lerp(MadmanMinExplosionScale, MadmanMaxExplosionScale, MadmanProgressAtRadius(radius, maxRadius));
+        }
+
+        // 命中伤害：distance = 被命中目标离 origin（开火时玩家位置）的真实距离。
+        //   distance ≤ 10% × maxRadius → 0（连受击事件都不发）
+        //   10% 处 ～ maxRadius → 0% 线性升到 200% × baseDamage
+        // 最外圈，甚至被最外圈爆炸余波扫到的外面一点目标（distance > maxRadius）封顶按 200% 算。
+        internal static int MadmanDamageAtDistance(float distance, float maxRadius, float baseDamage)
+        {
+            float t = MadmanProgressAtRadius(distance, maxRadius);
+            if (t <= 0f) return 0;
+            return Mathf.FloorToInt(Mathf.Max(0f, baseDamage) * MadmanOuterDamageMultiplier * t);
         }
 
         // ====================================================================================
@@ -1130,6 +1205,61 @@ namespace LMaxWeapons
         }
     }
 
+    // M.A.D.M.A.N. 的爆炸伤害组件（挂在 ExplosionPrefab 模板上，对象池克隆出来的每个爆炸都带）：
+    //   - 只在 M.A.D.M.A.N. 的爆炸上启用；爆炸狙击枪的固定伤害仍走原版 HarmfulOnContact（SpawnMadmanExplosionAt / SpawnExplosionAt 会互斥开关）。
+    //   - 命中目标时按「目标离 origin（开火时玩家位置）的真实距离」套伤害曲线：
+    //       distance ≤ 10% × maxRadius → 0 伤害（连受击事件都不发）；
+    //       distance 10% ～ 100% × maxRadius → 0% → 200% × baseDamage 线性。
+    //     这样内圈 10% 范围里无论被多少个爆炸的碰撞圈盖住都是真 0 伤害，曲线按目标所在半径生效；
+    //     同一目标被 N 个爆炸同时命中就各结算一次（4 个爆炸重叠 = 吃 4 次）。
+    //   - 伤害基线 baseDamage 由开火瞬间的 gun.damage 传入，已包含 BulletDamage 等升级修正。
+    public sealed class MadmanExplosionDamage : MonoBehaviour
+    {
+        Vector2 origin;
+        float maxRadius;
+        float baseDamage;
+        bool configured;
+
+        // 每次从对象池取出来激活前调用；必须在 SetActive(true) 前完成配置
+        public void Configure(Vector2 origin, float maxRadius, float baseDamage)
+        {
+            this.origin = origin;
+            this.maxRadius = Mathf.Max(0.01f, maxRadius);
+            this.baseDamage = Mathf.Max(0f, baseDamage);
+            configured = true;
+        }
+
+        void OnTriggerEnter2D(Collider2D other)
+        {
+            TryHit(other != null ? other.gameObject : null);
+        }
+
+        void OnCollisionEnter2D(Collision2D other)
+        {
+            TryHit(other != null ? other.gameObject : null);
+        }
+
+        // 命中一个带 Health 的目标：按它到 origin 的距离算伤害，0 伤害直接跳过（不触发 HPChange / 受击事件）
+        void TryHit(GameObject target)
+        {
+            if (!configured || target == null) return;
+            var health = target.GetComponent<Health>();
+            if (health == null) return;
+
+            float distance = Vector2.Distance(origin, (Vector2)health.transform.position);
+            int damage = WeaponsPlugin.MadmanDamageAtDistance(distance, maxRadius, baseDamage);
+            if (damage <= 0) return;
+
+            health.HPChange(-damage);
+
+            // 对齐原版 HarmfulOnContact 的附加行为（onHarm 事件 + HitNotification），保留原版升级/特效监听；
+            // 通知发送者尽量沿用原版 HarmfulOnContact 组件，避免有监听方按 sender 过滤时对不上。
+            var harmful = GetComponent<HarmfulOnContact>();
+            if (harmful != null && harmful.onHarm != null) harmful.onHarm.Invoke();
+            NotificationExtensions.PostNotification(harmful != null ? (object)harmful : this, HarmfulOnContact.HitNotification, target);
+        }
+    }
+
     // M.A.D.M.A.N. 的爆炸波控制器：
     //   - 波是不可见的，从玩家开火时的位置（origin）以 expandSpeed 向四周匀速扩散，到 maxRadius 消失。
     //   - 每隔 cycleInterval 引爆一整「圈」：按当前半径重新计算覆盖圆周所需的最少均匀点位数，同帧全部生成原版爆炸特效；
@@ -1138,8 +1268,10 @@ namespace LMaxWeapons
     //       相邻点位圆心角 = 2π/N，相邻两点间弧的中点离最近点位的弦长 = 2r·sin(π/(2N))，
     //       要求这个距离 ≤ 爆炸半径 Re（宁重叠不漏缝）→ N ≥ π / (2·asin(Re / (2r)))，向上取整；
     //       当 r ≤ Re/2 时一个爆炸就能罩住整个圆周，N = 1。
-    //   - 每个爆炸的伤害按半径走 DamageAtRadius：最大射程前 10% 为 0，10% 处开始线性递增，最外圈 200%；
-    //     伤害 0 的爆炸只播特效、不结算（SpawnExplosionAt 会禁用伤害组件）。
+    //   - 每个爆炸的伤害不再按波圈中心半径预先写死，而是交给 MadmanExplosionDamage 在命中时按目标距 origin 的真实距离套曲线：
+    //     最大射程前 10% 为 0，10% 处开始 0% → 200% 线性，最外圈 200%；重叠几个爆炸就结算几次。
+    //   - 单个爆炸的范围（localScale）随半径进度线性 50% → 100%（与伤害共用同一进度：10% 处 50%，最外圈 100%）；
+    //     点位数量用「缩放后的实际爆炸半径」计算，保证内圈小爆炸也能覆盖圆周、不漏缝。
     //   - 每圈（含起点和收尾最外圈）只播放一次原版爆炸音效。
     //   - 波到达最大半径时，再沿最外圈补一圈满伤害（200%）爆炸然后销毁波对象。
     public sealed class MadmanWave : MonoBehaviour
@@ -1154,7 +1286,8 @@ namespace LMaxWeapons
         float ringTimer;    // 距离下一次整圈引爆还剩多少秒（整圈共用一个计时器，保证同步）
         bool initialized;
 
-        // 初始化：记录参数，并立刻在最中心（r=0）放一次 0 伤害爆炸作为起爆点（算第 1 圈，播一次音效）
+        // 初始化：记录参数，并立刻在最中心（r=0）放一次起爆点（算第 1 圈，播一次音效）。
+        // 起点进度为 0：范围 50%，且这一下爆炸圈半径（0.5）完全落在 10% 无伤区（~0.909）内，伤害恒为 0。
         public void Init(Vector2 origin, float maxRadius, float expandSpeed, float cycleInterval, float explosionRadius, float baseDamage)
         {
             this.origin = origin;
@@ -1167,8 +1300,9 @@ namespace LMaxWeapons
             this.ringTimer = this.cycleInterval;
             initialized = true;
 
-            // 起点（最大射程的 0%）无伤害，只播原版爆炸特效 + 一次音效
-            WeaponsPlugin.SpawnExplosionAt(origin, 0, 1f);
+            // 起点（最大射程的 0%）无伤害，只播原版爆炸特效 + 一次音效；起点爆炸范围取 50%
+            float centerScale = WeaponsPlugin.MadmanExplosionScaleAtRadius(0f, this.maxRadius);
+            WeaponsPlugin.SpawnMadmanExplosionAt(origin, origin, this.maxRadius, this.baseDamage, centerScale);
             WeaponsPlugin.PlayExplosionSound();
         }
 
@@ -1206,30 +1340,22 @@ namespace LMaxWeapons
             }
         }
 
-        // 在指定半径引爆一整圈：按当前半径重算一圈所需点位数，角度均匀分布，同帧全部生成；每圈只播一次音效
+        // 在指定半径引爆一整圈：按当前半径的爆炸范围重算一圈所需点位数，角度均匀分布，同帧全部生成；每圈只播一次音效。
+        // 爆炸范围随进度线性 50% → 100%，所以覆盖圆周的点位数必须用「缩放后的实际爆炸半径」，否则内圈小爆炸会漏缝。
         void EmitRing(float radius)
         {
-            int count = CalcPointCount(radius, explosionRadius);
-            int damage = DamageAtRadius(radius);
+            float scale = WeaponsPlugin.MadmanExplosionScaleAtRadius(radius, maxRadius);
+            float scaledExplosionRadius = explosionRadius * scale;
+            int count = CalcPointCount(radius, scaledExplosionRadius);
             float step = Mathf.PI * 2f / Mathf.Max(1, count);
             for (int i = 0; i < count; i++)
             {
                 float angle = i * step;
                 Vector2 pos = origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
-                WeaponsPlugin.SpawnExplosionAt(pos, damage, 1f);
+                // 伤害由每个爆炸上的 MadmanExplosionDamage 在命中时按目标距 origin 的距离结算（不再这里预先算）
+                WeaponsPlugin.SpawnMadmanExplosionAt(pos, origin, maxRadius, baseDamage, scale);
             }
             WeaponsPlugin.PlayExplosionSound();
-        }
-
-        // 伤害随半径的曲线：
-        //   radius ≤ 10% × maxRadius → 0
-        //   10% × maxRadius ～ maxRadius → 0% 线性升到 200% × baseDamage
-        int DamageAtRadius(float radius)
-        {
-            float noDamageRadius = maxRadius * WeaponsPlugin.MadmanNoDamageRadiusFraction;
-            if (radius <= noDamageRadius) return 0;
-            float t = Mathf.Clamp01((radius - noDamageRadius) / Mathf.Max(0.0001f, maxRadius - noDamageRadius));
-            return Mathf.FloorToInt(baseDamage * WeaponsPlugin.MadmanOuterDamageMultiplier * t);
         }
 
         // 按覆盖圆周所需的最少爆炸点数，向上取整（宁可重叠，不能漏缝）
@@ -1245,17 +1371,17 @@ namespace LMaxWeapons
             return Mathf.Max(1, Mathf.CeilToInt(raw + 1e-4f));
         }
 
-        // 波到达最大半径时的最外圈：满伤害（200%）覆盖一圈，只播一次音效
+        // 波到达最大半径时的最外圈：范围 100%、满伤害（200%）覆盖一圈，只播一次音效
         void SpawnOuterRing()
         {
-            int count = CalcPointCount(maxRadius, explosionRadius);
-            int damage = DamageAtRadius(maxRadius);
+            float scale = WeaponsPlugin.MadmanExplosionScaleAtRadius(maxRadius, maxRadius);   // 最外圈固定 100%
+            int count = CalcPointCount(maxRadius, explosionRadius * scale);
             float step = Mathf.PI * 2f / Mathf.Max(1, count);
             for (int i = 0; i < count; i++)
             {
                 float angle = i * step;
                 Vector2 pos = origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * maxRadius;
-                WeaponsPlugin.SpawnExplosionAt(pos, damage, 1f);
+                WeaponsPlugin.SpawnMadmanExplosionAt(pos, origin, maxRadius, baseDamage, scale);
             }
             WeaponsPlugin.PlayExplosionSound();
         }
