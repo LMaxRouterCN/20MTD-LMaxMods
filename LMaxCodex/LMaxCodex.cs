@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.1.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.1.1")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         internal void Awake()
         {
@@ -236,57 +236,10 @@ namespace LMaxCodex
             catch { }
             return null;
         }
-
-        // ---- 累计选择次数：存游戏根目录 LMax_选择次数.txt（每行 key<TAB>次数）----
-
-        static Dictionary<string, int> life;
-        static string LifePath { get { return Application.dataPath + "/../LMax_选择次数.txt"; } }
-
-        static void EnsureLife()
-        {
-            if (life != null) return;
-            life = new Dictionary<string, int>();
-            try
-            {
-                if (File.Exists(LifePath))
-                {
-                    foreach (var line in File.ReadAllLines(LifePath, Encoding.UTF8))
-                    {
-                        int tab = line.LastIndexOf('\t');
-                        int n;
-                        if (tab <= 0 || !int.TryParse(line.Substring(tab + 1).Trim(), out n)) continue;
-                        life[line.Substring(0, tab)] = n;
-                    }
-                }
-            }
-            catch (Exception e) { Debug.LogWarning("[LMaxCodex] load pick counts failed: " + e); }
-        }
-
-        internal static int LifetimeCount(string key)
-        {
-            EnsureLife();
-            int n;
-            return key != null && life.TryGetValue(key, out n) ? n : 0;
-        }
-
-        internal static int AddLifetime(string key)
-        {
-            EnsureLife();
-            int n;
-            life.TryGetValue(key, out n);
-            life[key] = ++n;
-            try
-            {
-                var sb = new StringBuilder();
-                foreach (var kv in life.OrderBy(k => k.Key, StringComparer.Ordinal))
-                    sb.Append(kv.Key).Append('\t').Append(kv.Value).Append('\n');
-                File.WriteAllText(LifePath, sb.ToString(), new UTF8Encoding(false));
-            }
-            catch (Exception e) { Debug.LogWarning("[LMaxCodex] save pick counts failed: " + e); }
-            return n;
-        }
     }
 
+    // 本局（单次运行，无尽模式也一样）的选词条次数：PlayerPerks.Equip(Powerup) 每调一次 +1
+    // 不落盘——只服务「这一局」的实时查看；PlayerPerks.Start（新开一局）时清零
     internal static class CodexRun
     {
         static readonly Dictionary<string, int> counts = new Dictionary<string, int>();
@@ -328,8 +281,7 @@ namespace LMaxCodex
             int c;
             counts.TryGetValue(key, out c);
             counts[key] = ++c;
-            int total = CodexStats.AddLifetime(key);
-            Debug.Log("[LMaxCodex] picked " + key + " 本局x" + c + " 累计x" + total);
+            Debug.Log("[LMaxCodex] picked " + key + " 本局x" + c);
         }
 
         internal static int Count(string key)
@@ -470,7 +422,7 @@ namespace LMaxCodex
             }
             y = AddTextRow($"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
             y = AddTextRow($"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
-            y = AddTextRow("<size=65%><color=#a8a29a>右侧两列：选择次数＝累计选过几次（存 LMax_选择次数.txt）｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500，局内显示）</color></size>", y, 8f);
+            y = AddTextRow("<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
                 y = AddTextRow("<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
 
@@ -511,7 +463,7 @@ namespace LMaxCodex
             if (p.icon != null) { img.sprite = p.icon; img.preserveAspect = true; }
             else img.color = new Color(1f, 1f, 1f, 0.06f);
 
-            // 右侧两列（右对齐）：A 选择次数（累计）｜B 可叠层词条本局叠层数 + 距下次触发计数（如 433/500，仅局内）
+            // 右侧两列（右对齐，局内实时）：A 本局选择次数 ｜ B 可叠层词条本局叠层数 + 距下次触发计数（如 433/500）
             const float colAW = 124f, colBW = 212f, colGap = 8f, padR = 8f;
             float xB = RowW - padR - colBW;
             float xA = xB - colGap - colAW;
@@ -524,16 +476,16 @@ namespace LMaxCodex
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
 
             string key = CodexStats.KeyOf(p);
-            int life = CodexStats.LifetimeCount(key);
+            bool inRun = CodexRun.InRun;
+            int picks = inRun ? CodexRun.Count(key) : 0;
             var ta = MakeText("picks", rowRt.transform, Font, 17, new Rect(xA, 4, colAW, 24), TextAlignmentOptions.TopRight);
-            ta.text = life > 0
-                ? $"<color=#f5d6c1>选择次数</color> {life}"
-                : "<color=#7a746c>选择次数 0</color>";
+            if (!inRun) ta.text = "<color=#7a746c>选择次数 —</color>";
+            else if (picks > 0) ta.text = $"<color=#f5d6c1>选择次数</color> {picks}";
+            else ta.text = "<color=#7a746c>选择次数 0</color>";
 
             string counter = CodexStats.FindCounter(p);   // 池里资产上的计数永远是 0，只用来判定「带计数器的可叠层词条」+ 阈值
             if (counter != null)
             {
-                bool inRun = CodexRun.InRun;
                 int stacks = inRun ? CodexRun.Count(key) : 0;
                 var tb = MakeText("stacks", rowRt.transform, Font, 17, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
                 if (!inRun) tb.text = "<color=#7a746c>叠层 —</color>";
