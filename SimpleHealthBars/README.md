@@ -1,4 +1,4 @@
-# Simple Health Bars（简单血条 · 1.0.2）
+# Simple Health Bars（简单血条 · 1.0.3）
 
 在《20 Minutes Till Dawn》里给每个活着的怪物头顶画一条**红色血条**。
 
@@ -11,7 +11,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `SimpleHealthBars.dll` | 模组本体（1.0.2）：常驻 Overlay Canvas（sortingOrder -100）+ `HealthBarLayer`（每帧刷新，只在 CombatState 显示）+ 血条对象池 |
+| `SimpleHealthBars.dll` | 模组本体（1.0.3）：常驻 Overlay Canvas（sortingOrder -100）+ `HealthBarLayer`（每帧刷新，只在 CombatState 显示，跳过 Passive 物件）+ 血条对象池 |
 | `SimpleHealthBars.cs` | 源码，命名空间 `SimpleHealthBars`，插件 GUID `com.lmaxrouter.mtd.simplehealthbars`，显示名 `Simple Health Bars` |
 | `SimpleHealthBars.csproj` | 工程文件：只写 `<AssemblyName>SimpleHealthBars</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
 
@@ -24,6 +24,12 @@
 - **绘制**：每帧从对象池取条复用，用不到的条隐藏；红条宽度 = 整条宽 × `HP / maxHP`
 - **显示时机**：只在游戏 `GameController.CurrentState` 是 `CombatState`（正常战斗）时画；升级选卡（`PowerupMenuState`）、ESC 暂停（`PauseState`）、宝箱 / 恶魔交易 / 武器进化等状态整套收起（对象池里所有条 SetActive(false)）
 - **排序**：canvas sortingOrder -100。实测调成 -100 也压不到游戏 UI 下面（游戏 UI 不是普通 0 序 Overlay，大概是相机空间 Canvas 或更小的排序值），所以防盖 UI 靠的是上面的状态开关
+
+- **只画真敌人**：树、石头这类被动物件也在 `aiComponents` 里、也挂着 `Health`，但它们的 tag 里带 `Passive`——和游戏自己 `AIController.GetClosestAIPos` 的排除判据一样（`ai.tag.Contains("Passive")` 就跳过），不给它们画血条
+
+## 1.0.3（相对 1.0.2）改了什么
+
+- **不再给树等被动物件画血条**：之前每个 `aiComponents` 里带 `Health` 的物体都会画，结果战斗画面里 4 棵树头顶也飘着红条，很突兀。现在 `LateUpdate` 里照抄游戏自己的排除判据 `ai.tag.Contains("Passive")`，被动物件直接跳过
 
 ## 1.0.2（相对 1.0.1）改了什么
 
