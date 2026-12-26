@@ -1,7 +1,10 @@
 using System;
+using System.Reflection;
 using BepInEx;
 using HarmonyLib;
 using flanne;
+using flanne.UI;
+using TMPro;
 
 namespace RunesInEndlessMode
 {
@@ -15,7 +18,7 @@ namespace RunesInEndlessMode
     {
         public const string GUID = "com.lmaxrouter.mtd.runesinendlessmode";
         public const string PluginName = "Runes in Endless Mode";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         internal void Awake()
         {
@@ -62,6 +65,30 @@ namespace RunesInEndlessMode
             catch (Exception e)
             {
                 UnityEngine.Debug.LogWarning("[RunesInEndlessMode] Postfix 失败: " + e);
+            }
+        }
+    }
+
+    // 模式选择界面的描述文字：ToggleGroupMenu<MapData> 选中项一变就调 MapDescription.Refresh()，
+    // 里面只做 descriptionTMP.text = data.description。Postfix 里把「符文不可用」那个模式（runesDisabled=true）的描述整段换成模组文案。
+    [HarmonyPatch(typeof(MapDescription), "Refresh")]
+    internal static class EndlessDescriptionPatch
+    {
+        internal const string NewDescription = "[RunesInEndlessMode]: 无尽模式中符文依然可用!";
+        static readonly FieldInfo DescTmpF = AccessTools.Field(typeof(MapDescription), "descriptionTMP");
+
+        static void Postfix(MapDescription __instance)
+        {
+            try
+            {
+                var data = __instance.data;
+                if (data == null || !data.runesDisabled) return;
+                var tmp = DescTmpF != null ? DescTmpF.GetValue(__instance) as TMP_Text : null;
+                if (tmp != null) tmp.text = NewDescription;
+            }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogWarning("[RunesInEndlessMode] 描述替换失败: " + e);
             }
         }
     }

@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.1.1")]
+    [BepInPlugin(GUID, "LMax Codex", "1.2.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
 
         internal void Awake()
         {
@@ -34,7 +34,14 @@ namespace LMaxCodex
         {
             // 游戏构建层关闭了旧输入管理器（disableOldInputManagerSupport），必须走新 Input System
             var kb = UnityEngine.InputSystem.Keyboard.current;
-            if (kb != null && kb.f1Key.wasPressedThisFrame) CodexUI.Toggle();
+            if (kb == null) return;
+            if (kb.f1Key.wasPressedThisFrame) CodexUI.Toggle();
+            // 图鉴开着时：← → 横向翻页（第 1 页升级图鉴 ↔ 第 2 页本局技能）
+            if (CodexUI.Visible)
+            {
+                if (kb.leftArrowKey.wasPressedThisFrame) CodexUI.PrevPage();
+                else if (kb.rightArrowKey.wasPressedThisFrame) CodexUI.NextPage();
+            }
         }
     }
 
@@ -218,19 +225,32 @@ namespace LMaxCodex
             catch { return "?"; }
         }
 
+        // 本局已装备的词条列表（各自是 Equip 时深拷贝的活拷贝，计数/叠层都记在它们身上）；不在局内返回空表
+        internal static List<Powerup> EquippedList()
+        {
+            var result = new List<Powerup>();
+            try
+            {
+                var pc = PlayerController.Instance;
+                if (pc == null || pc.playerPerks == null || EquippedF == null) return result;
+                var list = EquippedF.GetValue(pc.playerPerks) as List<Powerup>;
+                if (list == null) return result;
+                for (int i = 0; i < list.Count; i++)
+                    if (list[i] != null) result.Add(list[i]);
+            }
+            catch { }
+            return result;
+        }
+
         // 当前局里已装备的那份拷贝
         internal static Powerup FindEquippedLive(string key)
         {
             try
             {
-                var pc = PlayerController.Instance;
-                if (pc == null || pc.playerPerks == null || EquippedF == null) return null;
-                var list = EquippedF.GetValue(pc.playerPerks) as List<Powerup>;
-                if (list == null) return null;
+                var list = EquippedList();
                 for (int i = 0; i < list.Count; i++)
                 {
-                    var p = list[i];
-                    if (p != null && KeyOf(p) == key) return p;
+                    if (KeyOf(list[i]) == key) return list[i];
                 }
             }
             catch { }
@@ -292,15 +312,60 @@ namespace LMaxCodex
         }
     }
 
+    // 一页图鉴：各自独立的 ScrollRect + content，横向并排放在同一个裁剪容器里
+    internal sealed class CodexPage
+    {
+        internal RectTransform Root;      // ScrollRect 所在（也负责横向位置：i*PageW - 偏移）
+        internal ScrollRect Scroll;
+        internal RectTransform Content;   // 行容器
+        internal float RowW;
+    }
+
     internal static class CodexUI
     {
         internal static GameObject CanvasGo;
-        internal static RectTransform ContentRt;
-        internal static ScrollRect Scroll;
+        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能
+        internal static RectTransform PagesClip;
+        internal static TMP_Text PageLabel;
+        internal static float PageW;
+        internal static int CurrentPage;        // 0 或 1
+        internal static float CurrentOffset;    // 当前横向偏移（= 当前页 * PageW，动画途中是中间值）
+        internal static PageSlide Slider;
         internal static TMP_FontAsset Font;
-        internal static float RowW;
         internal static bool Visible;
         internal static string ExportedNote;
+
+        // 横向翻页动画：把两页的 x 从 From 平滑（easeOutCubic）滑到 To
+        internal sealed class PageSlide : MonoBehaviour
+        {
+            public float From;
+            public float To;
+            public float Duration = 0.22f;
+            float t;
+            public bool Playing;
+
+            public void Play(float from, float to)
+            {
+                From = from;
+                To = to;
+                t = 0f;
+                Playing = true;
+            }
+
+            void Update()
+            {
+                if (!Playing) return;
+                t += Time.unscaledDeltaTime;
+                float k = Mathf.Clamp01(t / Duration);
+                float e = 1f - Mathf.Pow(1f - k, 3f);   // easeOutCubic
+                CodexUI.ApplyPageOffset(Mathf.LerpUnclamped(From, To, e));
+                if (k >= 1f)
+                {
+                    Playing = false;
+                    CodexUI.ApplyPageOffset(To);
+                }
+            }
+        }
 
         // 开窗滑入：窗口从屏幕底边升到居中；easeOutBack 带一丁点过冲，落点有点「弹上来」的手感
         internal sealed class SlideIn : MonoBehaviour
@@ -343,7 +408,7 @@ namespace LMaxCodex
                 if (CanvasGo == null) Build();
                 Visible = !Visible;
                 CanvasGo.SetActive(Visible);
-                if (Visible) FillRows();
+                if (Visible) RefreshAll();
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] codex toggle failed: " + e); }
         }
@@ -377,15 +442,40 @@ namespace LMaxCodex
 
             // 标题 + 关闭 + 导出（顶栏）
             var title = MakeText("title", win.transform, Font, 30, new Rect(12, 4, 420, 42), TextAlignmentOptions.Left);
-            title.text = "<b>升级图鉴</b>  <size=60%><color=#a8a29a>F1 开关 · 滚轮翻页</color></size>";
+            title.text = "<b>升级图鉴</b>  <size=60%><color=#a8a29a>F1 开关 · 滚轮滚动 · ← → 翻页</color></size>";
             var closeBtn = MakeButton("close", win.transform, new Rect(W - 100, 6, 88, 36), "关闭", font: Font);
             closeBtn.onClick.AddListener(Toggle);
             var exportBtn = MakeButton("export", win.transform, new Rect(W - 212, 6, 104, 36), "导出MD", font: Font);
             exportBtn.onClick.AddListener(ExportMd);
 
-            // 滚动区：顶 52 起、底留 12
-            var scroll = NewRect("scroll", win.transform, new Rect(8, 52, W - 16, H - 64));
-            var viewport = NewRect("viewport", scroll.transform, new Rect(0, 0, W - 16, H - 64));
+            // 翻页条（顶栏中间）：上一页 / 页码 / 下一页；也可以按键盘 ← →
+            float midX = W * 0.5f;
+            var prevBtn = MakeButton("prevPage", win.transform, new Rect(midX - 170, 6, 104, 36), "◀ 上一页", font: Font);
+            prevBtn.onClick.AddListener(PrevPage);
+            PageLabel = MakeText("pageLabel", win.transform, Font, 18, new Rect(midX - 56, 6, 112, 36), TextAlignmentOptions.Center);
+            PageLabel.text = "1 / 2";
+            var nextBtn = MakeButton("nextPage", win.transform, new Rect(midX + 66, 6, 104, 36), "下一页 ▶", font: Font);
+            nextBtn.onClick.AddListener(NextPage);
+
+            // 翻页动画驱动器（挂在 Canvas 上，随窗口开关启停）
+            Slider = CanvasGo.AddComponent<PageSlide>();
+
+            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排两页，超出部分裁掉
+            PageW = W - 16f;
+            var clip = NewRect("pagesClip", win.transform, new Rect(8, 52, PageW, H - 64));
+            clip.gameObject.AddComponent<RectMask2D>();
+            PagesClip = clip;
+            Pages = new CodexPage[2];
+            for (int i = 0; i < Pages.Length; i++) Pages[i] = BuildPage(i, H - 64f);
+            CurrentPage = 0;
+            ApplyPageOffset(0f);
+        }
+
+        // 造一页：root(ScrollRect) > viewport(透明接收层 + RectMask2D) > content(行容器)
+        static CodexPage BuildPage(int idx, float viewH)
+        {
+            var root = NewRect("page" + idx, PagesClip, new Rect(idx * PageW, 0, PageW, viewH));
+            var viewport = NewRect("viewport", root, new Rect(0, 0, PageW, viewH));
             // 透明接收层：滚轮/拖拽只从「射线命中的 Graphic」往父级冒泡到 ScrollRect；
             // 之前这层没有 Graphic，命中落到窗体底板 winImg 上，事件到不了 ScrollRect，所以滚不动
             var vpImg = viewport.gameObject.AddComponent<Image>();
@@ -393,38 +483,83 @@ namespace LMaxCodex
             vpImg.raycastTarget = true;
             viewport.gameObject.AddComponent<RectMask2D>();
 
-            // content：顶左锚，行由 FillRows 逐条铺（含图标），高度手填
-            var content = NewRect("content", viewport.transform, new Rect(0, 0, W - 16, 0));
-            ContentRt = content;
-            RowW = W - 16 - 8;
-
-            var sr = scroll.gameObject.AddComponent<ScrollRect>();
-            sr.viewport = viewport.GetComponent<RectTransform>();
-            sr.content = ContentRt;
+            // content：顶左锚，行由 FillPage 逐条铺（含图标），高度手填
+            var content = NewRect("content", viewport, new Rect(0, 0, PageW, 0));
+            var sr = root.gameObject.AddComponent<ScrollRect>();
+            sr.viewport = viewport;
+            sr.content = content;
             sr.vertical = true;
             sr.horizontal = false;
             sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
             sr.scrollSensitivity = 120f; // 滚轮一格 ≈ 两行（原来的 28 一格只挪半行，太钝）
-            Scroll = sr;
+            return new CodexPage { Root = root, Scroll = sr, Content = content, RowW = PageW - 8f };
         }
 
-        // 逐条目铺行：每行＝图标（Powerup.icon 直取）＋名称/前置/描述
-        static void FillRows()
+        // 把两页的横向位置按统一偏移摆好：page[i].x = i*PageW - offset
+        internal static void ApplyPageOffset(float offset)
         {
-            for (int i = ContentRt.childCount - 1; i >= 0; i--)
-                UnityEngine.Object.Destroy(ContentRt.GetChild(i).gameObject);
+            CurrentOffset = offset;
+            if (Pages == null) return;
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                if (Pages[i] != null && Pages[i].Root != null)
+                    Pages[i].Root.anchoredPosition = new Vector2(i * PageW - offset, 0f);
+            }
+        }
 
-            float y = 8f;
+        internal static void PrevPage() { SwitchTo(CurrentPage - 1); }
+        internal static void NextPage() { SwitchTo(CurrentPage + 1); }
+
+        // 翻到指定页：刷新该页内容 + 横向滑过去
+        internal static void SwitchTo(int idx)
+        {
+            if (Pages == null) return;
+            idx = Mathf.Clamp(idx, 0, Pages.Length - 1);
+            if (idx == CurrentPage) return;
+            CurrentPage = idx;
+            if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
+            FillPage(idx);
+            float target = idx * PageW;
+            if (Slider != null) Slider.Play(CurrentOffset, target);
+            else ApplyPageOffset(target);
+        }
+
+        // 打开窗口时把两页都重铺一遍，并直接归位到当前页（不播翻页动画）
+        static void RefreshAll()
+        {
+            if (Pages == null) return;
+            // 关窗时如果翻页动画还没播完，先掐掉，避免下次开窗又从头滑一遍
+            if (Slider != null) Slider.Playing = false;
+            for (int i = 0; i < Pages.Length; i++) FillPage(i);
+            if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
+            ApplyPageOffset(CurrentPage * PageW);
+        }
+
+        // 重铺某一页：先清空该页的 content，再按页号分派
+        static void FillPage(int idx)
+        {
+            if (Pages == null || idx < 0 || idx >= Pages.Length) return;
+            var page = Pages[idx];
+            for (int i = page.Content.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(page.Content.GetChild(i).gameObject);
+
+            float y = idx == 0 ? FillCodexPage(page, 8f) : FillSkillsPage(page, 8f);
+            page.Content.sizeDelta = new Vector2(page.Content.sizeDelta.x, y + 8);
+        }
+
+        // 第 1 页：逐条目铺行，每行＝图标（Powerup.icon 直取）＋名称/前置/描述
+        static float FillCodexPage(CodexPage page, float y)
+        {
             if (ExportedNote != null)
             {
-                y = AddTextRow(ExportedNote, y);
+                y = AddTextRow(page, ExportedNote, y);
                 ExportedNote = null;
             }
-            y = AddTextRow($"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
-            y = AddTextRow($"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
-            y = AddTextRow("<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）</color></size>", y, 8f);
+            y = AddTextRow(page, $"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
+            y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」（← → 或顶栏按钮）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
-                y = AddTextRow("<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
+                y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
 
             var entries = CodexData.Collect();
             string lastSource = null;
@@ -434,28 +569,51 @@ namespace LMaxCodex
                 if (e.Source != lastSource)
                 {
                     lastSource = e.Source;
-                    y = AddTextRow($"<color=#f5d6c1><b>◆ {e.Source}</b></color>", y, 12f);
+                    y = AddTextRow(page, $"<color=#f5d6c1><b>◆ {e.Source}</b></color>", y, 12f);
                 }
-                y = AddEntryRow(e.Powerup, y);
+                y = AddEntryRow(page, e.Powerup, y);
             }
             if (entries.Count == 0)
-                y = AddTextRow("<color=#fd5161>未采集到词条（本场景无数据源）</color>", y, 8f);
-
-            ContentRt.sizeDelta = new Vector2(ContentRt.sizeDelta.x, y + 8);
+                y = AddTextRow(page, "<color=#fd5161>未采集到词条（本场景无数据源）</color>", y, 8f);
+            return y;
         }
 
-        static float AddTextRow(string rich, float y, float gapAfter = 6f)
+        // 第 2 页（局内）：本局人物已获得的技能（PlayerPerks._equippedPerks 的活拷贝，按获得顺序），
+        // 右侧两列沿用第 1 页：本局选择次数 + 可叠层词条的叠层数/距下次触发计数
+        static float FillSkillsPage(CodexPage page, float y)
         {
-            var txt = MakeText("row", ContentRt.transform, Font, 18, new Rect(4, y, RowW - 8, 10), TextAlignmentOptions.TopLeft);
+            y = AddTextRow(page, $"<size=140%><b>本 局 技 能</b></size>", y, 4f);
+            y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 2 页 · 本局人物已获得的技能</size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>按获得顺序列出这一局已装备的技能（词条）；右侧同样显示本局选择次数、以及可叠层技能的叠层数与计数</color></size>", y, 8f);
+
+            if (!CodexRun.InRun)
+                return AddTextRow(page, "<color=#f5d6c1>当前不在战斗中：开局后这里会实时显示本局人物已获得的技能</color>", y, 8f);
+
+            var pc = PlayerController.Instance;
+            string charName = (pc != null && pc.loadedCharacter != null) ? pc.loadedCharacter.nameString : "?";
+            var equipped = CodexStats.EquippedList();
+            y = AddTextRow(page, $"<color=#f5d6c1><b>◆ 本局角色：{charName}</b></color>　<size=75%><color=#a8a29a>已获得 {equipped.Count} 个技能</color></size>", y, 10f);
+            if (equipped.Count == 0)
+                return AddTextRow(page, "<color=#a8a29a>这一局还没选过升级技能</color>", y, 8f);
+            for (int i = 0; i < equipped.Count; i++)
+                y = AddEntryRow(page, equipped[i], y);
+            return y;
+        }
+
+        static float AddTextRow(CodexPage page, string rich, float y, float gapAfter = 6f)
+        {
+            float rowW = page.RowW;
+            var txt = MakeText("row", page.Content.transform, Font, 18, new Rect(4, y, rowW - 8, 10), TextAlignmentOptions.TopLeft);
             txt.text = rich;
             float h = Mathf.Max(24f, txt.preferredHeight + 6f);
-            txt.rectTransform.sizeDelta = new Vector2(RowW - 8, h);
+            txt.rectTransform.sizeDelta = new Vector2(rowW - 8, h);
             return y + h + gapAfter;
         }
 
-        static float AddEntryRow(Powerup p, float y)
+        static float AddEntryRow(CodexPage page, Powerup p, float y)
         {
-            var rowRt = NewRect("entry", ContentRt.transform, new Rect(2, y, RowW, 10));
+            float rowW = page.RowW;
+            var rowRt = NewRect("entry", page.Content.transform, new Rect(2, y, rowW, 10));
             // 图标槽：icon 为空也留位占行，行不塌
             var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 4, 38, 38));
             var img = iconRt.gameObject.AddComponent<Image>();
@@ -465,14 +623,14 @@ namespace LMaxCodex
 
             // 右侧两列（右对齐，局内实时）：A 本局选择次数 ｜ B 可叠层词条本局叠层数 + 距下次触发计数（如 433/500）
             const float colAW = 124f, colBW = 212f, colGap = 8f, padR = 8f;
-            float xB = RowW - padR - colBW;
+            float xB = rowW - padR - colBW;
             float xA = xB - colGap - colAW;
             float tw = xA - 8f - 50f;
 
             var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(50, 2, tw, 10), TextAlignmentOptions.TopLeft);
             txt.text = FixSymbols(CodexData.EntryText(p));
             float h = Mathf.Max(50f, txt.preferredHeight + 12f);
-            rowRt.sizeDelta = new Vector2(RowW, h);
+            rowRt.sizeDelta = new Vector2(rowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
 
             string key = CodexStats.KeyOf(p);
@@ -531,7 +689,7 @@ namespace LMaxCodex
                 var path = Application.dataPath + "/../LMax_升级图鉴.md";
                 File.WriteAllText(path, CodexData.BuildMd(), new UTF8Encoding(false));
                 ExportedNote = "<color=#9fe6a8>已导出：游戏根目录/LMax_升级图鉴.md</color>";
-                if (Visible) FillRows();
+                if (Visible) FillPage(0);
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] export failed: " + e); }
         }
