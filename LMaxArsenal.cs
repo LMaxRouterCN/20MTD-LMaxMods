@@ -17,7 +17,7 @@ using UnityEngine.UI;
 
 namespace LMaxArsenal
 {
-    [BepInPlugin(GUID, "LMax Arsenal", "2.1.3")]
+    [BepInPlugin(GUID, "LMax Arsenal", "2.1.4")]
     public class ArsenalPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.arsenal";
@@ -1060,6 +1060,32 @@ namespace LMaxArsenal
                 Debug.Log("[LMaxArsenal] pause codex button injected");
             }
             catch (Exception e) { Debug.LogWarning("[LMaxArsenal] pause button failed: " + e); }
+        }
+    }
+
+    // 退出暂停（继续 / 放弃）时撤掉胶囊按钮：挂在根 canvas 上，不会跟 pauseMenu 一起隐藏
+    [HarmonyPatch(typeof(flanne.Core.PauseState), "Exit")]
+    internal static class PauseButtonCleanup
+    {
+        static void Postfix(object __instance)
+        {
+            try
+            {
+                var ownerF = AccessTools.Field(typeof(flanne.Core.GameState), "owner");
+                var owner = ownerF.GetValue(__instance) as flanne.Core.GameController;
+                if (owner == null) return;
+                var giveup = (Button)AccessTools.Field(typeof(flanne.Core.GameController), "giveupButton").GetValue(owner);
+                if (giveup == null) return;
+                var pc = giveup.GetComponentInParent<Canvas>();
+                if (pc == null || pc.rootCanvas == null) return;
+                var t = pc.rootCanvas.transform.Find("LMaxCodexButton");
+                if (t != null)
+                {
+                    t.gameObject.SetActive(false);
+                    UnityEngine.Object.Destroy(t.gameObject);
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxArsenal] pause cleanup failed: " + e); }
         }
     }
 }

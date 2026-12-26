@@ -1,4 +1,4 @@
-# LMax Arsenal · 转移阵地包（2.1.3）
+# LMax Arsenal · 转移阵地包（2.1.4）
 
 ## 装机（一分钟）
 
@@ -9,14 +9,18 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxArsenal.dll` | 模组本体 2.1.3：四修版（窗口居中 / F1 新输入通道 / 按钮不叠 / 标签防回滚）＋ ESC 按钮独立锚定 ＋ 图鉴逐行带图标 ＋ 开窗滑入动画 ＋ 滚动修复 |
-| `LMaxArsenal.cs` | 源码，1065 行，与 2.1.3 dll 同版本 |
+| `LMaxArsenal.dll` | 模组本体 2.1.4：四修版（窗口居中 / F1 新输入通道 / 按钮不叠 / 标签防回滚）＋ ESC 按钮独立锚定 ＋ 退出暂停自动撤钮 ＋ 图鉴逐行带图标 ＋ 开窗滑入动画 ＋ 滚动修复 |
+| `LMaxArsenal.cs` | 源码，1091 行，与 2.1.4 dll 同版本 |
 | `LMaxArsenal.csproj` | 重建工程文件：`MTDGameDir` 默认指本机游戏目录 `E:\!GAME\20 Minutes Till Dawn v1.0.3`，换机改这一处或 `-p:MTDGameDir=...` |
 | `upgrade-codex.md` | 离线图鉴终稿：167词条/13角色/11原型枪/24符文/26解锁链 |
 
 ## 重建
 
 `dotnet build -c Debug` → `bin\Debug\net462\LMaxArsenal.dll`（本机 dotnet 8 SDK 已验证，0 警告 0 错误）
+
+## 2.1.4 改了什么（相对 2.1.3）
+
+- **修复 ESC 暂停菜单「升级图鉴」按钮退出暂停后残留**：新增 `PauseButtonCleanup`（Harmony Postfix 打在 `flanne.Core.PauseState.Exit`），退出暂停（继续 / 放弃）时把 `LMaxCodexButton` 停用并销毁；下次进暂停 `PauseState.Enter` 会重新注入。之前它挂在根 Canvas 上不跟 `pauseMenu` 一起隐藏，且 `Find` 命中旧按钮后不再重建，所以一直留在屏幕上
 
 ## 2.1.3 改了什么（相对 2.1.2）
 
@@ -33,5 +37,5 @@
 
 ## 已知待办 / 待验证
 
-- 2.1.3 只在主菜单验证过；局内 F1 开关、ESC 暂停屏「升级图鉴」胶囊位置还没实机验证
+- 2.1.4 的退出暂停撤钮由用户实机验收；局内 F1 开关、ESC 暂停屏「升级图鉴」胶囊位置还没实机验证
 - 若 ESC 胶囊与暂停屏其它 UI 打架：调 `PauseButtonInjector` 里 `anchoredPosition` 的 y（现为 36）
