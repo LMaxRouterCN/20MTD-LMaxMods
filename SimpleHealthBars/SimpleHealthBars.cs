@@ -24,7 +24,7 @@ namespace SimpleHealthBars
     {
         public const string GUID = "com.lmaxrouter.mtd.simplehealthbars";
         public const string PluginName = "Simple Health Bars";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         internal void Awake()
         {
@@ -103,9 +103,6 @@ namespace SimpleHealthBars
                         var ai = list[i];
                         if (ai == null) continue;
                         if (!ai.gameObject.activeInHierarchy) continue;
-                        // 跳过树、装饰物这类被动物件（它们也挂在 aiComponents 里、也有 Health，画血条很突兀）：
-                        // 判据和游戏自己的一模一样 —— AIController.GetClosestAIPos 里就是 ai.tag.Contains("Passive") 就跳过。
-                        if (ai.tag.Contains("Passive")) continue;
 
                         // 血量：敌人本体上的 Health（没挂就往上找一层）
                         var health = ai.GetComponent<Health>();

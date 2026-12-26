@@ -30,7 +30,7 @@
 | `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.4.4 |
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
-| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.0 |
+| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.1 |
 
 ## 构建
 

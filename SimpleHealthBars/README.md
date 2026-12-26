@@ -1,4 +1,4 @@
-# Simple Health Bars（简单血条 · 1.1.0）
+# Simple Health Bars（简单血条 · 1.1.1）
 
 在《20 Minutes Till Dawn》里给每个活着的怪物头顶画一条**红色血条**。
 
@@ -11,19 +11,23 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `SimpleHealthBars.dll` | 模组本体（1.1.0）：`HealthBarLayer`（世界空间 SpriteRenderer，每帧刷新，跳过 Passive 物件）+ 血条对象池 |
+| `SimpleHealthBars.dll` | 模组本体（1.1.1）：`HealthBarLayer`（世界空间 SpriteRenderer，每帧刷新）+ 血条对象池 |
 | `SimpleHealthBars.cs` | 源码，命名空间 `SimpleHealthBars`，插件 GUID `com.lmaxrouter.mtd.simplehealthbars`，显示名 `Simple Health Bars` |
 | `SimpleHealthBars.csproj` | 工程文件：只写 `<AssemblyName>SimpleHealthBars</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
 
 ## 原理（全部取自原版运行时对象，不碰资产、不改游戏逻辑）
 
-- **敌人清单**：`flanne.AIController` 的静态私有列表 `aiComponents`（`AIComponent.Register / UnRegister` 维护），只画 `activeInHierarchy` 且 `Health.HP > 0` 的；tag 里带 `Passive` 的被动物件（树等）跳过，判据同游戏自己的 `AIController.GetClosestAIPos`
+- **敌人清单**：`flanne.AIController` 的静态私有列表 `aiComponents`（`AIComponent.Register / UnRegister` 维护），只画 `activeInHierarchy` 且 `Health.HP > 0` 的（所有带 Health 的 AI 都画，不做 Passive 过滤）
 - **血量**：敌人 GameObject 上的 `flanne.Health`（`HP` / `maxHP`）
 - **头顶位置**：敌人 `SpriteRenderer.bounds` 顶边中点再往上 `4px + 半条高`（按主相机正交尺寸换算成世界单位），血条直接摆在那个世界坐标
 - **血条尺寸**：宽 = 精灵宽 × 0.8，夹在 30~140 屏幕像素换算的世界单位；高 6 屏幕像素
 - **绘制**：世界空间里的两个 `SpriteRenderer`（半透明黑底槽 + 红条，共用一张 4×4 纯白 Sprite，长宽用 `localScale` 表示世界单位）；每帧从对象池取条复用，用不到的条隐藏；红条宽度 = 整条宽 × `HP / maxHP`
 - **为什么是「世界空间」**：游戏的界面（HUD、升级选卡、ESC 暂停菜单…）挂在 **ScreenSpaceCamera** 画布（相机 `UICam`，CanvasScaler scaleFactor=2.4）上；ScreenSpaceOverlay 画布永远在所有相机之后绘制，所以 1.0.x 不管 `sortingOrder` 调多小都压不到游戏 UI 下面。改成世界里的 `SpriteRenderer` 后：主相机把场景画完 → UI 相机再把界面画在上面，血条天然在所有 UI 之下；世界内用 `sortingOrder = 30000`（fill 30001）排在敌人精灵之上
 - **显示时机**：不再按游戏状态隐藏——升级选卡、ESC 暂停等界面出现时血条照常留在下面；切回主菜单 / 场景切换后敌人列表清空，血条自动全部隐藏
+
+## 1.1.1（相对 1.1.0）改了什么
+
+- **删掉 1.0.3 的 Passive 过滤**：不再跳过 tag 带 `Passive` 的物件，所有挂在 `aiComponents` 里、有 `Health` 且血值大于 0 的 AI 都画血条
 
 ## 1.1.0（相对 1.0.3）改了什么
 
