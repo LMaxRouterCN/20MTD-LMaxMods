@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using BepInEx;
 using BepInEx.Configuration;
 using flanne;
@@ -38,7 +39,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.0.1";
 
         /// <summary>进入/退出波浪扫过时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -51,6 +52,9 @@ namespace LMaxOptimizationsAndFixes
                 "TransitionDuration",
                 0.6f,
                 "虚无附魔光效进入/退出的波浪线扫过时长（秒）");
+
+            // 光效查找表在进场时一次性预热，避免战斗中第一次进入虚无状态时卡一帧
+            EtherealGlintMath.EnsureReady();
 
             // 常驻 Watcher：跨场景存活，自己追踪 PlayerController 的换场与销毁
             var root = new GameObject("LMaxOptimizationsAndFixes");
@@ -82,8 +86,10 @@ namespace LMaxOptimizationsAndFixes
         // —— 参考分辨率与噪声网格 —— //
         private const float ReferenceHeight = 450f;
         private const float PatternPeriod = 240f;
-        private const int NoiseSize = 240;
+        internal const int NoiseSize = 240;
         private static float[] s_noise;
+        // 预乘 1024 的噪声强度系数 (0.90 + 0.22*nz)*1024，运行时省一次乘加
+        internal static readonly float[] s_noiseScaled = new float[NoiseSize * NoiseSize];
 
         // 底色与闪光色带（与预览 GIF 相同）
         private static readonly Vector3 BaseDark = new Vector3(0.045f, 0.015f, 0.115f);
@@ -192,60 +198,206 @@ namespace LMaxOptimizationsAndFixes
             }
         }
 
+        // —— 高频采样预计算表 —— //
+        // g(s,v) 去掉噪声后对 (s,v) 是周期函数（周期均为 1 的整数分之一），
+        // 所以启动时把 512×512 的原始 g 表和「源亮度 × g → 最终颜色」的二维调色板一次算好，
+        // 运行时每像素只做查表和几次乘法，去掉逐像素的 Sin/Cos/Exp/Pow。
+        internal const int RawLutSize = 512;
+        internal const int RawLutShift = 9;
+        internal const int RawLutMask = RawLutSize - 1;
+        internal const int ColorGSteps = 512;
+        internal const int ColorGShift = 9;
+        // 以下查找表/预乘噪声供同程序集的光栅化快路径直接读取（避免逐像素方法调用）
+        internal static readonly float[] s_rawLut = new float[RawLutSize * RawLutSize];
+        internal static readonly Color32[] s_palette = new Color32[256 * ColorGSteps];
+        // raw * 噪声系数 * 1024 → 量化后的 g 列索引（0..511），把 clamp 和量化也烘焙进去
+        internal static readonly ushort[] s_giByVal = new ushort[2048];
+        private static bool s_ready;
+        // 噪声行列索引缓存：屏幕尺寸不变时每帧不用逐像素 FloorToInt/取模
+        private static int[] s_noiseColX;
+        private static int[] s_noiseRowY;
+        private static int s_noiseCacheW;
+        private static int s_noiseCacheH;
+        private static float s_noiseCacheInvScale;
+
         /// <summary>
-        /// 计算单个屏幕像素的紫黑附魔颜色（返回 0..1 的 RGB）。
-        /// sx/sy 是屏幕像素坐标（原点在左下，Unity 屏幕坐标约定）；
-        /// timeSeconds 是 Time.unscaledTime，等渲染时传同一个值即可保持流动连续。
+        /// 预计算光效查找表。第一次调用会做一次 512×512 的数学计算（约几万次三角函数），
+        /// 在插件 Awake 时提前调用，避免光效第一次触发时卡一帧。
         /// </summary>
-        public static Vector3 ComputeGlintRgb(Color32 src, int sx, int sy, int screenW, int screenH,
-            float timeSeconds)
+        public static void EnsureReady()
         {
-            float scale = screenHeightToScale(screenH);
-            float xref = (sx + 0.5f) / scale;
-            float yDownRef = (screenH - (sy + 0.5f)) / scale;
-
-            float phase = Mathf.Repeat(timeSeconds / GlintCycleSeconds, 1f);
-            float u = (xref * 0.62f + yDownRef * 0.78f) / PatternPeriod;
-            float v = (-xref * 0.78f + yDownRef * 0.62f) / PatternPeriod;
-            float s = u - phase;
-
-            float p1 = TAU * (s * 1f + 0.15f * Mathf.Sin(TAU * (v * 1f + 0.10f)));
-            float p2 = TAU * (s * 2f + 0.24f * Mathf.Sin(TAU * (v * 1f + 0.55f)) + 0.37f);
-            float p3 = TAU * (s * 4f + 0.34f * Mathf.Sin(TAU * (v * 2f + 0.25f)) + 0.66f);
-
-            float sp1 = Mathf.Exp(4.6f * (Mathf.Cos(p1) - 1f));
-            float sp2 = Mathf.Exp(5.4f * (Mathf.Cos(p2) - 1f));
-            float sp3 = Mathf.Exp(5.0f * (Mathf.Cos(p3) - 1f));
-            float slow = 0.66f + 0.34f * Mathf.Cos(TAU * (s * 1f + 0.5f + 0.15f * Mathf.Sin(TAU * v)));
-            float g = (0.62f * sp1 + 0.42f * sp2 + 0.30f * sp3) * slow;
-
-            // 可平铺噪声按 phase 滚动，避免静态斜条显得机械
+            if (s_ready) return;
             EnsureNoise();
-            int ox = Mathf.RoundToInt(phase * NoiseSize) % NoiseSize;
-            int iy = ((Mathf.FloorToInt(yDownRef) + ox) % NoiseSize + NoiseSize) % NoiseSize;
-            int ix = ((Mathf.FloorToInt(xref) + ox) % NoiseSize + NoiseSize) % NoiseSize;
-            float nz = s_noise[iy * NoiseSize + ix];
-            g *= 0.90f + 0.22f * nz;
+            BuildRawLut();
+            BuildPalette();
+            BuildSamplingTables();
+            s_ready = true;
+        }
 
-            g = Mathf.Clamp(g, 0f, 1.25f);
-            g = Mathf.Pow(Mathf.Clamp01((g - 0.06f) / 0.92f), 1.05f);
+        /// <summary>预计算噪声强度系数（乘 1024）和 raw → g 列索引的量化映射表。</summary>
+        private static void BuildSamplingTables()
+        {
+            for (int i = 0; i < s_noise.Length; i++)
+                s_noiseScaled[i] = (0.90f + 0.22f * s_noise[i]) * 1024f;
+            for (int i = 0; i < s_giByVal.Length; i++)
+            {
+                float val = i / 1024f; // 索引 = raw * 噪声系数 * 1024
+                float norm = (val - 0.06f) * (1f / 0.92f);
+                if (norm <= 0f) norm = 0f;
+                else if (norm >= 1f) norm = 1f;
+                s_giByVal[i] = (ushort)(norm * (ColorGSteps - 1) + 0.5f);
+            }
+        }
 
-            // 源贴图亮度 → 紫黑底色亮度映射
-            float lum = (0.2126f * src.r + 0.7152f * src.g + 0.0722f * src.b) / 255f;
-            float l = Mathf.Pow(Mathf.Clamp01(lum), 0.78f);
-            float bt1 = Mathf.Clamp01(l * 1.9f);
-            float bt2 = Mathf.Clamp01((l - 0.52f) * 2.1f);
-            Vector3 baseCol = Vector3.Lerp(Vector3.Lerp(BaseDark, BaseMid, bt1), BaseBright, bt2);
-            baseCol *= 0.58f + 0.62f * g;
+        /// <summary>预计算原始光带强度 g(s,v)（未乘噪声、未做 Pow 映射）。</summary>
+        private static void BuildRawLut()
+        {
+            for (int y = 0; y < RawLutSize; y++)
+            {
+                float v = (y + 0.5f) / RawLutSize;
+                // 与 v 有关的几个 Sin 只依赖行，提到内层循环外
+                float sinV1 = Mathf.Sin(TAU * (v + 0.10f));
+                float sinV2 = Mathf.Sin(TAU * (v + 0.55f));
+                float sinV3 = Mathf.Sin(TAU * (v * 2f + 0.25f));
+                float sinSlow = Mathf.Sin(TAU * v);
+                int row = y << RawLutShift;
+                for (int x = 0; x < RawLutSize; x++)
+                {
+                    float s = (x + 0.5f) / RawLutSize;
+                    float p1 = TAU * (s + 0.15f * sinV1);
+                    float p2 = TAU * (s * 2f + 0.24f * sinV2 + 0.37f);
+                    float p3 = TAU * (s * 4f + 0.34f * sinV3 + 0.66f);
+                    float sp1 = Mathf.Exp(4.6f * (Mathf.Cos(p1) - 1f));
+                    float sp2 = Mathf.Exp(5.4f * (Mathf.Cos(p2) - 1f));
+                    float sp3 = Mathf.Exp(5.0f * (Mathf.Cos(p3) - 1f));
+                    float slow = 0.66f + 0.34f * Mathf.Cos(TAU * (s + 0.5f + 0.15f * sinSlow));
+                    s_rawLut[row | x] = (0.62f * sp1 + 0.42f * sp2 + 0.30f * sp3) * slow;
+                }
+            }
+        }
 
-            // 闪光色带强度叠加，高光越亮越接近紫白
-            float gt1 = Mathf.Clamp01(g * 1.75f);
-            float gt2 = Mathf.Clamp01((g - 0.52f) * 2.3f);
-            Vector3 glintCol = Vector3.Lerp(Vector3.Lerp(GlintDark, GlintMid, gt1), GlintHi, gt2);
-            float glintStrength = Mathf.Pow(g, 1.15f) * (0.62f + 0.55f * Mathf.Pow(Mathf.Clamp01(lum), 0.6f));
+        /// <summary>
+        /// 预计算最终颜色调色板：行索引 = 源贴图亮度量化值（0..255），列索引 = 映射后的 g 量化值（0..511）。
+        /// 与原 ComputeGlintRgb 后半段公式逐项一致，只是把 Pow/Lerp 全部提前算好。
+        /// </summary>
+        private static void BuildPalette()
+        {
+            for (int lumIdx = 0; lumIdx < 256; lumIdx++)
+            {
+                float lum = lumIdx / 255f;
+                float l = Mathf.Pow(Mathf.Clamp01(lum), 0.78f);
+                float bt1 = Mathf.Clamp01(l * 1.9f);
+                float bt2 = Mathf.Clamp01((l - 0.52f) * 2.1f);
+                Vector3 baseCol = Vector3.Lerp(Vector3.Lerp(BaseDark, BaseMid, bt1), BaseBright, bt2);
+                float lumFactor = 0.62f + 0.55f * Mathf.Pow(Mathf.Clamp01(lum), 0.6f);
+                int rowBase = lumIdx << ColorGShift;
+                for (int gi = 0; gi < ColorGSteps; gi++)
+                {
+                    float g = gi / (float)(ColorGSteps - 1);
+                    float gt1 = Mathf.Clamp01(g * 1.75f);
+                    float gt2 = Mathf.Clamp01((g - 0.52f) * 2.3f);
+                    Vector3 glintCol = Vector3.Lerp(Vector3.Lerp(GlintDark, GlintMid, gt1), GlintHi, gt2);
+                    float glintStrength = Mathf.Pow(g, 1.15f) * lumFactor;
+                    Vector3 outCol = baseCol * ((0.58f + 0.62f * g) * 0.90f) + glintCol * (glintStrength * 0.72f);
+                    s_palette[rowBase | gi] = new Color32(
+                        (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(outCol.x) * 255f), 0, 255),
+                        (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(outCol.y) * 255f), 0, 255),
+                        (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(outCol.z) * 255f), 0, 255),
+                        255);
+                }
+            }
+        }
 
-            Vector3 outCol = baseCol * 0.90f + glintCol * (glintStrength * 0.72f);
-            return new Vector3(Mathf.Clamp01(outCol.x), Mathf.Clamp01(outCol.y), Mathf.Clamp01(outCol.z));
+        /// <summary>构建/复用噪声列、行索引缓存（xref/yDownRef 经缩放后向下取整并模 240）。</summary>
+        private static void EnsureNoiseAxes(int screenW, int screenH, float invScale)
+        {
+            if (s_noiseColX != null && s_noiseCacheW == screenW && s_noiseCacheH == screenH
+                && Mathf.Abs(s_noiseCacheInvScale - invScale) < 1e-7f)
+                return;
+            if (s_noiseColX == null || s_noiseColX.Length != screenW) s_noiseColX = new int[screenW];
+            if (s_noiseRowY == null || s_noiseRowY.Length != screenH) s_noiseRowY = new int[screenH];
+            for (int x = 0; x < screenW; x++)
+                s_noiseColX[x] = Mathf.FloorToInt((x + 0.5f) * invScale) % NoiseSize;
+            for (int y = 0; y < screenH; y++)
+                s_noiseRowY[y] = Mathf.FloorToInt((screenH - (y + 0.5f)) * invScale) % NoiseSize;
+            s_noiseCacheW = screenW;
+            s_noiseCacheH = screenH;
+            s_noiseCacheInvScale = invScale;
+        }
+
+        /// <summary>
+        /// 每帧复用的一帧采样器：Begin 一次算好相位、坐标步长和噪声索引；
+        /// 之后每像素 Sample 只做几次加乘与查表。非线程安全，只在主线程每帧使用。
+        /// </summary>
+        public sealed class GlintFrame
+        {
+            // 供同程序集的光栅化快路径读取（Begin 后只读）：本帧坐标基准/步长和逐像素噪声索引
+            internal float S0, V0;
+            internal float DSx, DVx;
+            internal float DSy, DVy;
+            internal int[] NoiseCols;
+            internal int[] NoiseRows;
+
+            /// <summary>按当前 unscaledTime 与屏幕尺寸准备一帧参数（屏幕坐标原点在左下）。</summary>
+            public void Begin(float timeSeconds, int screenW, int screenH)
+            {
+                EnsureReady();
+                float scale = screenHeightToScale(screenH);
+                float invScale = 1f / scale;
+                EnsureNoiseAxes(screenW, screenH, invScale);
+
+                float phase = Mathf.Repeat(timeSeconds / GlintCycleSeconds, 1f);
+                int noiseOx = Mathf.RoundToInt(phase * NoiseSize) % NoiseSize;
+
+                // 把本帧的噪声偏移加到列/行索引上，逐像素直接查表，不再做取模和分支
+                if (NoiseCols == null || NoiseCols.Length != screenW) NoiseCols = new int[screenW];
+                if (NoiseRows == null || NoiseRows.Length != screenH) NoiseRows = new int[screenH];
+                for (int x = 0; x < screenW; x++)
+                {
+                    int c = s_noiseColX[x] + noiseOx;
+                    if (c >= NoiseSize) c -= NoiseSize;
+                    NoiseCols[x] = c;
+                }
+                for (int y = 0; y < screenH; y++)
+                {
+                    int r = s_noiseRowY[y] + noiseOx;
+                    if (r >= NoiseSize) r -= NoiseSize;
+                    NoiseRows[y] = r;
+                }
+
+                // 像素 (sx,sy) 的参考坐标：xref=(sx+0.5)*invScale，yDownRef=(screenH-(sy+0.5))*invScale。
+                // 屏幕坐标到 s/v 是线性的，因此从 (0,0) 的像素中心起算基准，再加逐像素步长。
+                float xref0 = 0.5f * invScale;
+                float yDown0 = (screenH - 0.5f) * invScale;
+                S0 = (xref0 * 0.62f + yDown0 * 0.78f) / PatternPeriod - phase;
+                V0 = (-xref0 * 0.78f + yDown0 * 0.62f) / PatternPeriod;
+                DSx = 0.62f * invScale / PatternPeriod;
+                DVx = -0.78f * invScale / PatternPeriod;
+                DSy = -0.78f * invScale / PatternPeriod;
+                DVy = -0.62f * invScale / PatternPeriod;
+            }
+
+            /// <summary>用预计算表把单个源像素着色成紫黑附魔色（alpha 由调用方决定）。</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public Color32 Sample(Color32 src, int screenX, int screenY)
+            {
+                float s = S0 + screenX * DSx + screenY * DSy;
+                float v = V0 + screenX * DVx + screenY * DVy;
+                // 加 16384(=32*512) 把负坐标平移成整数，再用 & 511 等价于向下取整后模 512
+                int lx = ((int)(s * RawLutSize + 16384f)) & RawLutMask;
+                int ly = ((int)(v * RawLutSize + 16384f)) & RawLutMask;
+                float raw = s_rawLut[(ly << RawLutShift) | lx];
+
+                float scaled = raw * s_noiseScaled[NoiseRows[screenY] * NoiseSize + NoiseCols[screenX]];
+                int vi = (int)scaled;
+                if (vi >= 2048) vi = 2047;
+                int gi = s_giByVal[vi];
+
+                int lum = (int)(0.2126f * src.r + 0.7152f * src.g + 0.0722f * src.b + 0.5f);
+                if (lum < 0) lum = 0;
+                else if (lum > 255) lum = 255;
+                return s_palette[(lum << ColorGShift) | gi];
+            }
         }
 
         /// <summary>与预览脚本 scale = screenH / 450 保持一致；异常尺寸时退化为 1。</summary>
@@ -269,6 +421,23 @@ namespace LMaxOptimizationsAndFixes
             public int width;
             public int height;
             public Color32[] pixels;
+            // 每个像素的源贴图亮度量化值（0..255），着色快路径直接做调色板行索引，省去逐像素亮度加权
+            public byte[] lums;
+        }
+
+        /// <summary>预计算每个像素的亮度（与光效公式相同的 0.2126R + 0.7152G + 0.0722B 四舍五入）。</summary>
+        private static byte[] BuildLums(Color32[] pixels)
+        {
+            var lums = new byte[pixels.Length];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 p = pixels[i];
+                int lum = (int)(0.2126f * p.r + 0.7152f * p.g + 0.0722f * p.b + 0.5f);
+                if (lum < 0) lum = 0;
+                else if (lum > 255) lum = 255;
+                lums[i] = (byte)lum;
+            }
+            return lums;
         }
 
         private readonly Dictionary<int, Entry> _cache = new Dictionary<int, Entry>();
@@ -319,7 +488,7 @@ namespace LMaxOptimizationsAndFixes
                         for (int x = 0; x < w; x++)
                             cropped[dstRow + x] = full[srcRow + x];
                     }
-                    return new Entry { sprite = sprite, width = w, height = h, pixels = cropped };
+                    return new Entry { sprite = sprite, width = w, height = h, pixels = cropped, lums = BuildLums(cropped) };
                 }
 
                 // 不可读贴图：把 textureRect 子区域 Blit 到临时 RT，再 ReadPixels 读回
@@ -341,7 +510,7 @@ namespace LMaxOptimizationsAndFixes
                 RenderTexture.ReleaseTemporary(rt);
                 UnityEngine.Object.Destroy(tmp);
 
-                return new Entry { sprite = sprite, width = w, height = h, pixels = pixels };
+                return new Entry { sprite = sprite, width = w, height = h, pixels = pixels, lums = BuildLums(pixels) };
             }
             catch (Exception e)
             {
@@ -355,6 +524,7 @@ namespace LMaxOptimizationsAndFixes
         }
 
         /// <summary>按归一化 UV（0..1，左下为原点）采样，越界返回透明。</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color32 Sample(Entry e, float u, float v, bool flipX, bool flipY)
         {
             if (e == null || e.pixels == null) return default(Color32);
@@ -387,6 +557,9 @@ namespace LMaxOptimizationsAndFixes
         public int Height => _h;
         public int OriginX => _x0;
         public int OriginY => _y0;
+        // 仅在 Begin 成功之后、Commit 之前有效：供热路径直接写像素缓冲（避免逐像素 SetPixel 方法调用）
+        internal Color32[] RawBuffer => _buffer;
+        internal int RawStride => _bucketW;
 
         public bool Begin(int originX, int originY, int width, int height)
         {
@@ -410,6 +583,7 @@ namespace LMaxOptimizationsAndFixes
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void SetPixel(int relX, int relY, Color32 color)
         {
             if ((uint)relX >= (uint)_w || (uint)relY >= (uint)_h) return;
@@ -421,9 +595,12 @@ namespace LMaxOptimizationsAndFixes
             if (_tex == null || Image == null) return;
             _tex.SetPixels32(_buffer);
             _tex.Apply(false, false);
-            Image.texture = _tex;
+            // texture / uvRect 赋值会让 RawImage 标脏并触发 Canvas 重建；只在引用或尺寸变化时才设置，
+            // 之后每帧仅更新纹理内容即可显示新像素。
+            if (Image.texture != _tex) Image.texture = _tex;
             // 只用分桶纹理左上角 w×h 的有效区域，避免把分桶空白也画出去
-            Image.uvRect = new Rect(0f, 0f, _w / (float)_bucketW, _h / (float)_bucketH);
+            Rect uv = new Rect(0f, 0f, _w / (float)_bucketW, _h / (float)_bucketH);
+            if (Image.uvRect != uv) Image.uvRect = uv;
         }
 
         public void Hide()
@@ -587,6 +764,8 @@ namespace LMaxOptimizationsAndFixes
         private readonly OverlaySurface _gunSurface = new OverlaySurface();
         private readonly OverlaySurface _cursorSurface = new OverlaySurface();
         private readonly SpritePixelCache _pixels = new SpritePixelCache();
+        // 每帧复用的光效采样器（准备好相位/坐标步长/噪声索引后逐像素查表）
+        private readonly EtherealGlintMath.GlintFrame _glintFrame = new EtherealGlintMath.GlintFrame();
 
         private Canvas _gunCanvas;          // 枪叠加层所在的游戏主 Canvas（ScreenSpaceCamera）
         private Image _cursorImage;         // ShootingCursor/CursorImage 上的 Image
@@ -602,7 +781,11 @@ namespace LMaxOptimizationsAndFixes
         {
             public SpriteRenderer renderer;
             public SpritePixelCache.Entry pixels;
-            public Bounds localBounds;
+            // 每帧只取一次 worldToLocal 矩阵，逐像素用矩阵乘法，避免每像素调用 Unity 的 Transform.InverseTransformPoint
+            public Matrix4x4 worldToLocal;
+            // 本地包围盒上下界与倒数直接展开成 float，内层循环不再走 Bounds 属性访问
+            public float localMinX, localMaxX, localMinY, localMaxY;
+            public float invLocalWidth, invLocalHeight;
             public float minX, maxX, minY, maxY;
             public bool flipX, flipY;
             public float alpha;
@@ -668,6 +851,9 @@ namespace LMaxOptimizationsAndFixes
                     HideAll();
                     return;
                 }
+
+                // 一帧只准备一次光效采样参数（相位、坐标步长、噪声行列缓存），枪和准星共用
+                _glintFrame.Begin(timeSeconds, Screen.width, Screen.height);
 
                 RenderGuns(pc, worldCam, active, entering, exiting, progress, timeSeconds);
                 RenderCursor(active, entering, exiting, progress, timeSeconds);
@@ -736,7 +922,11 @@ namespace LMaxOptimizationsAndFixes
                     {
                         renderer = sr,
                         pixels = pixels,
-                        localBounds = b,
+                        worldToLocal = sr.transform.worldToLocalMatrix,
+                        localMinX = b.min.x, localMaxX = b.max.x,
+                        localMinY = b.min.y, localMaxY = b.max.y,
+                        invLocalWidth = b.size.x > 1e-6f ? 1f / b.size.x : 0f,
+                        invLocalHeight = b.size.y > 1e-6f ? 1f / b.size.y : 0f,
                         minX = minX, maxX = maxX, minY = minY, maxY = maxY,
                         flipX = sr.flipX,
                         flipY = sr.flipY,
@@ -793,76 +983,226 @@ namespace LMaxOptimizationsAndFixes
             int screenW = Screen.width;
             int screenH = Screen.height;
 
-            for (int py = 0; py < h; py++)
+            if (ortho && _gunHits.Count == 1)
             {
-                int screenY = sy0 + py;
-                float vt = 1f - (screenY + 0.5f) / screenH; // 以屏幕顶部为 0 的纵坐标
-                Vector3 rowWorld = ortho ? world00 + stepY * py : Vector3.zero;
-
-                for (int px = 0; px < w; px++)
+                // 快速路径：单枪精灵时按行裁剪到旋转后的四边形内扫描，并直接用本地坐标增量，
+                // 免去每像素矩阵乘法与命中判定（M.A.D.M.A.N. 的旋转大贴图约省一半像素）。
+                RenderSingleGunHitFast(_gunHits[0], world00, stepX, stepY,
+                    sx0, sy0, w, h, screenW, screenH, active, entering, exiting, progress, timeSeconds);
+            }
+            else
+            {
+                for (int py = 0; py < h; py++)
                 {
-                    int screenX = sx0 + px;
-                    Vector3 world = ortho
-                        ? rowWorld + stepX * px
-                        : worldCam.ScreenToWorldPoint(new Vector3(screenX + 0.5f, screenY + 0.5f, 0f));
+                    int screenY = sy0 + py;
+                    float vt = 1f - (screenY + 0.5f) / screenH; // 以屏幕顶部为 0 的纵坐标
+                    Vector3 rowWorld = ortho ? world00 + stepY * py : Vector3.zero;
 
-                    // 在所有枪精灵里找最上层（sortingOrder 最大）且不含透明像素的那个
-                    Color32 src = default(Color32);
-                    bool hit = false;
-                    int bestOrder = int.MinValue;
-                    float alphaMul = 1f;
-
-                    for (int i = 0; i < _gunHits.Count; i++)
+                    for (int px = 0; px < w; px++)
                     {
-                        GunSpriteHit g = _gunHits[i];
-                        if (screenX + 0.5f < g.minX || screenX + 0.5f > g.maxX ||
-                            screenY + 0.5f < g.minY || screenY + 0.5f > g.maxY)
-                            continue;
+                        int screenX = sx0 + px;
+                        Vector3 world = ortho
+                            ? rowWorld + stepX * px
+                            : worldCam.ScreenToWorldPoint(new Vector3(screenX + 0.5f, screenY + 0.5f, 0f));
 
-                        Vector3 local = g.renderer.transform.InverseTransformPoint(world);
-                        Bounds b = g.localBounds;
-                        if (local.x < b.min.x || local.x > b.max.x ||
-                            local.y < b.min.y || local.y > b.max.y)
-                            continue;
+                        // 在所有枪精灵里找最上层（sortingOrder 最大）且不含透明像素的那个
+                        Color32 src = default(Color32);
+                        bool hit = false;
+                        int bestOrder = int.MinValue;
+                        float alphaMul = 1f;
 
-                        float u = Mathf.InverseLerp(b.min.x, b.max.x, local.x);
-                        float v = Mathf.InverseLerp(b.min.y, b.max.y, local.y);
-                        Color32 sampled = SpritePixelCache.Sample(g.pixels, u, v, g.flipX, g.flipY);
-                        if (sampled.a == 0) continue;
-
-                        if (g.sortOrder >= bestOrder)
+                        for (int i = 0; i < _gunHits.Count; i++)
                         {
-                            bestOrder = g.sortOrder;
-                            src = sampled;
-                            alphaMul = g.alpha;
-                            hit = true;
+                            GunSpriteHit g = _gunHits[i];
+                            if (screenX + 0.5f < g.minX || screenX + 0.5f > g.maxX ||
+                                screenY + 0.5f < g.minY || screenY + 0.5f > g.maxY)
+                                continue;
+
+                            // 用每帧缓存好的 worldToLocal 矩阵做纯托管矩阵乘法，替代逐像素调用 Unity Transform 接口
+                            Vector3 local = g.worldToLocal.MultiplyPoint3x4(world);
+                            if (local.x < g.localMinX || local.x > g.localMaxX ||
+                                local.y < g.localMinY || local.y > g.localMaxY)
+                                continue;
+
+                            float u = (local.x - g.localMinX) * g.invLocalWidth;
+                            float v = (local.y - g.localMinY) * g.invLocalHeight;
+                            Color32 sampled = SpritePixelCache.Sample(g.pixels, u, v, g.flipX, g.flipY);
+                            if (sampled.a == 0) continue;
+
+                            if (g.sortOrder >= bestOrder)
+                            {
+                                bestOrder = g.sortOrder;
+                                src = sampled;
+                                alphaMul = g.alpha;
+                                hit = true;
+                            }
                         }
+
+                        if (!hit) continue;
+
+                        // 滤镜完全激活时 cover 恒为 1；过渡期按波浪线边界逐像素擦除/覆盖
+                        float cover = active
+                            ? 1f
+                            : EtherealGlintMath.Coverage(entering, progress,
+                                (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
+                        if (cover <= 0.001f) continue;
+
+                        float outA = (src.a / 255f) * alphaMul * cover;
+                        if (outA <= 0.001f) continue;
+
+                        Color32 rgb = _glintFrame.Sample(src, screenX, screenY);
+                        int outByte = (int)(outA * 255f + 0.5f);
+                        if (outByte > 255) outByte = 255;
+                        _gunSurface.SetPixel(px, py, new Color32(rgb.r, rgb.g, rgb.b, (byte)outByte));
                     }
-
-                    if (!hit) continue;
-
-                    // 滤镜完全激活时 cover 恒为 1；过渡期按波浪线边界逐像素擦除/覆盖
-                    float cover = active
-                        ? 1f
-                        : EtherealGlintMath.Coverage(entering, progress,
-                            (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
-                    if (cover <= 0.001f) continue;
-
-                    float outA = (src.a / 255f) * alphaMul * cover;
-                    if (outA <= 0.001f) continue;
-
-                    Vector3 rgb = EtherealGlintMath.ComputeGlintRgb(src, screenX, screenY, screenW, screenH, timeSeconds);
-                    _gunSurface.SetPixel(px, py, new Color32(
-                        (byte)Mathf.RoundToInt(rgb.x * 255f),
-                        (byte)Mathf.RoundToInt(rgb.y * 255f),
-                        (byte)Mathf.RoundToInt(rgb.z * 255f),
-                        (byte)Mathf.Clamp(Mathf.RoundToInt(outA * 255f), 0, 255)));
                 }
             }
 
             _gunSurface.Commit();
             PlaceFullScreenRect(_gunSurface.Image, canvas, sx0, sy0, w, h);
             _gunSurface.Show();
+        }
+
+        /// <summary>
+        /// 单枪精灵快速路径：正交相机下把屏幕像素增量映射到精灵本地坐标，
+        /// 每行只扫描落在精灵旋转四边形内的像素并逐像素着色。
+        /// </summary>
+        private void RenderSingleGunHitFast(GunSpriteHit g, Vector3 world00, Vector3 stepX, Vector3 stepY,
+            int sx0, int sy0, int w, int h, int screenW, int screenH,
+            bool active, bool entering, bool exiting, float progress, float timeSeconds)
+        {
+            // 把「屏幕像素 → 世界坐标（线性）」复合到「世界 → 精灵本地」矩阵上，每帧只算一次；
+            // 逐像素只需要本地坐标直线增量，不用再做矩阵乘法。
+            Vector3 local0 = g.worldToLocal.MultiplyPoint3x4(world00);
+            Vector3 localStepX = g.worldToLocal.MultiplyVector(stepX);
+            Vector3 localStepY = g.worldToLocal.MultiplyVector(stepY);
+
+            // 把查找表和本帧采样参数全取到局部变量：下面逐像素循环全部内联，避免旧 Mono JIT 不内联大方法带来的调用开销
+            float[] rawLut = EtherealGlintMath.s_rawLut;
+            Color32[] palette = EtherealGlintMath.s_palette;
+            float[] noiseScaled = EtherealGlintMath.s_noiseScaled;
+            ushort[] giByVal = EtherealGlintMath.s_giByVal;
+            EtherealGlintMath.GlintFrame gf = _glintFrame;
+            int[] noiseCols = gf.NoiseCols;
+            int[] noiseRows = gf.NoiseRows;
+            float gS0 = gf.S0, gV0 = gf.V0;
+            float gDSx = gf.DSx, gDVx = gf.DVx;
+            float gDSy = gf.DSy, gDVy = gf.DVy;
+            const int lutSize = EtherealGlintMath.RawLutSize;
+            const int lutShift = EtherealGlintMath.RawLutShift;
+            const int lutMask = EtherealGlintMath.RawLutMask;
+            const int noiseSize = EtherealGlintMath.NoiseSize;
+
+            SpritePixelCache.Entry entry = g.pixels;
+            Color32[] srcPixels = entry.pixels;
+            byte[] srcLums = entry.lums;
+            int texW = entry.width, texH = entry.height;
+            // flipX/flipY 转成乘加系数，避免逐像素分支
+            float uSign = g.flipX ? -1f : 1f, uOff = g.flipX ? 1f : 0f;
+            float vSign = g.flipY ? -1f : 1f, vOff = g.flipY ? 1f : 0f;
+            float minLX = g.localMinX, minLY = g.localMinY;
+            float invLW = g.invLocalWidth, invLH = g.invLocalHeight;
+            float gunAlpha = g.alpha;
+            Color32[] outBuf = _gunSurface.RawBuffer;
+            int outStride = _gunSurface.RawStride;
+
+            for (int py = 0; py < h; py++)
+            {
+                int screenY = sy0 + py;
+                // 当前屏幕行第 0 个像素中心对应的本地坐标
+                float rowLX = local0.x + py * localStepY.x;
+                float rowLY = local0.y + py * localStepY.y;
+
+                // 求该行落在精灵本地包围盒（旋转后的屏幕四边形）内的 px 区间，
+                // 跳过旋转 AABB 四角的空白，只扫真正属于枪贴图的那一段。
+                float lo = 0f, hi = (float)(w - 1);
+                if (!ClipRowSpan(rowLX, localStepX.x, minLX, g.localMaxX, ref lo, ref hi)) continue;
+                if (!ClipRowSpan(rowLY, localStepX.y, minLY, g.localMaxY, ref lo, ref hi)) continue;
+                if (lo > hi) continue;
+
+                int pxStart = Mathf.Max(0, Mathf.CeilToInt(lo - 0.001f));
+                int pxEnd = Mathf.Min(w - 1, Mathf.FloorToInt(hi + 0.001f));
+                if (pxStart > pxEnd) continue;
+
+                int screenXStart = sx0 + pxStart;
+                // 三个线性量从该行第一个有效像素起算，之后逐像素累加步长
+                float sAcc = gS0 + screenXStart * gDSx + screenY * gDSy;
+                float vAcc = gV0 + screenXStart * gDVx + screenY * gDVy;
+                float localX = rowLX + pxStart * localStepX.x;
+                float localY = rowLY + pxStart * localStepX.y;
+                int noiseRowOffset = noiseRows[screenY] * noiseSize;
+                int outRowBase = py * outStride;
+                float vt = 1f - (screenY + 0.5f) / screenH;
+
+                for (int px = pxStart; px <= pxEnd; px++)
+                {
+                    float u = (localX - minLX) * invLW * uSign + uOff;
+                    float v = (localY - minLY) * invLH * vSign + vOff;
+                    float s = sAcc;
+                    float vv = vAcc;
+                    localX += localStepX.x;
+                    localY += localStepX.y;
+                    sAcc += gDSx;
+                    vAcc += gDVx;
+
+                    if (u < 0f || u >= 1f || v < 0f || v >= 1f) continue;
+                    int tx = (int)(u * texW);
+                    if (tx >= texW) tx = texW - 1;
+                    int ty = (int)(v * texH);
+                    if (ty >= texH) ty = texH - 1;
+                    int pidx = ty * texW + tx;
+                    Color32 src = srcPixels[pidx];
+                    if (src.a == 0) continue;
+
+                    int screenX = sx0 + px;
+                    float cover = 1f;
+                    if (!active)
+                    {
+                        cover = EtherealGlintMath.Coverage(entering, progress,
+                            (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
+                        if (cover <= 0.001f) continue;
+                    }
+                    // 0..255 值域的最终 alpha；原式先 /255 再 *255，这里直接合并
+                    float outAlpha = src.a * gunAlpha * cover;
+                    if (outAlpha < 0.5f) continue; // 四舍五入后为 0，与清空后的透明像素一致
+
+                    // 以下即 GlintFrame.Sample 的内联版（查表 + 量化索引）
+                    int lx = ((int)(s * lutSize + 16384f)) & lutMask;
+                    int ly = ((int)(vv * lutSize + 16384f)) & lutMask;
+                    float raw = rawLut[(ly << lutShift) | lx];
+                    float scaled = raw * noiseScaled[noiseRowOffset + noiseCols[screenX]];
+                    int vi = (int)scaled;
+                    if (vi >= 2048) vi = 2047;
+                    int gi = giByVal[vi];
+                    int lum = srcLums[pidx];
+                    Color32 rgb = palette[(lum << EtherealGlintMath.ColorGShift) | gi];
+
+                    int outByte = (int)(outAlpha + 0.5f);
+                    if (outByte > 255) outByte = 255;
+                    outBuf[outRowBase + px] = new Color32(rgb.r, rgb.g, rgb.b, (byte)outByte);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 把一维参数区间 [lo,hi] 裁剪到满足 min ≤ rowStart + t*step ≤ max 的部分；无解返回 false。
+        /// 用于按行求旋转矩形在屏幕行上的有效像素范围（step≈0 时退化为整行命中/不命中）。
+        /// </summary>
+        private static bool ClipRowSpan(float rowStart, float step, float min, float max, ref float lo, ref float hi)
+        {
+            if (step > -1e-7f && step < 1e-7f)
+                return rowStart >= min && rowStart <= max;
+            float t1 = (min - rowStart) / step;
+            float t2 = (max - rowStart) / step;
+            if (t1 > t2)
+            {
+                float tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > lo) lo = t1;
+            if (t2 < hi) hi = t2;
+            return lo <= hi;
         }
 
         private static bool IsRenderableSpriteRenderer(SpriteRenderer sr)
@@ -981,21 +1321,42 @@ namespace LMaxOptimizationsAndFixes
             int screenH = Screen.height;
             float alphaMul = img.color.a;
 
+            // 屏幕坐标 → RectTransform 本地坐标是线性映射：每帧只调用 3 次
+            // ScreenPointToLocalPointInRectangle 求出原点与两个屏幕像素步长，
+            // 逐像素只需向量加减乘法，替代原先每像素一次昂贵 UI 射线/矩阵换算。
+            Rect rect = rt.rect;
+            if (rect.width <= 0.001f || rect.height <= 0.001f)
+            {
+                _cursorSurface.Hide();
+                return;
+            }
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    rt, new Vector2(sx0 + 0.5f, sy0 + 0.5f), uiCam, out Vector2 local00)
+                || !RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    rt, new Vector2(sx0 + 1.5f, sy0 + 0.5f), uiCam, out Vector2 local10)
+                || !RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    rt, new Vector2(sx0 + 0.5f, sy0 + 1.5f), uiCam, out Vector2 local01))
+            {
+                _cursorSurface.Hide();
+                return;
+            }
+            Vector2 localStepX = local10 - local00;
+            Vector2 localStepY = local01 - local00;
+            float invRectW = 1f / rect.width;
+            float invRectH = 1f / rect.height;
+
             for (int py = 0; py < h; py++)
             {
                 int screenY = sy0 + py;
                 float vt = 1f - (screenY + 0.5f) / screenH;
+                Vector2 localRow = local00 + localStepY * py;
                 for (int px = 0; px < w; px++)
                 {
                     int screenX = sx0 + px;
-                    if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                            rt, new Vector2(screenX + 0.5f, screenY + 0.5f), uiCam, out Vector2 local))
-                        continue;
-
-                    Rect rect = rt.rect;
-                    float u = Mathf.InverseLerp(rect.xMin, rect.xMax, local.x);
-                    float v = Mathf.InverseLerp(rect.yMin, rect.yMax, local.y);
-                    if (u < 0f || u > 1f || v < 0f || v > 1f) continue;
+                    Vector2 local = localRow + localStepX * px;
+                    float u = (local.x - rect.xMin) * invRectW;
+                    float v = (local.y - rect.yMin) * invRectH;
+                    if (u < 0f || u >= 1f || v < 0f || v >= 1f) continue;
 
                     Color32 src = SpritePixelCache.Sample(pixels, u, v, false, false);
                     if (src.a == 0) continue;
@@ -1009,12 +1370,10 @@ namespace LMaxOptimizationsAndFixes
                     float outA = (src.a / 255f) * alphaMul * cover;
                     if (outA <= 0.001f) continue;
 
-                    Vector3 rgb = EtherealGlintMath.ComputeGlintRgb(src, screenX, screenY, screenW, screenH, timeSeconds);
-                    _cursorSurface.SetPixel(px, py, new Color32(
-                        (byte)Mathf.RoundToInt(rgb.x * 255f),
-                        (byte)Mathf.RoundToInt(rgb.y * 255f),
-                        (byte)Mathf.RoundToInt(rgb.z * 255f),
-                        (byte)Mathf.Clamp(Mathf.RoundToInt(outA * 255f), 0, 255)));
+                    Color32 rgb = _glintFrame.Sample(src, screenX, screenY);
+                    int outByte = (int)(outA * 255f + 0.5f);
+                    if (outByte > 255) outByte = 255;
+                    _cursorSurface.SetPixel(px, py, new Color32(rgb.r, rgb.g, rgb.b, (byte)outByte));
                 }
             }
 
@@ -1091,6 +1450,17 @@ namespace LMaxOptimizationsAndFixes
 
         private void EnsureWaveLayer()
         {
+            // 快速路径：已有存活的宿主画布和波浪线时直接返回。
+            // 以前这里每帧都会调用 FindTopOverlayHost() → Resources.FindObjectsOfTypeAll<Canvas>()，
+            // 光效持续期间每帧全量扫描 Canvas 并分配数组，是开启光效后卡顿的主要来源。
+            if (_waveCanvas != null && _waveGraphic != null && _waveCanvas.gameObject != null
+                && _waveCanvas.gameObject.activeInHierarchy)
+                return;
+
+            // 借挂的宿主被销毁/禁用时，清掉遗留的旧波浪线，下面会重新选择宿主或建自建画布
+            if (_waveCanvasGo == null && _waveGraphic != null && _waveGraphic.gameObject != null)
+                UnityEngine.Object.Destroy(_waveGraphic.gameObject);
+
             // 优先借挂到外部更高的常驻 Overlay 画布（见 FindTopOverlayHost）
             Canvas host = FindTopOverlayHost();
             if (host != null)
