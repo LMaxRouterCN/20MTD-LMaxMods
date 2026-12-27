@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.14）
+# LMax Weapons（LMax 的武器 · 1.1.15）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -9,7 +9,7 @@
 | 基础伤害 | 40 |
 | 武器特性 | **子弹飞得越快，伤害越高**：最终伤害 ×（当前弹速 ÷ 基础弹速），线性正比；基础弹速 = 原版十字弩的 `projectileSpeed`（40） |
 | 穿透 | 原生自带 2（走原版 `StatType.Piercing`，吃穿透升级） |
-| 命中爆炸 | 每次命中带 `Health` 的目标都会炸一次（穿透继续往前飞）；复用原版榴弹发射器的爆炸预制体 / 爆炸伤害 / 震屏 / 音效，爆炸伤害 = 该发子弹当前伤害（`FloorToInt(proj.damage)`） |
+| 命中爆炸 | 每次命中带 `Health` 的目标都会炸一次（穿透继续往前飞）；1.1.15 起爆炸模板 `PF_ExplosiveSniperExplosion` 为纯 Trigger + `SniperExplosionDamage`：固定伤害 = 该发子弹当前伤害（`FloorToInt(proj.damage)`），沿用原版 `HPChange(-damage)` + `HarmfulOnContact.HitNotification` 结算，并对每个被炸到的 Health 目标补发一次 `Projectile.ImpactEvent`（保持灼烧/冰冻/诅咒/神罚/雷击/龙之烙印/斩杀等命中触发词条）；不再有实心碰撞，不推刚体，玩家被炸到时掉 1 心并显式径向击退（`ExplosionPlayerKnockbackSpeed`） |
 | 弹匣 | 5 发，换弹 1.5 秒（走原版换弹流程，可正常看到换弹条） |
 | 射速 | 2.0 发/秒（`shotCooldown = 0.5s`） |
 | 弹速 | 初始同原版十字弩（运行时抄 `CrossbowData.projectileSpeed`，不写死） |
@@ -20,7 +20,7 @@
 
 ## 武器二：M.A.D.M.A.N.
 
-| 项目 | 数值（1.1.14） |
+| 项目 | 数值（1.1.15） |
 |---|---|
 | 解锁价格 | 5000 灵魂 |
 | 基础伤害 | 50（走 `recipe.damage`：BulletDamage × ShootEvent 修正） |
@@ -47,7 +47,7 @@
 1. 每次开火释放 `numProjectiles` 道从玩家位置向外匀速扩散的隐形爆炸波（1.1.11 起波数 = 每发弹丸数量，默认 1 道；1.1.12 起多道波**不完全重叠**：第 i 道波延后 `(i - 1) × 波间隔` 开始扩散，基准波间隔 `MadmanWaveLaunchStagger = 0.3s`（= 1.5 × 基准圈间隔 0.2s），实际波间隔 = 实际圈间隔 × (0.3 / 0.2)，与圈间隔同比例吃 FireRate 缩放；延迟期间波冻结在同一开火点，暂停也冻结；各波独立结算伤害、各自每圈播音效）。`Shooter.Shoot` 被 prefix 拦截并手动补发 `TweakProjectileRecipe`，`onShoot` 照常扣弹；伤害 / 弹速 / 子弹大小取 `ProjectileRecipe` 快照（已含 `Gun.ShootEvent` 修改，如爆头增益）。
 2. 波前**整圈同步引爆**：每隔 `cycleInterval = 0.2 ÷ 攻速倍率`（最低 0.05 秒；整圈共用计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）。整圈爆炸最大触及范围都落在 10% 无伤区内的圈会跳过（避免空放特效/音效）。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N_base = ceil(π / (2·asin(Re × scale / (2r))))`（`r ≤ Re×scale/2` 时为 1），再按扩散加成 `N = max(N_base, ceil(N_base × (1 + max(0, spread) × 0.01)))`；负扩散不减少，仍以覆盖圆周的最少点数为下限。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
-4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact` 和 `TriggerOnHitEffects`，所有 `Collider2D.isTrigger = true`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5，1.1.14 改 Trigger + 显式击退）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血且不击退；>0 伤害先由 `PlayerHurtByMadmanPatch` 调用 `TryKnockbackPlayer` 给玩家 Dynamic `Rigidbody2D.velocity` 赋一次径向初速度（常量 `MadmanPlayerKnockbackSpeed = 30`，可调手感），再放行原版扣血（1 心/次，带无敌帧、闪避与防护判定；无敌帧内仍在有伤区被推，和以前实心碰撞一致）。1.1.14 起爆炸碰撞体全是 Trigger：不参与物理 solver、不推任何刚体、爆炸之间不会互相触发回调，也删掉了 1.1.13 的 `IgnoreCollision` 同步；原版 `TriggerOnHitEffects` 一并移除，不再因碰撞误发 `Projectile.ImpactEvent`。第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），其爆炸范围仍会扫进无伤区，只是该区域按目标距离判 0 伤害。
+4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact` 和 `TriggerOnHitEffects`，所有 `Collider2D.isTrigger = true`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5，1.1.14 改 Trigger + 显式击退）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血且不击退；>0 伤害先由 `PlayerHurtByExplosionPatch` 调用 `TryKnockbackPlayer` 给玩家 Dynamic `Rigidbody2D.velocity` 赋一次径向初速度（常量 `ExplosionPlayerKnockbackSpeed = 30`，可调手感），再放行原版扣血（1 心/次，带无敌帧、闪避与防护判定；无敌帧内仍在有伤区被推，和以前实心碰撞一致）。1.1.14 起爆炸碰撞体全是 Trigger：不参与物理 solver、不推任何刚体、爆炸之间不会互相触发回调，也删掉了 1.1.13 的 `IgnoreCollision` 同步；原版 `TriggerOnHitEffects` 一并移除，不再因碰撞误发 `Projectile.ImpactEvent`。第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），其爆炸范围仍会扫进无伤区，只是该区域按目标距离判 0 伤害。
 5. 单个爆炸节点的最终范围（`localScale`）= 距离曲线 `50% → 100%`（`MadmanExplosionScaleAtRadius`，10% 进度处 50%，最外圈 100%）× 子弹大小倍率（`recipe.size`，clamp 0.05～5，`MadmanNodeScaleAtRadius`）。1.1.6 起玩家脚下（r=0）的起点点位已取消。
 6. 伤害取开火快照 `recipe.damage`（已含 BulletDamage 与 ShootEvent 修正），交给波的每个爆炸作为 `baseDamage`；命中时再经过 `TakeDamage(DamageType.Bullet, ...)` 的 TweakBulletDamage / TweakDamageEvent 修正。
 7. 波存活满固定寿命（约 1.82 秒）时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波结束已不足半个圈间隔，就跳过由最外圈统一补。**每圈（含收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`，多波错开后各波各自按自己的圈播放；仍不逐次震屏。
@@ -93,7 +93,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.14） |
+| `LMaxWeapons.dll` | 模组本体（1.1.15） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -112,12 +112,18 @@
 - 枪身贴图是嵌入 DLL 的手绘 PNG（`Assets/ExplosiveSniperRifle.png`，Point 采样），不修改游戏目录里的任何资产；子弹贴图仍是运行时 `Texture2D` 生成，退出即消失。
 - 手绘 PNG 里的两个纯红像素（坐标 28,3 和 29,3）目前原样保留显示，没有特殊用途；如果只是画图时的标记色，改图重编即可。
 - 手绘 32×9 贴图在选枪格子里用 `preserveAspect = true` 等比适应正方形格子（会按宽度撑满、上下留空居中）；战斗左上角 Loadout 图标原样不拉伸。
-- 爆炸只对撞到带 `Health` 的目标触发（和原版 `Projectile.OnCollisionEnter2D` 判定一致）；撞墙 / 障碍物不炸。
+- 爆炸命中只对触发到的带 `Health` 的目标结算（原版 `Projectile.OnCollisionEnter2D` 也是只认 `Health`，撞墙 / 障碍物不炸）；1.1.15 起两种爆炸的碰撞体都是 Trigger。
 - 进化是专门配的 3 个属性进化（避免 20 级进化菜单强制抽 3 个时越界），不换枪。
 - 弹药 / 伤害等数值都写了常量在 `WeaponsPlugin` 顶部，想调手感直接改常量重编。
 
 ## Changelog
 
+- **1.1.15**：爆炸狙击枪的爆炸同样改成 Trigger 判定 + 显式玩家击退。
+  - 抽出公共基类 `ExplosionDamageBase`：统一处理 `OnTriggerEnter2D` 命中（取目标 `Health` → 子类 `ComputeDamage` → 子类 `ApplyDamage`，`OnCollisionEnter2D` 仅作非 Trigger 兜底）和玩家有伤区显式径向击退 `TryKnockbackPlayer`；`MadmanExplosionDamage` 与新增的 `SniperExplosionDamage` 都继承它。
+  - `EnsureBuilt` 里新增 `MakeTriggerExplosionTemplate`：`ExplosionPrefab`（爆炸狙击枪模板）克隆后同样移除 `HarmfulOnContact` / `TriggerOnHitEffects`、所有 `Collider2D.isTrigger = true`，再挂 `SniperExplosionDamage`；`MadmanExplosionPrefab` 从它再克隆并去掉 `SniperExplosionDamage`、换挂 `MadmanExplosionDamage`。
+  - 爆炸狙击枪爆炸伤害保持原管线：`SniperExplosionDamage.Configure(FloorToInt(proj.damage))` 后按固定伤害 `Health.HPChange(-damage)` + `HarmfulOnContact.HitNotification` 结算；并对每个吃伤害的 `Health` 目标显式补发一次 `Projectile.ImpactEvent`（替代原来实心碰撞时由 `TriggerOnHitEffects` 触发的命中时词条，不再对玩家/其它爆炸误发）。
+  - `SpawnExplosionAt` 改为配置 `SniperExplosionDamage`（0 伤害仍关闭碰撞体只播特效）；玩家受击补丁从 `PlayerHurtByMadmanPatch` 泛化为 `PlayerHurtByExplosionPatch`，统一认 `ExplosionDamageBase`，两种爆炸都按原版扣 1 心并显式击退；击退常量 `MadmanPlayerKnockbackSpeed` 更名为 `ExplosionPlayerKnockbackSpeed`（值仍为 30）。
+  - 版本号升到 1.1.15。
 - **1.1.14**：M.A.D.M.A.N. 爆炸改 Trigger 判定 + 显式玩家击退（去掉物理碰撞击退）。
   - `MadmanExplosionPrefab` 克隆后所有 `Collider2D.isTrigger = true`，并移除原版 `TriggerOnHitEffects`；不再参与物理 solver / 不推刚体 / 爆炸之间无碰撞回调，也不再因爆炸碰撞乱发 `Projectile.ImpactEvent`；爆炸狙击枪的 `ExplosionPrefab` 保持不变。
   - 删除 1.1.13 的 `Physics2D.IgnoreCollision` 同步及 `FixedUpdate`/OnEnable/OnDisable 相关字段，`MadmanExplosionDamage` 只保留距离伤害曲线 + `TryKnockbackPlayer`。
