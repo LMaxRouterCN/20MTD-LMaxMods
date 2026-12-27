@@ -38,7 +38,7 @@
 ├─ LMaxWeapons/                 # ⑨ LMax 的武器（爆炸狙击枪 + M.A.D.M.A.N.）
 │  ├─ LMaxWeapons.cs / .csproj
 │  └─ README.md
-└─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（当前功能：虚无状态附魔光效 + 波浪线扫入/扫出）
+└─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（当前功能：虚无状态附魔光效 + 人物环/准星环扩散）
    ├─ LMaxOptimizationsAndFixes.cs / .csproj
    └─ README.md
 ```
@@ -54,7 +54,7 @@
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
 | `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.17 |
-| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.0.1 |
+| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.0.2 |
 
 ## 构建
 

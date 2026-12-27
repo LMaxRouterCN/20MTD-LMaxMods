@@ -13,35 +13,36 @@ namespace LMaxOptimizationsAndFixes
     /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效。
     ///
     /// 表现：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
-    /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切，
-    /// 而是一条横贯全屏的发光不规则波浪线从上往下扫过（进入时线以上变滤镜，退出时线以上还原），
-    /// 扫描时长为可配置的 TransitionDuration 秒。
+    /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
+    /// 人物中心会扩散出一个不规则的发光圆环，扫过整个武器后消散；准星上另有一个独立的小圆环，
+    /// 以准星中心扩散覆盖准星后消散（进入时环内变滤镜，退出时环内还原），
+    /// 过渡时长为可配置的 TransitionDuration 秒。
     ///
     /// 实现分层（每层只做一件事，互不耦合）：
-    ///   1. EtherealGlintMath   —— 纯函数：光效颜色、波浪线形状、擦除覆盖率，不碰任何 Unity 场景对象。
+    ///   1. EtherealGlintMath   —— 纯函数：光效颜色、环形波浪形状、擦除覆盖率，不碰任何 Unity 场景对象。
     ///   2. SpritePixelCache    —— 把不可读的精灵贴图按 sprite.textureRect 拷成可读像素缓存在 CPU。
     ///   3. OverlaySurface      —— 一块 RawImage + 按 32px 分桶复用的 Texture2D，逐像素写入并提交。
-    ///   4. WaveSweepGraphic    —— 自绘 UI 网格（按 12px 分段，48–192 段带状条）贴一张发光渐变纹理，绘制波浪线。
+    ///   4. WaveRingGraphic     —— 自绘 UI 网格：人物环和准星环各自按 12px 弧长分段，贴发光渐变纹理画不规则圆环。
     ///   5. EtherealGlintLayers —— 负责把上面三者对齐到枪精灵 / 准星的屏幕矩形和画布层级。
     ///   6. EtherealGlintWatcher—— 状态机（Idle/Entering/Active/Exiting）与事件订阅，只做调度。
     ///
     /// 设计约束：
     ///   - 不加载自定义 Shader，也不 Harmony 改写原版逻辑；只监听 Ammo.infiniteAmmo.ToggleEvent。
-    ///   - 贴图采样用屏幕空间逐像素反算（相机投影 → SpriteRenderer 本地空间 → SpriteBounds UV），
+    ///   - 枪的定位用屏幕空间逐像素反算：每帧缓存枪的 worldToLocal 矩阵，把屏幕像素增量映射为精灵本地坐标和 UV，
     ///     因此枪的旋转、翻转、缩放、换枪（包括 LMaxWeapons 的代码生成贴图）都能自动对齐。
     ///   - 叠加层分级：枪的滤镜走游戏主 Canvas 的第一个子节点（压在原版枪之上，但在 HUD、暂停菜单、
-    ///     升级图鉴之下）；准星滤镜和波浪线共用同一个顶层 Overlay 画布——优先借挂比本模组 30000
+    ///     升级图鉴之下）；准星滤镜和环形波浪共用同一个顶层 Overlay 画布——优先借挂比本模组 30000
     ///     更高的常驻 Overlay 画布（例如 LMaxCodex 画在最顶层的准星补绘层 32767，否则准星会被它盖住），
-    ///     找不到时才回退到本模组自建的 30000 Overlay 画布，保证准星滤镜和波浪线始终可见。
+    ///     找不到时才回退到本模组自建的 30000 Overlay 画布，保证准星滤镜和环形波浪始终可见。
     /// </summary>
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class OptimizationsAndFixesPlugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.0.1";
+        public const string PluginVersion = "1.0.2";
 
-        /// <summary>进入/退出波浪扫过时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
+        /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
 
         private void Awake()
@@ -51,7 +52,7 @@ namespace LMaxOptimizationsAndFixes
                 "Glint",
                 "TransitionDuration",
                 0.6f,
-                "虚无附魔光效进入/退出的波浪线扫过时长（秒）");
+                "虚无附魔光效进入/退出的环形波浪扩散时长（秒）");
 
             // 光效查找表在进场时一次性预热，避免战斗中第一次进入虚无状态时卡一帧
             EtherealGlintMath.EnsureReady();
@@ -62,26 +63,28 @@ namespace LMaxOptimizationsAndFixes
             var watcher = root.AddComponent<EtherealGlintWatcher>();
             watcher.Configure(Mathf.Clamp(TransitionDuration.Value, 0.1f, 3f));
 
-            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（波浪线扫入/扫出）");
+            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）");
         }
     }
 
     /// <summary>
-    /// 纯数学层：附魔光效着色、波浪线形状、擦除覆盖率。
-    /// 不引用任何场景对象，参数与预览 GIF 的 Python 模拟完全一致，方便以后单独调参或复用。
+    /// 纯数学层：附魔光效着色、环形波浪形状、扩散覆盖率。
+    /// 不引用任何场景对象，光效颜色参数与预览 GIF 的 Python 模拟一致，方便以后单独调参或复用。
     /// </summary>
     internal static class EtherealGlintMath
     {
         // —— 光效循环周期（秒）：预览 GIF 是 24 帧 × 60ms —— //
         public const float GlintCycleSeconds = 1.44f;
 
-        // —— 波浪线参数（与 make_wave_test.py 一致）—— //
-        public const float WaveHalfHeightScreenRatio = 0.075f; // 波浪线发光带半高（占屏幕高度比例）
-        private const float WaveRiseFrom = -0.14f;              // 进入时起始位置（屏幕上方外）
-        private const float WaveRiseTo = 1.14f;                 // 进入时结束位置（屏幕下方外）
-        private const float WaveWobbleA = 0.035f;
-        private const float WaveWobbleB = 0.020f;
-        private const float WaveWobbleC = 0.011f;
+        // —— 环形波浪参数 —— //
+        // 过渡前 78% 时间让环从中心扩散到完全覆盖目标，后 22% 时间光环继续微扩并淡出消散。
+        public const float RingCoverProgress = 0.78f;
+        // 圆环半径的相对起伏（角度方向的三组正弦叠加）；三组振幅之和必须小于 RingWobbleBound，
+        // 这样扩散完成时即使最内凹处也能盖住目标，不会漏出一圈没染色的边缘。
+        private const float RingWobbleA = 0.045f;
+        private const float RingWobbleB = 0.028f;
+        private const float RingWobbleC = 0.016f;
+        private const float RingWobbleBound = 0.12f;
 
         // —— 参考分辨率与噪声网格 —— //
         private const float ReferenceHeight = 450f;
@@ -101,40 +104,65 @@ namespace LMaxOptimizationsAndFixes
 
         private const float TAU = 6.28318530718f;
 
-        /// <summary>缓动：easy in-out sine，让波浪线起步和收尾都慢一点，不至于“啪”地冲出去。</summary>
-        public static float EaseInOutSine(float p)
+        /// <summary>
+        /// 圆环在角度 angle、给定时间下的相对半径起伏（-0.089..+0.089 左右）。
+        /// 三组不同角频率的正弦叠加，让圆环看起来像不规则的水波而不是标准几何圆。
+        /// </summary>
+        public static float RingWobble(float angle, float timeSeconds)
         {
-            p = Mathf.Clamp01(p);
-            return 0.5f - 0.5f * Mathf.Cos(p * Mathf.PI);
+            return RingWobbleA * Mathf.Sin(3f * angle + 0.85f * timeSeconds + 0.6f)
+                 + RingWobbleB * Mathf.Sin(5f * angle - 1.15f * timeSeconds + 2.1f)
+                 + RingWobbleC * Mathf.Sin(8f * angle + 1.55f * timeSeconds + 4.2f);
         }
 
-        /// <summary>波浪线在屏幕横坐标 nx（0..1）、给定时间下的上下抖动（屏幕高度归一化，0=顶，1=底）。</summary>
-        public static float Wobble(float nx, float timeSeconds)
+        /// <summary>
+        /// 圆环基准半径（未叠加角度起伏）：progress 0→RingCoverProgress 时从 0 扩散到能完全盖住目标，
+        /// 之后保持并略微外扩，供光环淡出消散。RingCoverage 和 WaveRingGraphic 共用同一基准。
+        /// </summary>
+        public static float RingBaseRadius(float progress, float targetRadius)
         {
-            return WaveWobbleA * Mathf.Sin(TAU * (1.15f * nx + 0.13f * timeSeconds) + 0.6f)
-                 + WaveWobbleB * Mathf.Sin(TAU * (2.35f * nx - 0.19f * timeSeconds) + 1.7f)
-                 + WaveWobbleC * Mathf.Sin(TAU * (4.70f * nx + 0.27f * timeSeconds) + 0.2f);
+            if (targetRadius <= 0.01f) return 0f;
+            float p = Mathf.Clamp01(progress / RingCoverProgress);
+            float eased = 1f - Mathf.Pow(1f - p, 3f); // ease-out cubic：起步快、接近目标时放缓
+            // 除以最小起伏系数，保证最内凹处也能摸到 targetRadius
+            float coverBase = targetRadius / (1f - RingWobbleBound);
+            float fade = Mathf.Clamp01((progress - RingCoverProgress) / (1f - RingCoverProgress));
+            coverBase *= 1f + 0.05f * fade; // 消散阶段再向外散开一点
+            return coverBase * eased;
         }
 
-        /// <summary>波浪线基准位置：progress 0→1 时从屏幕上方外移动到下方外（进入和退出同方向）。</summary>
-        public static float BoundaryTopDown(float progress, float nx, float timeSeconds)
+        /// <summary>圆环在给定基准半径、角度处的实际半径（含波浪起伏）。</summary>
+        public static float RingRadius(float baseRadius, float angle, float timeSeconds)
         {
-            float baseY = Mathf.Lerp(WaveRiseFrom, WaveRiseTo, EaseInOutSine(progress));
-            return baseY + Wobble(nx, timeSeconds);
+            return baseRadius * (1f + RingWobble(angle, timeSeconds));
+        }
+
+        /// <summary>圆环可见度：覆盖目标前保持全亮，覆盖完成后在剩余过渡时间里淡出到 0。</summary>
+        public static float RingAlpha(float progress)
+        {
+            float t = Mathf.Clamp01((progress - RingCoverProgress) / (1f - RingCoverProgress));
+            return 1f - t * t * (3f - 2f * t);
         }
 
         /// <summary>
         /// 单个屏幕像素是否已被滤镜覆盖（0=保持原样，1=完全滤镜）。
-        /// entering=true 时线以上被覆盖（波浪线往下扫入）；entering=false 时线以上被还原（波浪线往下扫退）。
-        /// 用同一套 BoundaryTopDown 让逐像素边界和 WaveSweepGraphic 画出来的线严格重合。
+        /// entering=true 时环内被覆盖（波浪环从中心向外扫入）；entering=false 时环内被还原（波浪环向外扫退）。
+        /// 这里用和 WaveRingGraphic 完全相同的 RingRadius 计算边界，保证逐像素分界与画出来的环严格重合。
+        /// 参数均为屏幕像素坐标（左下原点）。
         /// </summary>
-        public static float Coverage(bool entering, float progress, float nx, float vt,
-            float timeSeconds, float screenHeight)
+        public static float RingCoverage(bool entering, float screenX, float screenY, float baseRadius,
+            float centerX, float centerY, float timeSeconds)
         {
-            float boundary = BoundaryTopDown(progress, nx, timeSeconds);
-            float signed = entering ? (boundary - vt) : (vt - boundary);
-            // 1.5 像素的平滑过渡，等效 preview 里的 smoothstep；像素中心重合时边界与波线一致
-            return Mathf.Clamp01(signed * screenHeight / 1.5f + 0.5f);
+            if (baseRadius <= 0.001f)
+                return entering ? 0f : 1f;
+            float dx = screenX - centerX;
+            float dy = screenY - centerY;
+            float dist = Mathf.Sqrt(dx * dx + dy * dy);
+            float angle = Mathf.Atan2(dy, dx);
+            float radius = RingRadius(baseRadius, angle, timeSeconds);
+            float signed = entering ? (radius - dist) : (dist - radius);
+            // 1.5 像素的平滑过渡（等效 smoothstep）；像素中心重合时边界与环线一致
+            return Mathf.Clamp01(signed / 1.5f + 0.5f);
         }
 
         /// <summary>
@@ -635,17 +663,26 @@ namespace LMaxOptimizationsAndFixes
     }
 
     /// <summary>
-    /// 波浪线自绘 Graphic：在 OnPopulateMesh 里生成一条横贯屏幕的 128 段带状网格，
-    /// 顶点 Y 来自 EtherealGlintMath.BoundaryTopDown（和逐像素覆盖判定共用同一条边界），
-    /// 贴一张 4×256 的纵向发光渐变贴图（中间近白、两侧紫色光晕淡出）。
-    /// 不依赖任何图片资源或自定义 Shader，只用 Unity 自带 UI/Default 材质。
+    /// 环形波浪自绘 Graphic：在 OnPopulateMesh 里为「人物→武器」和「准星」各生成一个不规则的圆环带状网格，
+    /// 环半径来自 EtherealGlintMath.RingBaseRadius / RingRadius（和逐像素覆盖判定共用同一套边界），
+    /// 贴一张 4×256 的横向发光渐变贴图（中间近白、两侧紫色光晕淡出）。
+    /// 两个环各自独立扩散、各自消散，不依赖任何图片资源或自定义 Shader，只用 Unity 自带 UI/Default 材质。
     /// </summary>
-    internal sealed class WaveSweepGraphic : MaskableGraphic
+    internal sealed class WaveRingGraphic : MaskableGraphic
     {
+        private struct RingSpec
+        {
+            public bool visible;
+            public float centerX, centerY; // 屏幕像素坐标（左下原点）
+            public float targetRadius;     // 需要覆盖的最大半径（到目标最远角点的距离 + 留白）
+        }
+
         private Texture2D _glowTex;
         private bool _showing;
         private float _progress;
         private float _time;
+        private RingSpec _gunRing;
+        private RingSpec _cursorRing;
 
         public override Texture mainTexture
         {
@@ -666,10 +703,26 @@ namespace LMaxOptimizationsAndFixes
             base.OnDestroy();
         }
 
-        public void ShowWave(float progress, float timeSeconds)
+        public void ShowRings(float progress, float timeSeconds,
+            bool hasGunRing, float gunCenterX, float gunCenterY, float gunTargetRadius,
+            bool hasCursorRing, float cursorCenterX, float cursorCenterY, float cursorTargetRadius)
         {
             _progress = progress;
             _time = timeSeconds;
+            _gunRing = new RingSpec
+            {
+                visible = hasGunRing,
+                centerX = gunCenterX,
+                centerY = gunCenterY,
+                targetRadius = gunTargetRadius
+            };
+            _cursorRing = new RingSpec
+            {
+                visible = hasCursorRing,
+                centerX = cursorCenterX,
+                centerY = cursorCenterY,
+                targetRadius = cursorTargetRadius
+            };
             if (!_showing)
             {
                 _showing = true;
@@ -678,7 +731,7 @@ namespace LMaxOptimizationsAndFixes
             SetVerticesDirty();
         }
 
-        public void HideWave()
+        public void HideRings()
         {
             if (!_showing) return;
             _showing = false;
@@ -693,36 +746,72 @@ namespace LMaxOptimizationsAndFixes
             Rect r = rectTransform.rect;
             if (r.width <= 0.01f || r.height <= 0.01f) return;
 
-            // 每 12px 一段，限制在 48..192 段，既贴合不规则波浪线又不浪费顶点
-            int segments = Mathf.Clamp(Mathf.RoundToInt(r.width / 12f), 48, 192);
-            float halfHeight = r.height * EtherealGlintMath.WaveHalfHeightScreenRatio;
-            var vertexColor = new Color32(255, 255, 255, 235); // 255 * 0.92 ≈ preview 的 0.92 亮度
+            int screenW = Screen.width;
+            int screenH = Screen.height;
+            if (screenW <= 0 || screenH <= 0) return;
 
+            float alpha = EtherealGlintMath.RingAlpha(_progress);
+            if (alpha <= 0.001f) return;
+
+            // 屏幕像素 → 画布本地坐标的比例（兼容 CanvasScaler 缩放）
+            float scaleX = r.width / screenW;
+            float scaleY = r.height / screenH;
+            AddRing(vh, r, scaleX, scaleY, _gunRing, alpha);
+            AddRing(vh, r, scaleX, scaleY, _cursorRing, alpha);
+        }
+
+        private void AddRing(VertexHelper vh, Rect r, float scaleX, float scaleY, RingSpec ring, float alpha)
+        {
+            if (!ring.visible || ring.targetRadius <= 0.01f) return;
+
+            float baseRadius = EtherealGlintMath.RingBaseRadius(_progress, ring.targetRadius);
+            if (baseRadius < 0.5f) return;
+
+            // 发光带半宽按环半径自适应：小准星环细一些、武器环宽一些，但都限制在 11..26px
+            float halfWidth = Mathf.Clamp(baseRadius * 0.16f, 11f, 26f);
+            halfWidth = Mathf.Min(halfWidth, baseRadius * 0.9f);
+
+            // 每 12px 周长一段，限制在 48..144 段
+            int segments = Mathf.Clamp(Mathf.CeilToInt((2f * Mathf.PI * baseRadius) / 12f), 48, 144);
+            byte alphaByte = (byte)Mathf.Clamp(Mathf.RoundToInt(235f * alpha), 0, 255);
+            if (alphaByte == 0) return;
+            Color32 vertexColor = new Color32(255, 255, 255, alphaByte);
+
+            int baseVertex = vh.currentVertCount;
             for (int i = 0; i <= segments; i++)
             {
-                float nx = i / (float)segments;
-                float x = Mathf.Lerp(r.xMin, r.xMax, nx);
-                // vt 以屏幕顶部为 0；本地坐标 y 轴向上，所以 y = Lerp(yMin, yMax, 1 - vt)
-                float vt = EtherealGlintMath.BoundaryTopDown(_progress, nx, _time);
-                float y = Mathf.Lerp(r.yMin, r.yMax, 1f - vt);
-                vh.AddVert(new Vector3(x, y - halfHeight, 0f), vertexColor, new Vector2(0.5f, 0f));
-                vh.AddVert(new Vector3(x, y + halfHeight, 0f), vertexColor, new Vector2(0.5f, 1f));
+                // 最后一段回到角度 0，保证首尾顶点位置和波浪相位完全重合
+                float angle = i == segments ? 0f : (2f * Mathf.PI * i / segments);
+                float radius = EtherealGlintMath.RingRadius(baseRadius, angle, _time);
+                float cos = Mathf.Cos(angle);
+                float sin = Mathf.Sin(angle);
+                float innerRadius = Mathf.Max(0.01f, radius - halfWidth);
+                float outerRadius = radius + halfWidth;
+
+                float innerX = ring.centerX + cos * innerRadius;
+                float innerY = ring.centerY + sin * innerRadius;
+                float outerX = ring.centerX + cos * outerRadius;
+                float outerY = ring.centerY + sin * outerRadius;
+
+                vh.AddVert(new Vector3(r.xMin + innerX * scaleX, r.yMin + innerY * scaleY, 0f),
+                    vertexColor, new Vector2(0.5f, 0f));
+                vh.AddVert(new Vector3(r.xMin + outerX * scaleX, r.yMin + outerY * scaleY, 0f),
+                    vertexColor, new Vector2(0.5f, 1f));
             }
 
             for (int i = 0; i < segments; i++)
             {
-                int b = i * 2;
+                int b = baseVertex + i * 2;
                 vh.AddTriangle(b, b + 2, b + 1);
                 vh.AddTriangle(b + 1, b + 2, b + 3);
             }
         }
 
-        /// <summary>生成纵向发光带纹理：行方向对应波浪线的法向距离 d（屏幕高度归一化）。</summary>
+        /// <summary>生成横向发光带纹理：行方向对应环带法向距离（环内侧→环外侧）。</summary>
         private static Texture2D BuildGlowTexture()
         {
             const int w = 4;
             const int h = 256;
-            float halfExtent = EtherealGlintMath.WaveHalfHeightScreenRatio;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
             tex.name = "LMaxEtherealWaveGlow";
             tex.wrapMode = TextureWrapMode.Clamp;
@@ -734,10 +823,11 @@ namespace LMaxOptimizationsAndFixes
             Vector3 haloColor = new Vector3(0.62f, 0.30f, 1.00f);
             for (int y = 0; y < h; y++)
             {
-                float t = (y + 0.5f) / h;                     // 0 底 → 1 顶
-                float d = Mathf.Abs(t * 2f - 1f) * halfExtent; // 距发光带中心的归一化距离
-                float core = Mathf.Exp(-Mathf.Pow(d / 0.0075f, 2f));
-                float halo = Mathf.Exp(-d / 0.022f) * 0.55f;
+                float t = (y + 0.5f) / h;                       // 0 环内侧 → 1 环外侧
+                float nd = Mathf.Abs(t * 2f - 1f);              // 0 带中心 → 1 带边缘
+                // 与旧版全屏波浪线相同的发光剖面：中心窄亮核 + 两侧紫色光晕
+                float core = Mathf.Exp(-Mathf.Pow(nd / 0.10f, 2f));
+                float halo = Mathf.Exp(-nd / 0.293f) * 0.55f;
                 float alpha = Mathf.Clamp01(core * 0.95f + halo);
                 Vector3 col = Vector3.Lerp(haloColor, coreColor, Mathf.Clamp01(core));
                 var c = new Color32(
@@ -754,7 +844,7 @@ namespace LMaxOptimizationsAndFixes
     }
 
     /// <summary>
-    /// 场景侧图层管理：定位枪/准星、逐像素生成叠加纹理、对齐到原屏幕矩形，以及管理波浪线画布。
+    /// 场景侧图层管理：定位枪/准星、逐像素生成叠加纹理、对齐到原屏幕矩形，以及管理环形波浪画布。
     /// 所有定位都在屏幕像素空间完成（左下原点），因此不受 UI CanvasScaler 缩放影响。
     /// </summary>
     internal sealed class EtherealGlintLayers
@@ -767,6 +857,13 @@ namespace LMaxOptimizationsAndFixes
         // 每帧复用的光效采样器（准备好相位/坐标步长/噪声索引后逐像素查表）
         private readonly EtherealGlintMath.GlintFrame _glintFrame = new EtherealGlintMath.GlintFrame();
 
+        // 本帧两个独立扩散环的参数（屏幕像素，左下原点）：
+        // 人物环以人物中心为圆心、覆盖整个武器；准星环以准星中心为圆心、覆盖准星本身。
+        private bool _hasGunRing;
+        private float _gunRingCenterX, _gunRingCenterY, _gunRingTargetRadius;
+        private bool _hasCursorRing;
+        private float _cursorRingCenterX, _cursorRingCenterY, _cursorRingTargetRadius;
+
         private Canvas _gunCanvas;          // 枪叠加层所在的游戏主 Canvas（ScreenSpaceCamera）
         private Image _cursorImage;         // ShootingCursor/CursorImage 上的 Image
         private RectTransform _cursorRect;
@@ -774,7 +871,7 @@ namespace LMaxOptimizationsAndFixes
 
         private GameObject _waveCanvasGo;
         private Canvas _waveCanvas;
-        private WaveSweepGraphic _waveGraphic;
+        private WaveRingGraphic _ringGraphic;
 
         // 每帧复用的采样结果容器，避免反复分配 List
         private sealed class GunSpriteHit
@@ -818,20 +915,20 @@ namespace LMaxOptimizationsAndFixes
             if (_waveCanvasGo != null) UnityEngine.Object.Destroy(_waveCanvasGo);
             _waveCanvasGo = null;
             _waveCanvas = null;
-            _waveGraphic = null;
+            _ringGraphic = null;
         }
 
         public void HideAll()
         {
             _gunSurface.Hide();
             _cursorSurface.Hide();
-            if (_waveGraphic != null) _waveGraphic.HideWave();
+            if (_ringGraphic != null) _ringGraphic.HideRings();
         }
 
         // ———————————————————— 每帧渲染入口 ————————————————————
 
         /// <summary>
-        /// 渲染当前帧的滤镜和（过渡期的）波浪线。
+        /// 渲染当前帧的滤镜和（过渡期的）环形波浪。
         /// entering / exiting 二选一或都不选（Active）；progress 0..1；timeSeconds 用 Time.unscaledTime。
         /// </summary>
         public void Render(bool entering, bool exiting, bool active, float progress, float timeSeconds)
@@ -855,9 +952,13 @@ namespace LMaxOptimizationsAndFixes
                 // 一帧只准备一次光效采样参数（相位、坐标步长、噪声行列缓存），枪和准星共用
                 _glintFrame.Begin(timeSeconds, Screen.width, Screen.height);
 
+                // 每帧重新定位两个环；对应目标不存在时该环不显示
+                _hasGunRing = false;
+                _hasCursorRing = false;
+
                 RenderGuns(pc, worldCam, active, entering, exiting, progress, timeSeconds);
                 RenderCursor(active, entering, exiting, progress, timeSeconds);
-                RenderWave(entering, exiting, progress, timeSeconds);
+                RenderRings(entering, exiting, progress, timeSeconds);
             }
             catch (Exception e)
             {
@@ -887,6 +988,13 @@ namespace LMaxOptimizationsAndFixes
             float ux0 = float.MaxValue, uy0 = float.MaxValue;
             float ux1 = float.MinValue, uy1 = float.MinValue;
 
+            // 人物环圆心：人物中心投影到屏幕；同时记录武器所有角点到圆心的最大距离，
+            // 环扩散到这个距离就算完整盖住武器，之后开始消散。
+            Vector3 playerScreen = worldCam.WorldToScreenPoint(pc.transform.position);
+            float ringCenterX = playerScreen.x;
+            float ringCenterY = playerScreen.y;
+            float maxRadiusSq = 0f;
+
             List<SpriteRenderer> sprites = gun.gunSprites;
             if (sprites != null)
             {
@@ -914,6 +1022,11 @@ namespace LMaxOptimizationsAndFixes
                         if (screen.x > maxX) maxX = screen.x;
                         if (screen.y < minY) minY = screen.y;
                         if (screen.y > maxY) maxY = screen.y;
+                        // 记录到人物中心的最远距离（用平方比较，循环外再开方）
+                        float rdx = screen.x - ringCenterX;
+                        float rdy = screen.y - ringCenterY;
+                        float d2 = rdx * rdx + rdy * rdy;
+                        if (d2 > maxRadiusSq) maxRadiusSq = d2;
                     }
 
                     if (maxX < 0f || minX > Screen.width || maxY < 0f || minY > Screen.height) continue;
@@ -945,6 +1058,11 @@ namespace LMaxOptimizationsAndFixes
                 _gunSurface.Hide();
                 return;
             }
+            _hasGunRing = true;
+            _gunRingCenterX = ringCenterX;
+            _gunRingCenterY = ringCenterY;
+            // +6px 留白，让发光环完全越过武器边缘后才进入消散阶段
+            _gunRingTargetRadius = Mathf.Sqrt(maxRadiusSq) + 6f;
 
             int sx0 = Mathf.Clamp(Mathf.FloorToInt(ux0), 0, Screen.width);
             int sy0 = Mathf.Clamp(Mathf.FloorToInt(uy0), 0, Screen.height);
@@ -980,22 +1098,22 @@ namespace LMaxOptimizationsAndFixes
                 stepY = worldCam.ScreenToWorldPoint(new Vector3(sx0 + 0.5f, sy0 + 1.5f, 0f)) - world00;
             }
 
-            int screenW = Screen.width;
-            int screenH = Screen.height;
+            // 人物环本帧基准半径（过渡期与 WaveRingGraphic 共用），active 时不参与覆盖计算
+            float ringBaseRadius = active ? 0f
+                : EtherealGlintMath.RingBaseRadius(progress, _gunRingTargetRadius);
 
             if (ortho && _gunHits.Count == 1)
             {
                 // 快速路径：单枪精灵时按行裁剪到旋转后的四边形内扫描，并直接用本地坐标增量，
                 // 免去每像素矩阵乘法与命中判定（M.A.D.M.A.N. 的旋转大贴图约省一半像素）。
                 RenderSingleGunHitFast(_gunHits[0], world00, stepX, stepY,
-                    sx0, sy0, w, h, screenW, screenH, active, entering, exiting, progress, timeSeconds);
+                    sx0, sy0, w, h, active, entering, timeSeconds, ringBaseRadius);
             }
             else
             {
                 for (int py = 0; py < h; py++)
                 {
                     int screenY = sy0 + py;
-                    float vt = 1f - (screenY + 0.5f) / screenH; // 以屏幕顶部为 0 的纵坐标
                     Vector3 rowWorld = ortho ? world00 + stepY * py : Vector3.zero;
 
                     for (int px = 0; px < w; px++)
@@ -1040,11 +1158,12 @@ namespace LMaxOptimizationsAndFixes
 
                         if (!hit) continue;
 
-                        // 滤镜完全激活时 cover 恒为 1；过渡期按波浪线边界逐像素擦除/覆盖
+                        // 滤镜完全激活时 cover 恒为 1；过渡期按人物扩散环的边界逐像素擦除/覆盖
                         float cover = active
                             ? 1f
-                            : EtherealGlintMath.Coverage(entering, progress,
-                                (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
+                            : EtherealGlintMath.RingCoverage(entering,
+                                screenX + 0.5f, screenY + 0.5f, ringBaseRadius,
+                                _gunRingCenterX, _gunRingCenterY, timeSeconds);
                         if (cover <= 0.001f) continue;
 
                         float outA = (src.a / 255f) * alphaMul * cover;
@@ -1068,8 +1187,8 @@ namespace LMaxOptimizationsAndFixes
         /// 每行只扫描落在精灵旋转四边形内的像素并逐像素着色。
         /// </summary>
         private void RenderSingleGunHitFast(GunSpriteHit g, Vector3 world00, Vector3 stepX, Vector3 stepY,
-            int sx0, int sy0, int w, int h, int screenW, int screenH,
-            bool active, bool entering, bool exiting, float progress, float timeSeconds)
+            int sx0, int sy0, int w, int h,
+            bool active, bool entering, float timeSeconds, float ringBaseRadius)
         {
             // 把「屏幕像素 → 世界坐标（线性）」复合到「世界 → 精灵本地」矩阵上，每帧只算一次；
             // 逐像素只需要本地坐标直线增量，不用再做矩阵乘法。
@@ -1132,7 +1251,6 @@ namespace LMaxOptimizationsAndFixes
                 float localY = rowLY + pxStart * localStepX.y;
                 int noiseRowOffset = noiseRows[screenY] * noiseSize;
                 int outRowBase = py * outStride;
-                float vt = 1f - (screenY + 0.5f) / screenH;
 
                 for (int px = pxStart; px <= pxEnd; px++)
                 {
@@ -1158,8 +1276,9 @@ namespace LMaxOptimizationsAndFixes
                     float cover = 1f;
                     if (!active)
                     {
-                        cover = EtherealGlintMath.Coverage(entering, progress,
-                            (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
+                        cover = EtherealGlintMath.RingCoverage(entering,
+                            screenX + 0.5f, screenY + 0.5f, ringBaseRadius,
+                            _gunRingCenterX, _gunRingCenterY, timeSeconds);
                         if (cover <= 0.001f) continue;
                     }
                     // 0..255 值域的最终 alpha；原式先 /255 再 *255，这里直接合并
@@ -1294,6 +1413,12 @@ namespace LMaxOptimizationsAndFixes
                 if (p.y > maxY) maxY = p.y;
             }
 
+            // 准星环圆心：准星屏幕矩形中心；目标半径取矩形外接圆加少量留白，并设 48px 下限让环足够显眼
+            float cursorCx = (minX + maxX) * 0.5f;
+            float cursorCy = (minY + maxY) * 0.5f;
+            float cursorHalfW = (maxX - minX) * 0.5f;
+            float cursorHalfH = (maxY - minY) * 0.5f;
+            float cursorHalfDiag = Mathf.Sqrt(cursorHalfW * cursorHalfW + cursorHalfH * cursorHalfH);
             int sx0 = Mathf.Clamp(Mathf.FloorToInt(minX), 0, Screen.width);
             int sy0 = Mathf.Clamp(Mathf.FloorToInt(minY), 0, Screen.height);
             int sx1 = Mathf.Clamp(Mathf.CeilToInt(maxX), 0, Screen.width);
@@ -1305,6 +1430,10 @@ namespace LMaxOptimizationsAndFixes
                 _cursorSurface.Hide();
                 return;
             }
+            _hasCursorRing = true;
+            _cursorRingCenterX = cursorCx;
+            _cursorRingCenterY = cursorCy;
+            _cursorRingTargetRadius = Mathf.Max(cursorHalfDiag + 6f, 48f);
 
             if (!EnsureCursorSurface())
             {
@@ -1317,9 +1446,10 @@ namespace LMaxOptimizationsAndFixes
                 return;
             }
 
-            int screenW = Screen.width;
-            int screenH = Screen.height;
             float alphaMul = img.color.a;
+            // 准星环本帧基准半径（与 WaveRingGraphic 共用），active 时不参与覆盖计算
+            float ringBaseRadius = active ? 0f
+                : EtherealGlintMath.RingBaseRadius(progress, _cursorRingTargetRadius);
 
             // 屏幕坐标 → RectTransform 本地坐标是线性映射：每帧只调用 3 次
             // ScreenPointToLocalPointInRectangle 求出原点与两个屏幕像素步长，
@@ -1348,7 +1478,6 @@ namespace LMaxOptimizationsAndFixes
             for (int py = 0; py < h; py++)
             {
                 int screenY = sy0 + py;
-                float vt = 1f - (screenY + 0.5f) / screenH;
                 Vector2 localRow = local00 + localStepY * py;
                 for (int px = 0; px < w; px++)
                 {
@@ -1363,8 +1492,9 @@ namespace LMaxOptimizationsAndFixes
 
                     float cover = active
                         ? 1f
-                        : EtherealGlintMath.Coverage(entering, progress,
-                            (screenX + 0.5f) / screenW, vt, timeSeconds, screenH);
+                        : EtherealGlintMath.RingCoverage(entering,
+                            screenX + 0.5f, screenY + 0.5f, ringBaseRadius,
+                            _cursorRingCenterX, _cursorRingCenterY, timeSeconds);
                     if (cover <= 0.001f) continue;
 
                     float outA = (src.a / 255f) * alphaMul * cover;
@@ -1378,7 +1508,7 @@ namespace LMaxOptimizationsAndFixes
             }
 
             _cursorSurface.Commit();
-            // 准星叠加层与波浪线挂在同一个顶层 Overlay 画布（优先借挂 LMaxCodex 的准星补绘层 32767，
+            // 准星叠加层与环形波浪挂在同一个顶层 Overlay 画布（优先借挂 LMaxCodex 的准星补绘层 32767，
             // 找不到时回退到本模组自建的 30000 画布；详见 EnsureWaveLayer / FindTopOverlayHost）：
             // 主 Canvas 里 ShootingCursor 的 Image 会被 LMaxCodex 的 cursorGhost 盖住，放在更高层才显示得出来。
             PlaceFullScreenRect(_cursorSurface.Image, _waveCanvas, sx0, sy0, w, h);
@@ -1408,23 +1538,29 @@ namespace LMaxOptimizationsAndFixes
             raw.color = Color.white;
             go.SetActive(false);
             _cursorSurface.Image = raw;
-            // 同一画布里后画的兄弟节点在上：把波浪线挪到最后一个，保证波浪线扫过时能盖住准星滤镜
-            if (_waveGraphic != null) _waveGraphic.transform.SetAsLastSibling();
+            // 同一画布里后画的兄弟节点在上：把环形波浪挪到最后一个，保证环扩散时能盖住准星滤镜
+            if (_ringGraphic != null) _ringGraphic.transform.SetAsLastSibling();
             return true;
         }
 
-        // ———————————————————— 波浪线画布 ————————————————————
+        // ———————————————————— 环形波浪画布 ————————————————————
 
-        private void RenderWave(bool entering, bool exiting, float progress, float timeSeconds)
+        private void RenderRings(bool entering, bool exiting, float progress, float timeSeconds)
         {
             if (!entering && !exiting)
             {
-                if (_waveGraphic != null) _waveGraphic.HideWave();
+                if (_ringGraphic != null) _ringGraphic.HideRings();
                 return;
             }
 
             EnsureWaveLayer();
-            if (_waveGraphic != null) _waveGraphic.ShowWave(progress, timeSeconds);
+            if (_ringGraphic != null)
+            {
+                // 人物环和准星环各自独立：各自以自己的圆心扩散到覆盖自己的目标，然后消散
+                _ringGraphic.ShowRings(progress, timeSeconds,
+                    _hasGunRing, _gunRingCenterX, _gunRingCenterY, _gunRingTargetRadius,
+                    _hasCursorRing, _cursorRingCenterX, _cursorRingCenterY, _cursorRingTargetRadius);
+            }
         }
 
         /// <summary>
@@ -1450,16 +1586,16 @@ namespace LMaxOptimizationsAndFixes
 
         private void EnsureWaveLayer()
         {
-            // 快速路径：已有存活的宿主画布和波浪线时直接返回。
+            // 快速路径：已有存活的宿主画布和环形波浪时直接返回。
             // 以前这里每帧都会调用 FindTopOverlayHost() → Resources.FindObjectsOfTypeAll<Canvas>()，
             // 光效持续期间每帧全量扫描 Canvas 并分配数组，是开启光效后卡顿的主要来源。
-            if (_waveCanvas != null && _waveGraphic != null && _waveCanvas.gameObject != null
+            if (_waveCanvas != null && _ringGraphic != null && _waveCanvas.gameObject != null
                 && _waveCanvas.gameObject.activeInHierarchy)
                 return;
 
-            // 借挂的宿主被销毁/禁用时，清掉遗留的旧波浪线，下面会重新选择宿主或建自建画布
-            if (_waveCanvasGo == null && _waveGraphic != null && _waveGraphic.gameObject != null)
-                UnityEngine.Object.Destroy(_waveGraphic.gameObject);
+            // 借挂的宿主被销毁/禁用时，清掉遗留的旧环形波浪，下面会重新选择宿主或建自建画布
+            if (_waveCanvasGo == null && _ringGraphic != null && _ringGraphic.gameObject != null)
+                UnityEngine.Object.Destroy(_ringGraphic.gameObject);
 
             // 优先借挂到外部更高的常驻 Overlay 画布（见 FindTopOverlayHost）
             Canvas host = FindTopOverlayHost();
@@ -1467,22 +1603,22 @@ namespace LMaxOptimizationsAndFixes
             {
                 if (_waveCanvas != host)
                 {
-                    if (_waveGraphic != null) _waveGraphic.transform.SetParent(host.transform, false);
+                    if (_ringGraphic != null) _ringGraphic.transform.SetParent(host.transform, false);
                     if (_cursorSurface.Image != null) _cursorSurface.Image.transform.SetParent(host.transform, false);
                     if (_waveCanvasGo != null) UnityEngine.Object.Destroy(_waveCanvasGo);
                     _waveCanvasGo = null;
                     _waveCanvas = host;
                 }
-                if (_waveGraphic == null)
+                if (_ringGraphic == null)
                 {
-                    // 已经借到顶层画布但本模组的波浪线还没建：直接建在顶层画布里
-                    CreateWaveLine(host.transform);
-                    // 同一画布里后画的兄弟节点在上：波浪线放在最后，扫过时盖住准星滤镜
-                    _waveGraphic.transform.SetAsLastSibling();
+                    // 已经借到顶层画布但本模组的环形波浪还没建：直接建在顶层画布里
+                    CreateWaveRing(host.transform);
+                    // 同一画布里后画的兄弟节点在上：环形波浪放在最后，扩散时盖住准星滤镜
+                    _ringGraphic.transform.SetAsLastSibling();
                 }
                 return;
             }
-            if (_waveCanvasGo != null && _waveGraphic != null && _waveCanvas != null) return;
+            if (_waveCanvasGo != null && _ringGraphic != null && _waveCanvas != null) return;
 
             // 单独的 ScreenSpaceOverlay 画布：永远画在所有相机和游戏 UI 之上；
             // sortingOrder=30000 高于游戏主 Canvas（1），低于 LMaxLevelBoosts（32755）和 LMaxCodex（32760）
@@ -1492,16 +1628,16 @@ namespace LMaxOptimizationsAndFixes
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = WaveCanvasSortingOrder;
             _waveCanvas = canvas;
-            CreateWaveLine(_waveCanvasGo.transform);
+            CreateWaveRing(_waveCanvasGo.transform);
 
             // 新建的 Overlay Canvas 其 RectTransform 要到 Canvas 更新后才等于屏幕尺寸；
-            // 立刻强制布局一次，避免过渡第一帧波浪线网格还按默认 100×100 尺寸生成。
+            // 立刻强制布局一次，避免过渡第一帧环形波浪网格还按默认 100×100 尺寸生成。
             Canvas.ForceUpdateCanvases();
         }
 
-        private void CreateWaveLine(Transform parent)
+        private void CreateWaveRing(Transform parent)
         {
-            var lineGo = new GameObject("WaveLine", typeof(RectTransform), typeof(WaveSweepGraphic));
+            var lineGo = new GameObject("WaveRing", typeof(RectTransform), typeof(WaveRingGraphic));
             lineGo.transform.SetParent(parent, false);
             var lrt = (RectTransform)lineGo.transform;
             lrt.anchorMin = Vector2.zero;
@@ -1511,8 +1647,8 @@ namespace LMaxOptimizationsAndFixes
             lrt.localScale = Vector3.one;
             lrt.localRotation = Quaternion.identity;
 
-            _waveGraphic = lineGo.GetComponent<WaveSweepGraphic>();
-            _waveGraphic.raycastTarget = false;
+            _ringGraphic = lineGo.GetComponent<WaveRingGraphic>();
+            _ringGraphic.raycastTarget = false;
         }
 
         // ———————————————————— 屏幕矩形 → UI 本地矩形 ————————————————————
@@ -1692,7 +1828,7 @@ namespace LMaxOptimizationsAndFixes
                         _progress = 1f;
                         _phase = Phase.Active;
                         // 若进入过程中虚无就结束了，交给下一帧 Active 分支立刻转 Exiting：
-                        // 此时滤镜已铺满，退出波浪线从屏幕顶部往下扫，不会出现硬切跳变。
+                        // 此时滤镜已铺满，退出时环形波浪从人物中心向外扩散还原，不会出现硬切跳变。
                     }
                     break;
 
