@@ -9,5 +9,7 @@
     <EmbeddedResource Include="Assets\MADMAN.png" LogicalName="LMaxWeapons.MADMAN.png" />
     <!-- M.A.D.M.A.N. 的开火音效（左键按下时播放的枪声 WAV，22050Hz / 16bit / 单声道 PCM）：作为嵌入资源打进 DLL -->
     <EmbeddedResource Include="Assets\MadmanGunshot.wav" LogicalName="LMaxWeapons.MadmanGunshot.wav" />
+    <!-- M.A.D.M.A.N. 的换弹音效（换弹期间持续播放的 WAV，22050Hz / 16bit / 单声道 PCM）：作为嵌入资源打进 DLL -->
+    <EmbeddedResource Include="Assets\MadmanReload.wav" LogicalName="LMaxWeapons.MadmanReload.wav" />
   </ItemGroup>
 </Project>
