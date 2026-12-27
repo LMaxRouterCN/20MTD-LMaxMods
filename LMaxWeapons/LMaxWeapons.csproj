@@ -7,5 +7,7 @@
     <EmbeddedResource Include="Assets\ExplosiveSniperRifle.png" LogicalName="LMaxWeapons.ExplosiveSniperRifle.png" />
     <!-- M.A.D.M.A.N. 的武器贴图（409×321 PNG）：同样作为嵌入资源打进 DLL -->
     <EmbeddedResource Include="Assets\MADMAN.png" LogicalName="LMaxWeapons.MADMAN.png" />
+    <!-- M.A.D.M.A.N. 的开火音效（左键按下时播放的枪声 WAV，22050Hz / 16bit / 单声道 PCM）：作为嵌入资源打进 DLL -->
+    <EmbeddedResource Include="Assets\MadmanGunshot.wav" LogicalName="LMaxWeapons.MadmanGunshot.wav" />
   </ItemGroup>
 </Project>

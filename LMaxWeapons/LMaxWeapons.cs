@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using BepInEx;
 using BepInEx.Logging;
 using flanne;
@@ -76,6 +77,10 @@ namespace LMaxWeapons
 //     世界宽度固定 2.0（同爆炸狙击枪宽度），高度按原图宽高比；删掉 GunSprite 的 Animator 防止开火动画换回榴弹发射器帧；
 //     Firepoint 摆到图片右边缘中点
 //   - 选枪界面图标沿用 InjectOneWeapon 的统一处理（Simple + preserveAspect，保持宽高比适应格子）
+// 1.1.8：M.A.D.M.A.N. 开火音效（左键按下时由 Gun.Update 播放的 gunData.gunshotSFX）换成用户提供的 WAV：
+//   - Assets/MadmanGunshot.wav（22050Hz / 16bit / 单声道 PCM）作为嵌入资源打进 DLL
+//   - 运行时自解析 WAV → AudioClip.Create + SetData，再克隆原版榴弹发射器枪声的 SoundEffectSO 改 clips/名字
+//     （音量、音高随机范围沿用原版枪声配置），赋给 MadmanGun.gunshotSFX；原来借用原版榴弹发射器的枪声
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -85,7 +90,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.7";
+        public const string Version = "1.1.8";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -96,6 +101,9 @@ namespace LMaxWeapons
         // ---------------- M.A.D.M.A.N. 贴图（用户提供的 409×321 PNG 嵌入资源，不是像素画、没有锚点像素） ----------------
         const string MadmanTextureResource = "LMaxWeapons.MADMAN.png";   // .csproj 里 EmbeddedResource 的 LogicalName
         const float MadmanSpriteWorldWidth = 2.0f;                       // 战斗内贴图固定世界宽度（同爆炸狙击枪的 2.0 世界单位），高度按原图宽高比（409×321 → 2.0×1.57）
+
+        // ---------------- M.A.D.M.A.N. 开火音效（用户提供的 WAV 嵌入资源） ----------------
+        const string MadmanGunshotResource = "LMaxWeapons.MadmanGunshot.wav";   // .csproj 里 EmbeddedResource 的 LogicalName
 
         // ---------------- 爆炸狙击枪数值（想调手感改这里就行） ----------------
         internal const int SniperUnlockCost = 5000;       // 解锁价格（点数，走原版 Unlockable 解锁流程，会真实扣点并持久化）
@@ -153,6 +161,7 @@ namespace LMaxWeapons
         internal static GameObject MadmanExplosionPrefab;        // M.A.D.M.A.N. 专用爆炸模板（从 ExplosionPrefab 再克隆并移除 HarmfulOnContact，只挂径向伤害组件，独立对象池）
         internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
         internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
+        internal static SoundEffectSO MadmanGunshotSFX;          // M.A.D.M.A.N. 开火音效（嵌入 WAV 生成的 AudioClip 包进 SoundEffectSO）
         internal static bool Built;                              // 是否已经拼好整套资源
         static bool localizationPatched;                         // 本地化补丁是否已挂（只需一次）
         static FieldInfo shooterMuzzleFlashField;                // Shooter.muzzleFlashObject 私有字段缓存：拦截射击时手动亮枪口火光
@@ -473,7 +482,10 @@ namespace LMaxWeapons
             gun.inaccuracy = 0f;
             gun.isSummonGun = false;
             gun.disableManualReload = false;
-            gun.gunshotSFX = grenade.gunshotSFX;
+            // 开火音效（左键按下时 Gun.Update 播放的 gunData.gunshotSFX）：1.1.8 起换成嵌入 WAV 生成的自定义音效；
+            // 万一加载失败（返回 null）就退回原版榴弹发射器枪声
+            MadmanGunshotSFX = LoadMadmanGunshotSFX(grenade.gunshotSFX);
+            gun.gunshotSFX = MadmanGunshotSFX != null ? MadmanGunshotSFX : grenade.gunshotSFX;
             gun.reloadSFXOverride = null;
             gun.gunEvolutions = madmanEvos;
 
@@ -532,6 +544,135 @@ namespace LMaxWeapons
                 + " 世界尺寸=" + (w / ppu).ToString("F2") + "x" + (h / ppu).ToString("F1")
                 + " 握持点=正中间(0.5,0.5)");
             return spr;
+        }
+
+        // 读取嵌入 WAV（Assets/MadmanGunshot.wav）生成 AudioClip 并包装成 SoundEffectSO，作为 M.A.D.M.A.N. 的开火音效：
+        // - SoundEffectSO 优先通过 Instantiate 克隆原版榴弹发射器枪声：音量（volume）、音高随机范围（pitch/semitones）、
+        //   播放顺序（playOrder）等配置沿用原版枪声，只把 clips 换成新 AudioClip、名字改成唯一名（避免和原版枪声共用限流计数）
+        // - 原版没有枪声模板时退回默认 volume=(0.5, 0.5)、pitch=(1, 1)
+        // 加载失败返回 null，由调用方退回原版枪声。
+        static SoundEffectSO LoadMadmanGunshotSFX(SoundEffectSO template)
+        {
+            try
+            {
+                byte[] bytes = ReadEmbeddedResourceBytes(MadmanGunshotResource);
+                if (bytes == null)
+                {
+                    Log?.LogError("[LMaxWeapons] 找不到嵌入音效资源 " + MadmanGunshotResource + "，M.A.D.M.A.N. 开火音效无法加载");
+                    return null;
+                }
+                AudioClip clip = LoadWavClipFromBytes("LMaxMadmanGunshot", bytes);
+                if (clip == null)
+                {
+                    Log?.LogError("[LMaxWeapons] 嵌入音效 " + MadmanGunshotResource + " 解析失败（不是受支持的 PCM/float WAV）");
+                    return null;
+                }
+
+                SoundEffectSO sfx;
+                if (template != null)
+                {
+                    sfx = UnityEngine.Object.Instantiate(template);   // 复制音量 / pitch / semitones / playOrder 等原版枪声配置
+                }
+                else
+                {
+                    sfx = ScriptableObject.CreateInstance<SoundEffectSO>();
+                    sfx.volume = new Vector2(0.5f, 0.5f);
+                    sfx.pitch = new Vector2(1f, 1f);
+                }
+                sfx.name = "LMaxMadmanGunshot";
+                sfx.clips = new[] { clip };
+                Log?.LogMessage("[LMaxWeapons] M.A.D.M.A.N. 开火音效加载完成：" + clip.name + " " + clip.frequency + "Hz "
+                    + clip.channels + "ch 时长=" + clip.length.ToString("F2") + "s volume=" + sfx.volume + " pitch=" + sfx.pitch);
+                return sfx;
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 加载 M.A.D.M.A.N. 开火音效失败: " + e);
+                return null;
+            }
+        }
+
+        // 解析 WAV 字节（RIFF/WAVE）生成 AudioClip（同步纯数据解析，不依赖 UnityWebRequest / 磁盘文件）：
+        // - 支持 PCM 8/16/24/32 bit 与 IEEE float 32 bit；WAVE_FORMAT_EXTENSIBLE 取子格式前 2 字节再判断
+        // - 按 fmt 块的声道数 / 采样率转换成交错 float 数组交给 AudioClip.Create + SetData
+        // 解析失败返回 null。
+        static AudioClip LoadWavClipFromBytes(string clipName, byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 44) return null;
+            if (bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F'
+                || bytes[8] != 'W' || bytes[9] != 'A' || bytes[10] != 'V' || bytes[11] != 'E') return null;
+
+            int formatTag = 0, channels = 0, sampleRate = 0, bitsPerSample = 0;
+            int dataOffset = -1, dataLength = 0;
+            int pos = 12;
+            while (pos + 8 <= bytes.Length)
+            {
+                string chunkId = Encoding.ASCII.GetString(bytes, pos, 4);
+                int chunkSize = BitConverter.ToInt32(bytes, pos + 4);
+                int body = pos + 8;
+                if (chunkSize < 0 || body > bytes.Length) break;
+                if (chunkId == "fmt " && chunkSize >= 16 && body + 16 <= bytes.Length)
+                {
+                    formatTag = BitConverter.ToInt16(bytes, body);
+                    channels = BitConverter.ToInt16(bytes, body + 2);
+                    sampleRate = BitConverter.ToInt32(bytes, body + 4);
+                    bitsPerSample = BitConverter.ToInt16(bytes, body + 14);
+                    // WAVE_FORMAT_EXTENSIBLE (0xFFFE)：真实格式在 SubFormat GUID 的前 2 字节（body + 24）
+                    if (formatTag == 0xFFFE && chunkSize >= 40 && body + 26 <= bytes.Length)
+                        formatTag = BitConverter.ToInt16(bytes, body + 24);
+                }
+                else if (chunkId == "data")
+                {
+                    dataOffset = body;
+                    dataLength = Math.Min(chunkSize, bytes.Length - body);
+                    break;   // data 块之后不需要再找
+                }
+                pos = body + chunkSize + (chunkSize & 1);   // RIFF 块按 2 字节对齐
+            }
+
+            if (dataOffset < 0 || dataLength <= 0 || channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0) return null;
+            bool isFloat = formatTag == 3;
+            if (formatTag != 1 && !isFloat) return null;
+            if (isFloat && bitsPerSample != 32) return null;
+            int bytesPerSample = bitsPerSample / 8;
+            if (bytesPerSample <= 0) return null;
+            int frameSize = bytesPerSample * channels;
+            int frameCount = dataLength / frameSize;
+            if (frameCount <= 0) return null;
+
+            var samples = new float[frameCount * channels];
+            int read = dataOffset;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                if (isFloat)
+                {
+                    samples[i] = BitConverter.ToSingle(bytes, read);
+                }
+                else if (bitsPerSample == 8)
+                {
+                    samples[i] = (bytes[read] - 128) / 128f;   // 8bit PCM 是无符号
+                }
+                else if (bitsPerSample == 16)
+                {
+                    samples[i] = BitConverter.ToInt16(bytes, read) / 32768f;
+                }
+                else if (bitsPerSample == 24)
+                {
+                    int v = bytes[read] | (bytes[read + 1] << 8) | (bytes[read + 2] << 16);
+                    if ((v & 0x800000) != 0) v |= unchecked((int)0xFF000000);   // 24bit 符号扩展到 32bit
+                    samples[i] = v / 8388608f;
+                }
+                else if (bitsPerSample == 32)
+                {
+                    samples[i] = BitConverter.ToInt32(bytes, read) / 2147483648f;
+                }
+                else return null;
+                read += bytesPerSample;
+            }
+
+            var clip = AudioClip.Create(clipName, frameCount, channels, sampleRate, false);
+            clip.SetData(samples, 0);
+            return clip;
         }
 
         // 从嵌入资源读取手绘枪身 PNG（Assets/ExplosiveSniperRifle.png，32×9）并生成 Sprite：

@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.7）
+# LMax Weapons（LMax 的武器 · 1.1.8）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -32,7 +32,8 @@
 | 爆炸波扩散速度 | 5 世界单位 / 秒 |
 | 爆炸圈间隔 | 0.2 秒（相邻两圈半径相差 1.0，整圈点位同时引爆，每圈播一次原版爆炸音效） |
 | 原版爆炸碰撞半径 | 1.0 世界单位（`PF_GrenadeExplosion` 的 `CircleCollider2D.radius`） |
-| 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光 / 枪声），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 的 `Animator` 被删掉（防止开火动画换回榴弹发射器帧）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子同狙击枪用 `preserveAspect = true` 保持宽高比适应 |
+| 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 的 `Animator` 被删掉（防止开火动画换回榴弹发射器帧）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子同狙击枪用 `preserveAspect = true` 保持宽高比适应 |
+| 开火音效 | 左键开火时播放 `Assets/MadmanGunshot.wav`（22050Hz / 16bit / 单声道 PCM，≈3.98 秒，嵌入 DLL）：运行时解析 WAV 生成 AudioClip，克隆原版榴弹发射器枪声的 `SoundEffectSO`（沿用其音量 / pitch 配置）只替换 clips，赋给 `gun.gunshotSFX` |
 | 进化 | 高爆载荷（伤害 +50%）、速装机构（换弹 +50%）、扩容弹仓（弹匣 +1） |
 
 ### 机制
@@ -66,7 +67,7 @@
   - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；模板同样保持 `SetActive(false)`；
   - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`，克隆后立即 `SetActive(false)`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；再克隆一份给 M.A.D.M.A.N.（`PF_MadmanExplosion`，移除 `HarmfulOnContact`、挂 `MadmanExplosionDamage`）；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 80 个，`dontDestroy = true`）。
   - 三个模板都隐藏是为了不让它们作为活动物体留在 `DontDestroyOnLoad` 场景原点（之前会导致标题界面屏幕中央出现枪贴图、战斗中枪贴图粘在地上）。
-  - **M.A.D.M.A.N. 组装**：克隆 `GrenadeLauncherData` 当枪数据底子；模型走 `BuildMadmanModel`：克隆原版榴弹发射器、删掉 `GunSprite` 上的 `Animator`、`GunSprite.sprite` 换成 `MadmanIcon`（`Assets/MADMAN.png` 生成的 Sprite，pivot 正中间）并把 `GunSprite.localPosition` 归零、`Firepoint` 挪到图片右边缘中点（半宽 1.0），改名 `PF_MADMAN` 当隐藏模板（保留 `Shooter` / `PF_MuzzleFlash`，枪口火光是原版的）；子弹用一个空 GameObject `PF_MADMANProjectile` 占位满足 `Gun.LoadGun` 的对象池注册（实际被拦截不生成）；射程从原版 `FlameCannon` 的 `GunData.projectileSpeed` × `MoveComponent2D` 指数减速公式反推实际射程（`v0/drag × (1 - e^(-drag·ttl))` ≈ 4.5464）后 ×2；爆炸碰撞半径从 `PF_GrenadeExplosion` 的 `CircleCollider2D.radius` 读取（1.0）。
+  - **M.A.D.M.A.N. 组装**：克隆 `GrenadeLauncherData` 当枪数据底子；模型走 `BuildMadmanModel`：克隆原版榴弹发射器、删掉 `GunSprite` 上的 `Animator`、`GunSprite.sprite` 换成 `MadmanIcon`（`Assets/MADMAN.png` 生成的 Sprite，pivot 正中间）并把 `GunSprite.localPosition` 归零、`Firepoint` 挪到图片右边缘中点（半宽 1.0），改名 `PF_MADMAN` 当隐藏模板（保留 `Shooter` / `PF_MuzzleFlash`，枪口火光是原版的）；开火音效 `gun.gunshotSFX` 由 `LoadMadmanGunshotSFX` 用嵌入 `Assets/MadmanGunshot.wav` 解析出 AudioClip、克隆原版榴弹枪声的 `SoundEffectSO` 替换 clips 生成（`LoadWavClipFromBytes` 支持 PCM 8/16/24/32bit 与 float32）；子弹用一个空 GameObject `PF_MADMANProjectile` 占位满足 `Gun.LoadGun` 的对象池注册（实际被拦截不生成）；射程从原版 `FlameCannon` 的 `GunData.projectileSpeed` × `MoveComponent2D` 指数减速公式反推实际射程（`v0/drag × (1 - e^(-drag·ttl))` ≈ 4.5464）后 ×2；爆炸碰撞半径从 `PF_GrenadeExplosion` 的 `CircleCollider2D.radius` 读取（1.0）。
 - **Harmony 补丁 1（弹速增伤）**：`Gun.GetProjectileRecipe` postfix —— 只对 `gunData` 是本模组的枪生效，`recipe.damage *= recipe.projectileSpeed / data.projectileSpeed`。原版 `GetProjectileRecipe` 里 `recipe.projectileSpeed = stats[ProjectileSpeed].Modify(gunData.projectileSpeed)`，所以所有弹速加成 / 削减都会实时反映到伤害倍率；没有弹速加成时倍率正好 ×1。
 - **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
 - **Harmony 补丁 3（模型模板临时激活）**：`Gun.LoadGun` prefix / postfix —— 只对新枪生效：前置把隐藏模板 `SetActive(true)`，让 `Instantiate` 出来的枪模型是激活状态、`GetComponentsInChildren<Shooter>()` 能收集到开火组件；后置立刻把模板 `SetActive(false)` 藏回原位。参数名 `gunToLoad` 必须与原版一致。
@@ -79,23 +80,24 @@
 2. 标题 → 开始游戏 → 选角色 → 选枪界面第 12 格是爆炸狙击枪，第 13 格是 M.A.D.M.A.N.；两格都显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩），各自点 Unlock 扣 5000 点解锁。爆炸狙击枪描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5；M.A.D.M.A.N. 描述：伤害 50 / 射速 0.5 / 每发弹丸 01 / 弹匣 01 / 换弹 5.0，附带「整圈同步引爆、每圈一次音效、最大射程前 10% 无伤害、之后线性到最外圈 200%」说明；选枪格子里的 M.A.D.M.A.N. 图标保持原图宽高比适应格子、不拉伸。
 3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘 PNG 狙击枪（握持像素钉在角色手部、枪口朝准星、不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
-5. 选 M.A.D.M.A.N. 进局：手上是用户提供的梗图贴图（图片正中心钉在握持点、不会粘在出身点地面），左键开火只听见枪声 / 图片右边缘的枪口火光，弹匣变成 001/001，随后 5 秒换弹条；玩家脚下不再出现爆炸（1.1.6 取消起点点位），0.2 秒后开始沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。每个爆炸节点的范围从 50% 线性增大到 100%；敌人按自己离你的真实距离吃伤害：最大射程前 10% 范围内严格 0 伤害（哪怕被爆炸圈盖住也不掉血），10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage 升级同步增长）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波到达约 9.09 世界单位半径时整圈同时爆一圈满范围、200% 伤害后结束。
+5. 选 M.A.D.M.A.N. 进局：手上是用户提供的梗图贴图（图片正中心钉在握持点、不会粘在出身点地面），左键开火听到新的自定义开火音效（`Assets/MadmanGunshot.wav`，原版枪声已被替换）/ 图片右边缘的枪口火光，弹匣变成 001/001，随后 5 秒换弹条；玩家脚下不再出现爆炸（1.1.6 取消起点点位），0.2 秒后开始沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。每个爆炸节点的范围从 50% 线性增大到 100%；敌人按自己离你的真实距离吃伤害：最大射程前 10% 范围内严格 0 伤害（哪怕被爆炸圈盖住也不掉血），10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage 升级同步增长）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波到达约 9.09 世界单位半径时整圈同时爆一圈满范围、200% 伤害后结束。
 6. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] M.A.D.M.A.N. 枪贴图加载完成：409x321 PPU=204.50 世界尺寸=2.00x1.6 握持点=正中间(0.5,0.5)`、`[LMaxWeapons] 原版火炮射程=4.5464 → M.A.D.M.A.N. 爆炸波最大半径=9.0928，爆炸碰撞半径=1.000`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2`、`[LMaxWeapons] M.A.D.M.A.N. 组装完成：damage=50 ammo=1 reload=5 waveSpeed=5 interval=0.2 range=9.093` 和 `已把「爆炸狙击枪」注入选枪菜单…` / `已把「M.A.D.M.A.N.」注入选枪菜单…`（共 13 把枪）；无 Harmony / 注入报错。
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.7） |
+| `LMaxWeapons.dll` | 模组本体（1.1.8） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
 | `Assets/MADMAN.png` | M.A.D.M.A.N. 武器贴图（409×321 PNG 梗图），以 `LMaxWeapons.MADMAN.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载（pivot 正中间、Bilinear、世界宽 2.0） |
+| `Assets/MadmanGunshot.wav` | M.A.D.M.A.N. 开火音效（22050Hz / 16bit / 单声道 PCM WAV），以 `LMaxWeapons.MadmanGunshot.wav` 这个逻辑名嵌入 DLL，运行时解析生成 `AudioClip`（`gun.gunshotSFX`） |
 
 ## 已知取舍 / 注意
 
 - 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
-- 爆炸狙击枪删掉了模型 `Animator`（没有原版开火后坐动画，保留 `PF_MuzzleFlash` 枪口火光，枪声借用十字弩）；M.A.D.M.A.N. 也删掉了 `GunSprite` 的 `Animator`（防止开火动画把贴图换回榴弹发射器帧；保留 `Shooter` / `PF_MuzzleFlash` 枪口火光 / 原版枪声），枪身与选枪图标都是 `Assets/MADMAN.png`（pivot 正中间 = 手握位置，战斗内世界宽度固定 2.0 单位，高度按原图宽高比；改大小改 `MadmanSpriteWorldWidth` 即可）。
+- 爆炸狙击枪删掉了模型 `Animator`（没有原版开火后坐动画，保留 `PF_MuzzleFlash` 枪口火光，枪声借用十字弩）；M.A.D.M.A.N. 也删掉了 `GunSprite` 的 `Animator`（防止开火动画把贴图换回榴弹发射器帧；保留 `Shooter` / `PF_MuzzleFlash` 枪口火光），开火音效 1.1.8 起是 `Assets/MadmanGunshot.wav`（嵌入 DLL，不再是原版枪声；`SoundEffectSO` 沿用原版榴弹枪声的音量 / pitch 配置），枪身与选枪图标都是 `Assets/MADMAN.png`（pivot 正中间 = 手握位置，战斗内世界宽度固定 2.0 单位，高度按原图宽高比；改大小改 `MadmanSpriteWorldWidth` 即可）。
 - M.A.D.M.A.N. 数值（基础伤害 50、射击间隔 2.0s = 射速 0.5 发/秒、换弹 5.0s、波速 5 单位/秒、爆炸圈间隔 0.2s、前 10% 射程无伤害、最外圈 200%、解锁价 5000、3 个进化内容）与狙击枪一样都是 `WeaponsPlugin` 顶部常量，可按手感直接改常量重编。
 - M.A.D.M.A.N. 每圈（1.1.6 起含收尾最外圈，不再有起点 r=0 爆炸）只调用一次 `ExplosionSound.Play(null)`，不会因为一圈有 29 个爆炸就叠 29 次音效；不逐次震屏。原版 `SoundEffectSO` 对同名音效有最多 10 个同时播放的限流，如果实测觉得音效太密 / 尾声被吞，可调大 `MadmanExplosionInterval` 或后续换更短的音效。
 - 选枪菜单现在 13 格（原版 11 + 新 2）：若原版网格布局为固定 6 列会排成三行（6+6+1），`Buttons` 容器按拉伸锚点留白，正常不溢出；实机请顺手看一眼第 13 格位置。
@@ -108,6 +110,9 @@
 
 ## Changelog
 
+- **1.1.8**：M.A.D.M.A.N. 开火音效替换。
+  - 新增 `Assets/MadmanGunshot.wav`（用户提供的 22050Hz / 16bit / 单声道 PCM WAV），csproj 加 `EmbeddedResource`（LogicalName `LMaxWeapons.MadmanGunshot.wav`）。
+  - 新增 `LoadWavClipFromBytes()`（同步解析 RIFF/WAVE，支持 PCM 8/16/24/32bit 与 float32）和 `LoadMadmanGunshotSFX()`（解析 WAV → `AudioClip.Create` + `SetData`，克隆原版榴弹发射器 `gunshotSFX` 的 `SoundEffectSO` 替换 `clips`、改名 `LMaxMadmanGunshot`）；`BuildMadmanGun` 里 `gun.gunshotSFX` 从原版榴弹枪声改为该新音效（失败时退回原版）；版本号升到 1.1.8。
 - **1.1.7**：M.A.D.M.A.N. 数值与贴图更新。
   - 攻速（射速）改为 0.5 发/秒：`MadmanShotCooldown` 0.5 → 2.0（`shotCooldown = 2.0s`）；换弹时间 `MadmanReloadDuration` 3.0 → 5.0 秒。
   - 新增 `Assets/MADMAN.png`（409×321 用户提供的梗图），csproj 加 `EmbeddedResource`（LogicalName `LMaxWeapons.MADMAN.png`）；新增 `LoadMadmanSpriteFromResource()`：`LoadImage` → Bilinear 采样 → `Sprite.Create`，pivot `(0.5, 0.5)`（手握位置 = 图片正中间），PPU = 宽像素 / `MadmanSpriteWorldWidth`（2.0，同爆炸狙击枪宽度 → 世界尺寸 2.0×1.57 左右）。
