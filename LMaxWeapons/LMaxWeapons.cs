@@ -69,6 +69,13 @@ namespace LMaxWeapons
 //     算出 >0 伤害就放行原版 PlayerHealth 扣血（和原版手雷自伤一样：1 颗心、带无敌帧/闪避/防护判定）
 // 1.1.6：取消玩家脚下起点（r=0）的那个爆炸点位：Init 不再生成中心爆炸也不播那次起爆音效，波改为第一圈（0.2s 后 r≈1.0）才开始引爆；
 //     其余圈的点位、爆炸范围、伤害曲线、对玩家的自伤判定等全部不变。
+// 1.1.7：M.A.D.M.A.N. 手感与外观调整：
+//   - 攻速（射速）0.5 发/秒 → shotCooldown 2.0 秒；换弹时间 3 秒 → 5 秒
+//   - 武器贴图换成用户提供的 PNG（Assets/MADMAN.png，409×321，作为嵌入资源打进 DLL 生成 Sprite）：
+//     手握位置 = 图片正中间 → Sprite pivot (0.5, 0.5)，GunSprite 放回枪根原点，贴图中心对齐握持点；
+//     世界宽度固定 2.0（同爆炸狙击枪宽度），高度按原图宽高比；删掉 GunSprite 的 Animator 防止开火动画换回榴弹发射器帧；
+//     Firepoint 摆到图片右边缘中点
+//   - 选枪界面图标沿用 InjectOneWeapon 的统一处理（Simple + preserveAspect，保持宽高比适应格子）
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -78,13 +85,17 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.6";
+        public const string Version = "1.1.7";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
         const float SniperPixelsPerUnit = 16f;             // 16 PPU：每像素 1/16 世界单位，和原版枪贴图（16×16 @16PPU）的单像素大小一致；32×9 → 2.0×0.5625 世界单位
         const byte GripMarkerR = 0x33, GripMarkerG = 0x33, GripMarkerB = 0x33;       // #333333 = 手握位置锚点像素
         const byte MuzzleMarkerR = 0x2D, MuzzleMarkerG = 0x2D, MuzzleMarkerB = 0x2D; // #2D2D2D = 枪口位置锚点像素
+
+        // ---------------- M.A.D.M.A.N. 贴图（用户提供的 409×321 PNG 嵌入资源，不是像素画、没有锚点像素） ----------------
+        const string MadmanTextureResource = "LMaxWeapons.MADMAN.png";   // .csproj 里 EmbeddedResource 的 LogicalName
+        const float MadmanSpriteWorldWidth = 2.0f;                       // 战斗内贴图固定世界宽度（同爆炸狙击枪的 2.0 世界单位），高度按原图宽高比（409×321 → 2.0×1.57）
 
         // ---------------- 爆炸狙击枪数值（想调手感改这里就行） ----------------
         internal const int SniperUnlockCost = 5000;       // 解锁价格（点数，走原版 Unlockable 解锁流程，会真实扣点并持久化）
@@ -103,9 +114,9 @@ namespace LMaxWeapons
         // ---------------- M.A.D.M.A.N. 数值（想调手感改这里就行） ----------------
         internal const int MadmanUnlockCost = 5000;          // 解锁价格（点数，走原版 Unlockable 解锁流程）
         internal const float MadmanDamage = 50f;             // 基础伤害：最外圈爆炸伤害 = 基础伤害 × 200%，最大射程前 10% 无伤害，中间线性递增
-        internal const float MadmanShotCooldown = 0.5f;      // 射击间隔（秒），弹匣只有 1 发所以主要是限制升级弹匣后的连发
+        internal const float MadmanShotCooldown = 2.0f;      // 射击间隔（秒）：2 秒/发 = 射速 0.5 发/秒（弹匣只有 1 发所以主要是限制升级弹匣后的连发）
         internal const int MadmanMaxAmmo = 1;                // 弹匣容量：1 发
-        internal const float MadmanReloadDuration = 3.0f;    // 换弹时间（秒）：比爆炸狙击枪/原版枪更长
+        internal const float MadmanReloadDuration = 5.0f;    // 换弹时间（秒）：比爆炸狙击枪/原版枪更长
         internal const float MadmanWaveSpeed = 5.0f;         // 爆炸波向外扩散速度（世界单位/秒），射程约 9.09 → 整个波约 1.82 秒
         internal const float MadmanExplosionInterval = 0.2f; // 爆炸圈间隔（秒）：每隔这么久整圈点位同时引爆一次；相邻两圈半径相差 波速×间隔 = 1.0
         internal const float MadmanNoDamageRadiusFraction = 0.1f; // 最大射程前 10% 范围内无伤害（从 10% 处开始 0% → 200% 线性）
@@ -135,7 +146,7 @@ namespace LMaxWeapons
         internal static Sprite SniperIcon;                       // 新枪图标/枪身贴图（手绘 PNG 嵌入资源生成，32×9，pivot 在握持像素）
         internal static Vector2 SniperMuzzleOffset;              // 枪口像素相对握持像素的世界坐标偏移（未旋转的局部空间，Firepoint 用）
         internal static GunData MadmanGun;                       // 第二把新枪 M.A.D.M.A.N.（全进程唯一）
-        internal static Sprite MadmanIcon;                       // M.A.D.M.A.N. 的选枪图标（暂时借用原版榴弹发射器的图标）
+        internal static Sprite MadmanIcon;                       // M.A.D.M.A.N. 的枪身贴图/选枪图标（嵌入资源 Assets/MADMAN.png 生成，pivot 在图片正中间 = 手握位置）
         internal static float MadmanRange = MadmanRangeFallback; // M.A.D.M.A.N. 爆炸波最大半径（= 原版火炮射程 × 2）
         internal static float ExplosionRadius = 1f;              // 爆炸碰撞半径（从原版爆炸预制体的 CircleCollider2D 读出，用于计算波前点位数量）
         internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体（爆炸狙击枪用，保留原版 HarmfulOnContact 固定伤害）
@@ -249,9 +260,10 @@ namespace LMaxWeapons
                 GrenadeGun = grenade;
                 FlameCannonGun = flame;
 
-                // 1) 两张运行时贴图：嵌入资源里的手绘枪身 PNG（32×9）+ 代码生成的风筝形子弹
-                // （枪贴图加载时会顺带算出握持 pivot 和枪口偏移 SniperMuzzleOffset）
+                // 1) 运行时贴图：嵌入资源里的手绘狙击枪身 PNG（32×9）+ M.A.D.M.A.N. 贴图（409×321）+ 代码生成的风筝形子弹
+                // （狙击枪贴图加载时会顺带算出握持 pivot 和枪口偏移 SniperMuzzleOffset；M.A.D.M.A.N. 贴图 pivot 固定在图片正中间）
                 SniperIcon = LoadSniperSpriteFromResource();
+                MadmanIcon = LoadMadmanSpriteFromResource();
                 Sprite bulletSprite = BuildKiteBulletSprite();
 
                 // 2) 从榴弹发射器的子弹上拿到原版爆炸三件套（爆炸预制体 / 震屏 / 音效）
@@ -413,24 +425,21 @@ namespace LMaxWeapons
             }
         }
 
-        // 组装 M.A.D.M.A.N.：克隆榴弹发射器 GunData 当底子，模型/图标复用原版榴弹发射器（隐藏模板），
+        // 组装 M.A.D.M.A.N.：克隆榴弹发射器 GunData 当底子，模型基于原版榴弹发射器（保留 Shooter / 枪口火光，枪身贴图换成 MadmanIcon），
         // 子弹用一个空壳占位对象（Gun.LoadGun 会按 bullet.name 注册对象池，不能为 null；实际开火被 Shooter 补丁拦截，不会生成这颗子弹）。
         static void BuildMadmanGun(GunData grenade)
         {
-            // 枪模型模板：克隆原版榴弹发射器（保留 Animator / Shooter / 枪口火光），平时 SetActive(false) 藏起来，
-            // Gun.LoadGun 时由 GunLoadTemplatePatch 临时激活；选枪菜单图标借用原版榴弹发射器图标。
-            GameObject madmanModel = UnityEngine.Object.Instantiate(grenade.model);
-            madmanModel.name = "PF_MADMAN";
-            UnityEngine.Object.DontDestroyOnLoad(madmanModel);
-            madmanModel.SetActive(false);
+            // 兜底：万一嵌入贴图没加载成功（正常不会发生），退回原版榴弹发射器图标（必须在建模型之前，模型里要用 MadmanIcon）
+            if (MadmanIcon == null) MadmanIcon = grenade.icon != null ? grenade.icon : SniperIcon;
+
+            // 枪模型模板：克隆原版榴弹发射器并换上 MadmanIcon 贴图（隐藏模板，Gun.LoadGun 时由 GunLoadTemplatePatch 临时激活）
+            GameObject madmanModel = BuildMadmanModel(grenade.model);
 
             // 占位子弹：只为满足 Gun.LoadGun 里 ObjectPooler.AddObject(gunData.bulletOPTag, gunData.bullet, 5000)；
             // 用空 GameObject 比克隆一颗带脚本/拖尾的子弹更轻，池里 5000 个空对象只是占位。
             var dummyBullet = new GameObject("PF_MADMANProjectile");
             UnityEngine.Object.DontDestroyOnLoad(dummyBullet);
             dummyBullet.SetActive(false);
-
-            MadmanIcon = grenade.icon != null ? grenade.icon : SniperIcon;
 
             // 3 个进化（20 级枪械进化菜单固定抽 3 个；只改属性，gunData 留空不换枪）
             var madmanEvos = new List<GunEvolution>
@@ -471,6 +480,60 @@ namespace LMaxWeapons
             MadmanGun = gun;
         }
 
+        // 从当前程序集的嵌入资源里读出完整字节；资源不存在时返回 null
+        static byte[] ReadEmbeddedResourceBytes(string resourceName)
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using (var stream = asm.GetManifestResourceStream(resourceName))
+            {
+                if (stream == null) return null;
+                var bytes = new byte[stream.Length];
+                int offset = 0;
+                while (offset < bytes.Length)
+                {
+                    int read = stream.Read(bytes, offset, bytes.Length - offset);
+                    if (read <= 0) break;
+                    offset += read;
+                }
+                return bytes;
+            }
+        }
+
+        // 从嵌入资源读取 M.A.D.M.A.N. 的武器贴图（Assets/MADMAN.png，409×321 普通图片，不是像素画）并生成 Sprite：
+        // - Bilinear 采样（普通截图/梗图放大缩小不发硬）
+        // - pivot 固定在图片正中间 (0.5, 0.5)：用户指定手握位置 = 图片最中间
+        // - 世界显示宽度固定 MadmanSpriteWorldWidth（2.0，同爆炸狙击枪），高度按原图宽高比；PPU = 宽像素 / 目标世界宽度
+        static Sprite LoadMadmanSpriteFromResource()
+        {
+            byte[] bytes = ReadEmbeddedResourceBytes(MadmanTextureResource);
+            if (bytes == null)
+            {
+                Log?.LogError("[LMaxWeapons] 找不到嵌入贴图资源 " + MadmanTextureResource + "，M.A.D.M.A.N. 枪身贴图无法加载");
+                return null;
+            }
+
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            tex.name = "T_MADMAN";
+            if (!tex.LoadImage(bytes, false))
+            {
+                Log?.LogError("[LMaxWeapons] 嵌入贴图 " + MadmanTextureResource + " 不是有效 PNG");
+                UnityEngine.Object.Destroy(tex);
+                return null;
+            }
+            tex.filterMode = FilterMode.Bilinear;   // 普通截图/梗图：双线性采样
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            int w = tex.width, h = tex.height;
+            float ppu = Mathf.Max(1f, w) / Mathf.Max(0.01f, MadmanSpriteWorldWidth);   // 世界宽度固定 2.0，高度按宽高比
+            var spr = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), ppu);   // pivot 正中间 = 手握位置
+            spr.name = "T_MADMAN";
+            Log?.LogMessage("[LMaxWeapons] M.A.D.M.A.N. 枪贴图加载完成：" + w + "x" + h
+                + " PPU=" + ppu.ToString("F2")
+                + " 世界尺寸=" + (w / ppu).ToString("F2") + "x" + (h / ppu).ToString("F1")
+                + " 握持点=正中间(0.5,0.5)");
+            return spr;
+        }
+
         // 从嵌入资源读取手绘枪身 PNG（Assets/ExplosiveSniperRifle.png，32×9）并生成 Sprite：
         // - 纹理用 Point 采样（像素画不发虚）
         // - 自动扫描像素找两个锚点：手握像素 #333333 作为 Sprite 的 pivot（旋转中心/挂点），
@@ -478,22 +541,7 @@ namespace LMaxWeapons
         // - 换图时只要保留这两个颜色标记，位置会自动跟着变，不需要改代码
         static Sprite LoadSniperSpriteFromResource()
         {
-            byte[] bytes = null;
-            var asm = Assembly.GetExecutingAssembly();
-            using (var stream = asm.GetManifestResourceStream(SniperTextureResource))
-            {
-                if (stream != null)
-                {
-                    bytes = new byte[stream.Length];
-                    int offset = 0;
-                    while (offset < bytes.Length)
-                    {
-                        int read = stream.Read(bytes, offset, bytes.Length - offset);
-                        if (read <= 0) break;
-                        offset += read;
-                    }
-                }
-            }
+            byte[] bytes = ReadEmbeddedResourceBytes(SniperTextureResource);
             if (bytes == null)
             {
                 Log?.LogError("[LMaxWeapons] 找不到嵌入贴图资源 " + SniperTextureResource + "，枪身贴图无法加载");
@@ -625,6 +673,44 @@ namespace LMaxWeapons
             var firepoint = go.transform.Find("Firepoint");
             if (firepoint != null)
                 firepoint.localPosition = new Vector3(SniperMuzzleOffset.x, SniperMuzzleOffset.y, 0f);   // 对齐手绘贴图的枪口像素
+            go.SetActive(false);   // 模板隐藏；Gun.LoadGun 加载时由补丁临时激活
+            return go;
+        }
+
+        // 克隆原版榴弹发射器模型做 M.A.D.M.A.N. 的枪模型（保留 Shooter / 枪口火光，枪身换成 MadmanIcon 贴图）：
+        // - 删掉 GunSprite 上的 Animator（否则开枪动画会把贴图换回榴弹发射器帧）
+        // - MadmanIcon 的 Sprite pivot 在图片正中间（用户指定手握位置），GunSprite 放回枪根局部原点即可让贴图中心对齐握持点，
+        //   同时消掉原版 GunSprite 的 (0.25, 0, 0) 偏移
+        // - Firepoint 摆到图片右边缘中点（贴图半宽），枪口火光贴在图片右侧
+        // 返回的是隐藏模板（SetActive(false)），GunLoadTemplatePatch 在 Gun.LoadGun 期间临时激活它
+        static GameObject BuildMadmanModel(GameObject grenadeModel)
+        {
+            var go = UnityEngine.Object.Instantiate(grenadeModel);
+            go.name = "PF_MADMAN";
+            UnityEngine.Object.DontDestroyOnLoad(go);
+
+            var anim = go.GetComponentInChildren<Animator>(true);
+            if (anim != null) UnityEngine.Object.Destroy(anim);
+
+            var gunSprite = go.transform.Find("GunSprite");
+            if (gunSprite != null)
+            {
+                var sr = gunSprite.GetComponent<SpriteRenderer>();
+                if (sr != null)
+                {
+                    if (MadmanIcon != null) sr.sprite = MadmanIcon;
+                    sr.color = Color.white;
+                }
+                gunSprite.localPosition = Vector3.zero;   // pivot 在图片正中间（手握位置），放原点即握持点对齐枪根
+            }
+            else Log?.LogWarning("[LMaxWeapons] 原版榴弹发射器模型上找不到 GunSprite，M.A.D.M.A.N. 新贴图没换上");
+
+            var firepoint = go.transform.Find("Firepoint");
+            if (firepoint != null)
+            {
+                float halfWidth = MadmanIcon != null ? MadmanIcon.bounds.extents.x : 0.25f;
+                firepoint.localPosition = new Vector3(halfWidth, 0f, 0f);   // 图片右边缘中点（枪口方向）
+            }
             go.SetActive(false);   // 模板隐藏；Gun.LoadGun 加载时由补丁临时激活
             return go;
         }

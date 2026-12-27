@@ -5,5 +5,7 @@
   <ItemGroup>
     <!-- 爆炸狙击枪的手绘枪身贴图：作为嵌入资源打进 DLL（LogicalName 固定，运行时按这个名字读） -->
     <EmbeddedResource Include="Assets\ExplosiveSniperRifle.png" LogicalName="LMaxWeapons.ExplosiveSniperRifle.png" />
+    <!-- M.A.D.M.A.N. 的武器贴图（409×321 PNG）：同样作为嵌入资源打进 DLL -->
+    <EmbeddedResource Include="Assets\MADMAN.png" LogicalName="LMaxWeapons.MADMAN.png" />
   </ItemGroup>
 </Project>
