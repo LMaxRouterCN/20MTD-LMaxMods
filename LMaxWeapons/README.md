@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.9）
+# LMax Weapons（LMax 的武器 · 1.1.10）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -34,7 +34,7 @@
 | 原版爆炸碰撞半径 | 1.0 世界单位（`PF_GrenadeExplosion` 的 `CircleCollider2D.radius`） |
 | 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 的 `Animator` 被删掉（防止开火动画换回榴弹发射器帧）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子同狙击枪用 `preserveAspect = true` 保持宽高比适应 |
 | 开火音效 | 左键开火时播放 `Assets/MadmanGunshot.wav`（22050Hz / 16bit / 单声道 PCM，≈3.98 秒，嵌入 DLL）：运行时解析 WAV 生成 AudioClip，克隆原版榴弹发射器枪声的 `SoundEffectSO`（沿用其音量 / pitch 配置）只替换 clips，赋给 `gun.gunshotSFX` |
-| 换弹音效 | 换弹期间播放 `Assets/MadmanReload.wav`（22050Hz / 16bit / 单声道 PCM，≈4.34 秒，嵌入 DLL）：赋给 `gun.reloadSFXOverride` 替换原版换弹开始声（音量 / pitch 进换弹前从玩家 `reloadStartSFX` 同步）；`ReloadState.Exit` 时（换弹完成、开火打断、禁用打断）立即 Stop，换弹结束 / 被打断音效同步停掉 |
+| 换弹音效 | 换弹期间播放 `Assets/MadmanReload.wav`（22050Hz / 16bit / 单声道 PCM，≈4.34 秒，嵌入 DLL）：赋给 `gun.reloadSFXOverride` 替换原版换弹开始声（音量 / pitch 进换弹前从玩家 `reloadStartSFX` 同步）；正常换弹完成（`Ammo.Reload` 已调用）时不截断、让整段音效自然播完；中途被打断（开火 / 禁用打断，未走到 `Ammo.Reload`）时`ReloadState.Exit` 立即 Stop |
 | 进化 | 高爆载荷（伤害 +50%）、速装机构（换弹 +50%）、扩容弹仓（弹匣 +1） |
 
 ### 机制
@@ -68,7 +68,7 @@
   - 子弹克隆左轮 `PF_RevolverProjectile`，`Sprite` 子节点换成风筝形贴图，挂空标记组件 `SniperBulletMarker`；改名 `PF_ExplosiveSniperProjectile`（对象池按名字当 tag，必须唯一）；模板同样保持 `SetActive(false)`；
   - 爆炸克隆榴弹 `PF_GrenadeExplosion` 并改名 `PF_ExplosiveSniperExplosion`，克隆后立即 `SetActive(false)`；拿榴弹子弹 `ExplosiveProjectile` 上的 `cameraShaker` / `soundFX`；再克隆一份给 M.A.D.M.A.N.（`PF_MadmanExplosion`，移除 `HarmfulOnContact`、挂 `MadmanExplosionDamage`）；每个场景加载后幂等注册进 `ObjectPooler`（`Action` 80 个，`dontDestroy = true`）。
   - 三个模板都隐藏是为了不让它们作为活动物体留在 `DontDestroyOnLoad` 场景原点（之前会导致标题界面屏幕中央出现枪贴图、战斗中枪贴图粘在地上）。
-  - **M.A.D.M.A.N. 组装**：克隆 `GrenadeLauncherData` 当枪数据底子；模型走 `BuildMadmanModel`：克隆原版榴弹发射器、删掉 `GunSprite` 上的 `Animator`、`GunSprite.sprite` 换成 `MadmanIcon`（`Assets/MADMAN.png` 生成的 Sprite，pivot 正中间）并把 `GunSprite.localPosition` 归零、`Firepoint` 挪到图片右边缘中点（半宽 1.0），改名 `PF_MADMAN` 当隐藏模板（保留 `Shooter` / `PF_MuzzleFlash`，枪口火光是原版的）；开火音效 `gun.gunshotSFX` 由 `LoadMadmanGunshotSFX` 用嵌入 `Assets/MadmanGunshot.wav` 解析出 AudioClip、克隆原版榴弹枪声的 `SoundEffectSO` 替换 clips 生成（`LoadWavClipFromBytes` 支持 PCM 8/16/24/32bit 与 float32；开火 / 换弹共用 `LoadWavSoundEffect`）；换弹音效 `gun.reloadSFXOverride` 由 `LoadMadmanReloadSFX` 用嵌入 `Assets/MadmanReload.wav` 生成，并挂了补丁 7（`MadmanReloadSoundPatch`：`ReloadState.Enter` 前缀同步玩家 `reloadStartSFX` 音量配置、`SoundEffectSO.Play` 后置抓住 `MadmanReloadSFX` 播放出来的 AudioSource、`ReloadState.Exit` 前缀 Stop 它）；子弹用一个空 GameObject `PF_MADMANProjectile` 占位满足 `Gun.LoadGun` 的对象池注册（实际被拦截不生成）；射程从原版 `FlameCannon` 的 `GunData.projectileSpeed` × `MoveComponent2D` 指数减速公式反推实际射程（`v0/drag × (1 - e^(-drag·ttl))` ≈ 4.5464）后 ×2；爆炸碰撞半径从 `PF_GrenadeExplosion` 的 `CircleCollider2D.radius` 读取（1.0）。
+  - **M.A.D.M.A.N. 组装**：克隆 `GrenadeLauncherData` 当枪数据底子；模型走 `BuildMadmanModel`：克隆原版榴弹发射器、删掉 `GunSprite` 上的 `Animator`、`GunSprite.sprite` 换成 `MadmanIcon`（`Assets/MADMAN.png` 生成的 Sprite，pivot 正中间）并把 `GunSprite.localPosition` 归零、`Firepoint` 挪到图片右边缘中点（半宽 1.0），改名 `PF_MADMAN` 当隐藏模板（保留 `Shooter` / `PF_MuzzleFlash`，枪口火光是原版的）；开火音效 `gun.gunshotSFX` 由 `LoadMadmanGunshotSFX` 用嵌入 `Assets/MadmanGunshot.wav` 解析出 AudioClip、克隆原版榴弹枪声的 `SoundEffectSO` 替换 clips 生成（`LoadWavClipFromBytes` 支持 PCM 8/16/24/32bit 与 float32；开火 / 换弹共用 `LoadWavSoundEffect`）；换弹音效 `gun.reloadSFXOverride` 由 `LoadMadmanReloadSFX` 用嵌入 `Assets/MadmanReload.wav` 生成，补丁 7（`MadmanReloadSoundPatch`：`ReloadState.Enter` 前缀标记换弹开始并同步玩家 `reloadStartSFX` 音量配置、`SoundEffectSO.Play` 后置抓住 `MadmanReloadSFX` 播放出来的 AudioSource、`Ammo.Reload` 后置打「正常完成」标记、`ReloadState.Exit` 前缀按标记决定：正常完成放完整段音效 / 中途打断立即 Stop）；子弹用一个空 GameObject `PF_MADMANProjectile` 占位满足 `Gun.LoadGun` 的对象池注册（实际被拦截不生成）；射程从原版 `FlameCannon` 的 `GunData.projectileSpeed` × `MoveComponent2D` 指数减速公式反推实际射程（`v0/drag × (1 - e^(-drag·ttl))` ≈ 4.5464）后 ×2；爆炸碰撞半径从 `PF_GrenadeExplosion` 的 `CircleCollider2D.radius` 读取（1.0）。
 - **Harmony 补丁 1（弹速增伤）**：`Gun.GetProjectileRecipe` postfix —— 只对 `gunData` 是本模组的枪生效，`recipe.damage *= recipe.projectileSpeed / data.projectileSpeed`。原版 `GetProjectileRecipe` 里 `recipe.projectileSpeed = stats[ProjectileSpeed].Modify(gunData.projectileSpeed)`，所以所有弹速加成 / 削减都会实时反映到伤害倍率；没有弹速加成时倍率正好 ×1。
 - **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
 - **Harmony 补丁 3（模型模板临时激活）**：`Gun.LoadGun` prefix / postfix —— 只对新枪生效：前置把隐藏模板 `SetActive(true)`，让 `Instantiate` 出来的枪模型是激活状态、`GetComponentsInChildren<Shooter>()` 能收集到开火组件；后置立刻把模板 `SetActive(false)` 藏回原位。参数名 `gunToLoad` 必须与原版一致。
@@ -88,7 +88,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.9） |
+| `LMaxWeapons.dll` | 模组本体（1.1.10） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -112,6 +112,10 @@
 
 ## Changelog
 
+- **1.1.10**：修正 M.A.D.M.A.N. 换弹音效的停播时机。
+  - 1.1.9 在 `ReloadState.Exit` 一律 Stop，导致换弹提速后正常换弹完成时音效被提前截断；改为区分正常完成和中途打断。
+  - 新增补丁 8：`Ammo.Reload` 后置 `OnAmmoReloaded()` —— 正常换弹完成时 `ReloadCR` 会先调用 `ammo.Reload()`，此时置 `madmanReloadCompleted = true`。
+  - `OnMadmanReloadStateEnter()`（替代原 `SyncMadmanReloadSFXConfig()`）：进换弹时置 `madmanReloadActive / madmanReloadCompleted`，清掉上次残留音效，同步玩家 `reloadStartSFX` 的音量 / pitch 配置；`OnMadmanReloadStateExit()`：正常完成时不动音效、让整段 AudioClip 自然播完（`SoundEffectSO.Play` 自带的定时销毁负责收尾），中途打断（未经过 `Ammo.Reload`）时立即 `StopMadmanReloadSound()`；版本号升到 1.1.10。
 - **1.1.9**：M.A.D.M.A.N. 换弹音效替换。
   - 新增 `Assets/MadmanReload.wav`（用户提供的 22050Hz / 16bit / 单声道 PCM WAV，≈4.34 秒），csproj 加 `EmbeddedResource`（LogicalName `LMaxWeapons.MadmanReload.wav`）。
   - 抽出通用 `LoadWavSoundEffect()`（开火 / 换弹共用：读嵌入资源 → `LoadWavClipFromBytes` → 克隆模板 `SoundEffectSO` 替换 clips），`LoadMadmanGunshotSFX` 改为调用它，新增 `LoadMadmanReloadSFX`。

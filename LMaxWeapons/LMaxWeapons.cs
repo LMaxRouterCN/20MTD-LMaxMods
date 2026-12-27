@@ -88,6 +88,11 @@ namespace LMaxWeapons
 //   - Harmony 后置 SoundEffectSO.Play 抓取该音效播放出来的 AudioSource；Harmony 前缀 ReloadState.Exit
 //     （换弹完成切回 Idle/Shooting、开火打断、被禁用打断都会走 Exit）时立即 Stop + 销毁它，
 //     实现「一边换弹一边放，换弹完成 / 被打断就同步停掉」
+// 1.1.10：修正 M.A.D.M.A.N. 换弹音效的停播时机：
+//   - 之前 ReloadState.Exit 一律 Stop，换弹提速后（换弹时间短于 4.34 秒的音频）正常完成时音效会被截断
+//   - 现在挂钩 Ammo.Reload 后置打标记：正常换弹完成（ReloadCR 里会先调 ammo.Reload() 再切状态）→ Exit 时不平息，
+//     让 AudioClip 自然把整段播完（SoundEffectSO.Play 自己会按 clip.length 定时销毁临时 AudioSource）
+//   - 中途被打断（开火 / 禁用打断，Exit 时还没走到 ammo.Reload()）→ Exit 时立即 Stop + 销毁，同步打断音效
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -97,7 +102,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.9";
+        public const string Version = "1.1.10";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -172,6 +177,8 @@ namespace LMaxWeapons
         internal static SoundEffectSO MadmanGunshotSFX;          // M.A.D.M.A.N. 开火音效（嵌入 WAV 生成的 AudioClip 包进 SoundEffectSO）
         internal static SoundEffectSO MadmanReloadSFX;           // M.A.D.M.A.N. 换弹音效（嵌入 WAV 生成，赋给 gun.reloadSFXOverride）
         static AudioSource madmanReloadSource;                   // 当前这次换弹正在播的换弹音效 AudioSource（ReloadState.Exit 时 Stop 用）
+        static bool madmanReloadActive;                          // 当前是否正在 M.A.D.M.A.N. 的 ReloadState 里（Enter 前缀置 true，Exit 前缀清 false）
+        static bool madmanReloadCompleted;                       // 本次换弹是否走到了 Ammo.Reload()（正常完成），用来区分正常完成和中途打断
         internal static bool Built;                              // 是否已经拼好整套资源
         static bool localizationPatched;                         // 本地化补丁是否已挂（只需一次）
         static FieldInfo shooterMuzzleFlashField;                // Shooter.muzzleFlashObject 私有字段缓存：拦截射击时手动亮枪口火光
@@ -247,6 +254,14 @@ namespace LMaxWeapons
                     harmony.Patch(reloadEnterMethod, prefix: new HarmonyMethod(typeof(MadmanReloadSoundPatch), nameof(MadmanReloadSoundPatch.EnterPrefix)));
                 else
                     Logger.LogWarning("[LMaxWeapons] 找不到 ReloadState.Enter，M.A.D.M.A.N. 换弹音效音量配置可能和原版不一致");
+
+                // 6) Ammo.Reload 后置（1.1.10）：正常换弹完成时 ReloadCR 会先调 ammo.Reload() 再切状态走 ReloadState.Exit，
+                //    这里打上「本次换弹正常完成」标记，Exit 时就不截断音效，让它自然播完整段；没有这个标记的 Exit 视为中途打断
+                var ammoReloadMethod = AccessTools.Method(typeof(Ammo), "Reload");
+                if (ammoReloadMethod != null)
+                    harmony.Patch(ammoReloadMethod, postfix: new HarmonyMethod(typeof(MadmanReloadSoundPatch), nameof(MadmanReloadSoundPatch.AmmoReloadPostfix)));
+                else
+                    Logger.LogWarning("[LMaxWeapons] 找不到 Ammo.Reload，M.A.D.M.A.N. 换弹音效可能无法区分正常完成和中途打断");
 
                 // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
                 if (!localizationPatched)
@@ -635,33 +650,48 @@ namespace LMaxWeapons
         }
 
         // M.A.D.M.A.N. 换弹音效：Assets/MadmanReload.wav，模板配置先用原版枪声兜底，
-        // 真正进入换弹前 SyncMadmanReloadSFXConfig 会再从玩家原版 reloadStartSFX 同步一次 volume / pitch
+        // 真正进入换弹前 OnMadmanReloadStateEnter 会再从玩家原版 reloadStartSFX 同步一次 volume / pitch
         static SoundEffectSO LoadMadmanReloadSFX(SoundEffectSO template)
         {
             return LoadWavSoundEffect(MadmanReloadResource, "LMaxMadmanReload", "LMaxMadmanReload", template, "M.A.D.M.A.N. 换弹音效");
         }
 
-        // ReloadState.Enter 前缀调用：当前枪是 M.A.D.M.A.N. 时，把 MadmanReloadSFX 的音量 / 音高配置同步成玩家原版 reloadStartSFX 的配置，
-        // 保证换弹音效的音量和原版换弹开始声一致（原版 ReloadState.Enter 紧接着就会调 reloadSFXOverride.Play() 播放它）。
-        internal static void SyncMadmanReloadSFXConfig()
+        // ReloadState.Enter 前缀调用：
+        // - 当前枪是 M.A.D.M.A.N. 时才处理：标记「换弹中 / 尚未正常完成」
+        // - 上一次换弹正常完成后可能还在收尾的音效（换弹提速后 clip 比换弹时间长）先停掉，避免和新一次换弹叠音
+        // - 把 MadmanReloadSFX 的音量 / 音高配置同步成玩家原版 reloadStartSFX 的配置，
+        //   保证换弹音效的音量和原版换弹开始声一致（原版 ReloadState.Enter 紧接着就会调 reloadSFXOverride.Play() 播放它）
+        internal static void OnMadmanReloadStateEnter()
         {
             try
             {
                 var pc = PlayerController.Instance;
                 if (pc == null || pc.gun == null || MadmanGun == null || !ReferenceEquals(pc.gun.gunData, MadmanGun)) return;
-                if (MadmanReloadSFX == null || pc.reloadStartSFX == null) return;
-                MadmanReloadSFX.volume = pc.reloadStartSFX.volume;
-                MadmanReloadSFX.pitch = pc.reloadStartSFX.pitch;
-                MadmanReloadSFX.useSemitones = pc.reloadStartSFX.useSemitones;
-                MadmanReloadSFX.semitones = pc.reloadStartSFX.semitones;
+                madmanReloadActive = true;
+                madmanReloadCompleted = false;
+                StopMadmanReloadSound();   // 清掉上一次残留的换弹音效
+                if (MadmanReloadSFX != null && pc.reloadStartSFX != null)
+                {
+                    MadmanReloadSFX.volume = pc.reloadStartSFX.volume;
+                    MadmanReloadSFX.pitch = pc.reloadStartSFX.pitch;
+                    MadmanReloadSFX.useSemitones = pc.reloadStartSFX.useSemitones;
+                    MadmanReloadSFX.semitones = pc.reloadStartSFX.semitones;
+                }
             }
             catch (Exception e)
             {
-                Log?.LogWarning("[LMaxWeapons] 同步 M.A.D.M.A.N. 换弹音效配置失败: " + e);
+                Log?.LogWarning("[LMaxWeapons] 进入 M.A.D.M.A.N. 换弹状态处理失败: " + e);
             }
         }
 
-        // SoundEffectSO.Play 后置调用：记下 MadmanReloadSFX 这次播放出来的 AudioSource，供 ReloadState.Exit 时 Stop。
+        // Ammo.Reload 后置调用：正常换弹完成时 ReloadCR 会先执行 ammo.Reload()，此时给本次换弹打上「正常完成」标记；
+        // 中途被打断（开火 / 禁用）不会走 ammo.Reload()，标记保持 false
+        internal static void OnAmmoReloaded()
+        {
+            if (madmanReloadActive) madmanReloadCompleted = true;
+        }
+
+        // SoundEffectSO.Play 后置调用：记下 MadmanReloadSFX 这次播放出来的 AudioSource，供 ReloadState.Exit 判断是否要 Stop。
         // 如果上一次换弹的音效源还没清掉，先停掉并销毁，避免叠音。
         internal static void SetMadmanReloadSource(AudioSource source)
         {
@@ -674,8 +704,27 @@ namespace LMaxWeapons
             madmanReloadSource = source;
         }
 
-        // ReloadState.Exit 前缀调用：换弹完成（切回 Idle / Shooting）或被打断（开火 / 禁用）时立刻停掉换弹音效，
-        // 并销毁 SoundEffectSO.Play 临时建出来的那个 "Sound" AudioSource 物体（它原本要等 clip 播完才自动销毁）。
+        // ReloadState.Exit 前缀调用：区分「正常换弹完成」和「中途被打断」：
+        // - 正常完成（Exit 前已经过 Ammo.Reload 打过标记）：不打断音效，让它把整段 AudioClip 自然播完
+        //   （SoundEffectSO.Play 自己会按 clip.length / pitch 定时销毁它建的临时 AudioSource；这里保留引用，下次换弹进入时再清）
+        // - 中途被打断（开火 / 被禁用打断，没走到 Ammo.Reload）：立即停掉换弹音效并销毁那个 "Sound" AudioSource 物体
+        internal static void OnMadmanReloadStateExit()
+        {
+            try
+            {
+                if (!madmanReloadActive) return;
+                bool completedNormally = madmanReloadCompleted;
+                madmanReloadActive = false;
+                madmanReloadCompleted = false;
+                if (!completedNormally) StopMadmanReloadSound();
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[LMaxWeapons] 离开 M.A.D.M.A.N. 换弹状态处理失败: " + e);
+            }
+        }
+
+        // 立即停掉当前换弹音效并销毁它的临时 AudioSource 物体（SoundEffectSO.Play 建的 "Sound" 物体）
         internal static void StopMadmanReloadSound()
         {
             if (madmanReloadSource != null)
@@ -1561,17 +1610,17 @@ namespace LMaxWeapons
         }
     }
 
-    // 补丁 7（1.1.9）：M.A.D.M.A.N. 换弹音效生命周期 —— 完全跟着 ReloadState 走：
-    //   - Enter 前缀：当前枪是 M.A.D.M.A.N. 时，把 MadmanReloadSFX 的音量 / pitch 配置同步成玩家原版 reloadStartSFX 的配置
-    //     （随后原版 Enter 会调 reloadSFXOverride.Play()，播的就是 MadmanReloadSFX）
+    // 补丁 7（1.1.9，1.1.10 修正停播时机）：M.A.D.M.A.N. 换弹音效生命周期 —— 完全跟着 ReloadState 走：
+    //   - Enter 前缀：当前枪是 M.A.D.M.A.N. 时，标记换弹开始、清掉上次残留音效，并把 MadmanReloadSFX 的音量 / pitch
+    //     配置同步成玩家原版 reloadStartSFX 的配置（随后原版 Enter 会调 reloadSFXOverride.Play()，播的就是 MadmanReloadSFX）
     //   - Play 后置：当被播放的 SoundEffectSO 是 MadmanReloadSFX 时，记下它返回的 AudioSource
-    //   - Exit 前缀：离开换弹状态（换弹完成切回 Idle/Shooting、开火打断、被禁用打断）立刻 Stop 这个 AudioSource，
-    //     实现「一边换弹一边放，换弹完成 / 被打断就同步停掉」
+    //   - Ammo.Reload 后置：打上「本次换弹正常完成」标记（ReloadCR 正常结束前会先调 ammo.Reload()）
+    //   - Exit 前缀：正常完成 → 不打断，让 AudioClip 自然播完整段；中途被打断（开火 / 禁用，未经过 ammo.Reload）→ 立即 Stop
     internal static class MadmanReloadSoundPatch
     {
         public static void EnterPrefix()
         {
-            WeaponsPlugin.SyncMadmanReloadSFXConfig();
+            WeaponsPlugin.OnMadmanReloadStateEnter();
         }
 
         public static void PlayPostfix(SoundEffectSO __instance, AudioSource __result)
@@ -1581,9 +1630,14 @@ namespace LMaxWeapons
                 WeaponsPlugin.SetMadmanReloadSource(__result);
         }
 
+        public static void AmmoReloadPostfix()
+        {
+            WeaponsPlugin.OnAmmoReloaded();
+        }
+
         public static void ExitPrefix()
         {
-            WeaponsPlugin.StopMadmanReloadSound();
+            WeaponsPlugin.OnMadmanReloadStateExit();
         }
     }
 
