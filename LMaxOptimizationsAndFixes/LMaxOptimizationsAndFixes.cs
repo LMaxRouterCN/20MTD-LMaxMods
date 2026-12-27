@@ -20,7 +20,7 @@ namespace LMaxOptimizationsAndFixes
     ///   1. EtherealGlintMath   —— 纯函数：光效颜色、波浪线形状、擦除覆盖率，不碰任何 Unity 场景对象。
     ///   2. SpritePixelCache    —— 把不可读的精灵贴图按 sprite.textureRect 拷成可读像素缓存在 CPU。
     ///   3. OverlaySurface      —— 一块 RawImage + 按 32px 分桶复用的 Texture2D，逐像素写入并提交。
-    ///   4. WaveSweepGraphic    —— 自绘 UI 网格（128 段带状条）贴一张发光渐变纹理，绘制波浪线。
+    ///   4. WaveSweepGraphic    —— 自绘 UI 网格（按 12px 分段，48–192 段带状条）贴一张发光渐变纹理，绘制波浪线。
     ///   5. EtherealGlintLayers —— 负责把上面三者对齐到枪精灵 / 准星的屏幕矩形和画布层级。
     ///   6. EtherealGlintWatcher—— 状态机（Idle/Entering/Active/Exiting）与事件订阅，只做调度。
     ///
@@ -28,9 +28,10 @@ namespace LMaxOptimizationsAndFixes
     ///   - 不加载自定义 Shader，也不 Harmony 改写原版逻辑；只监听 Ammo.infiniteAmmo.ToggleEvent。
     ///   - 贴图采样用屏幕空间逐像素反算（相机投影 → SpriteRenderer 本地空间 → SpriteBounds UV），
     ///     因此枪的旋转、翻转、缩放、换枪（包括 LMaxWeapons 的代码生成贴图）都能自动对齐。
-    ///   - 叠加层放在游戏主 Canvas 的第一个子节点：压在原版枪之上，但在 HUD、暂停菜单、
-    ///     升级图鉴（LMaxCodex）之下；波浪线单独使用 Overlay Canvas（sortingOrder=30000），
-    ///     压过游戏画面与菜单，但低于 LMaxLevelBoosts（32755）和 LMaxCodex（32760）。
+    ///   - 叠加层分级：枪的滤镜走游戏主 Canvas 的第一个子节点（压在原版枪之上，但在 HUD、暂停菜单、
+    ///     升级图鉴之下）；准星滤镜和波浪线共用同一个顶层 Overlay 画布——优先借挂比本模组 30000
+    ///     更高的常驻 Overlay 画布（例如 LMaxCodex 画在最顶层的准星补绘层 32767，否则准星会被它盖住），
+    ///     找不到时才回退到本模组自建的 30000 Overlay 画布，保证准星滤镜和波浪线始终可见。
     /// </summary>
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class OptimizationsAndFixesPlugin : BaseUnityPlugin
@@ -593,6 +594,7 @@ namespace LMaxOptimizationsAndFixes
         private Canvas _cursorCanvas;
 
         private GameObject _waveCanvasGo;
+        private Canvas _waveCanvas;
         private WaveSweepGraphic _waveGraphic;
 
         // 每帧复用的采样结果容器，避免反复分配 List
@@ -632,6 +634,7 @@ namespace LMaxOptimizationsAndFixes
             DetachScene();
             if (_waveCanvasGo != null) UnityEngine.Object.Destroy(_waveCanvasGo);
             _waveCanvasGo = null;
+            _waveCanvas = null;
             _waveGraphic = null;
         }
 
@@ -694,7 +697,6 @@ namespace LMaxOptimizationsAndFixes
                 _gunSurface.Hide();
                 return;
             }
-
             _gunHits.Clear();
             float ux0 = float.MaxValue, uy0 = float.MaxValue;
             float ux1 = float.MinValue, uy1 = float.MinValue;
@@ -964,7 +966,7 @@ namespace LMaxOptimizationsAndFixes
                 return;
             }
 
-            if (!EnsureCursorSurface(img))
+            if (!EnsureCursorSurface())
             {
                 _cursorSurface.Hide();
                 return;
@@ -1017,26 +1019,27 @@ namespace LMaxOptimizationsAndFixes
             }
 
             _cursorSurface.Commit();
-            // 叠加层是 CursorImage 的子物体、锚点全拉伸，天然跟着准星移动和缩放；
-            // 只需在层级里排到 CursorImage 原有子节点前面：盖住准星贴图，但不盖住弹药数字。
-            _cursorSurface.Image.rectTransform.SetAsFirstSibling();
+            // 准星叠加层与波浪线挂在同一个顶层 Overlay 画布（优先借挂 LMaxCodex 的准星补绘层 32767，
+            // 找不到时回退到本模组自建的 30000 画布；详见 EnsureWaveLayer / FindTopOverlayHost）：
+            // 主 Canvas 里 ShootingCursor 的 Image 会被 LMaxCodex 的 cursorGhost 盖住，放在更高层才显示得出来。
+            PlaceFullScreenRect(_cursorSurface.Image, _waveCanvas, sx0, sy0, w, h);
             _cursorSurface.Show();
         }
 
-        private bool EnsureCursorSurface(Image cursorImage)
+        private bool EnsureCursorSurface()
         {
-            if (_cursorSurface.Image != null && _cursorSurface.Image.transform.parent == cursorImage.transform)
+            EnsureWaveLayer();
+            if (_waveCanvas == null) return false;
+            if (_cursorSurface.Image != null && _cursorSurface.Image.transform.parent == _waveCanvas.transform)
                 return true;
 
             _cursorSurface.DestroyImage();
             var go = new GameObject("LMaxEtherealCursorGlint", typeof(RectTransform), typeof(RawImage));
             var rt = (RectTransform)go.transform;
-            rt.SetParent(cursorImage.transform, false);
-            rt.SetAsFirstSibling();
+            rt.SetParent(_waveCanvas.transform, false);
             rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
+            rt.anchorMax = Vector2.zero;
+            rt.pivot = Vector2.zero;
             rt.localScale = Vector3.one;
             rt.localRotation = Quaternion.identity;
 
@@ -1046,6 +1049,8 @@ namespace LMaxOptimizationsAndFixes
             raw.color = Color.white;
             go.SetActive(false);
             _cursorSurface.Image = raw;
+            // 同一画布里后画的兄弟节点在上：把波浪线挪到最后一个，保证波浪线扫过时能盖住准星滤镜
+            if (_waveGraphic != null) _waveGraphic.transform.SetAsLastSibling();
             return true;
         }
 
@@ -1060,12 +1065,54 @@ namespace LMaxOptimizationsAndFixes
             }
 
             EnsureWaveLayer();
-            _waveGraphic.ShowWave(progress, timeSeconds);
+            if (_waveGraphic != null) _waveGraphic.ShowWave(progress, timeSeconds);
+        }
+
+        /// <summary>
+        /// 找比我们（30000）层级更高的常驻 Overlay 画布，例如 LMaxCodex 的准星补绘层（32767）。
+        /// 那是同作者另一个模组用来把准星画到 ESC 菜单之上的，它会盖住本模组挂在 30000 上的准星滤镜，
+        /// 所以检测到后把本模组的叠加层借挂到它下面（排在最后 = 画在最上面）。
+        /// </summary>
+        private Canvas FindTopOverlayHost()
+        {
+            Canvas best = null;
+            Canvas[] all = Resources.FindObjectsOfTypeAll<Canvas>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                Canvas c = all[i];
+                if (c == null || c.gameObject == _waveCanvasGo) continue;
+                if (!c.gameObject.activeInHierarchy) continue;
+                if (c.renderMode != RenderMode.ScreenSpaceOverlay) continue;
+                if (c.sortingOrder <= WaveCanvasSortingOrder) continue;
+                if (best == null || c.sortingOrder > best.sortingOrder) best = c;
+            }
+            return best;
         }
 
         private void EnsureWaveLayer()
         {
-            if (_waveCanvasGo != null && _waveGraphic != null) return;
+            // 优先借挂到外部更高的常驻 Overlay 画布（见 FindTopOverlayHost）
+            Canvas host = FindTopOverlayHost();
+            if (host != null)
+            {
+                if (_waveCanvas != host)
+                {
+                    if (_waveGraphic != null) _waveGraphic.transform.SetParent(host.transform, false);
+                    if (_cursorSurface.Image != null) _cursorSurface.Image.transform.SetParent(host.transform, false);
+                    if (_waveCanvasGo != null) UnityEngine.Object.Destroy(_waveCanvasGo);
+                    _waveCanvasGo = null;
+                    _waveCanvas = host;
+                }
+                if (_waveGraphic == null)
+                {
+                    // 已经借到顶层画布但本模组的波浪线还没建：直接建在顶层画布里
+                    CreateWaveLine(host.transform);
+                    // 同一画布里后画的兄弟节点在上：波浪线放在最后，扫过时盖住准星滤镜
+                    _waveGraphic.transform.SetAsLastSibling();
+                }
+                return;
+            }
+            if (_waveCanvasGo != null && _waveGraphic != null && _waveCanvas != null) return;
 
             // 单独的 ScreenSpaceOverlay 画布：永远画在所有相机和游戏 UI 之上；
             // sortingOrder=30000 高于游戏主 Canvas（1），低于 LMaxLevelBoosts（32755）和 LMaxCodex（32760）
@@ -1074,9 +1121,18 @@ namespace LMaxOptimizationsAndFixes
             var canvas = _waveCanvasGo.GetComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = WaveCanvasSortingOrder;
+            _waveCanvas = canvas;
+            CreateWaveLine(_waveCanvasGo.transform);
 
+            // 新建的 Overlay Canvas 其 RectTransform 要到 Canvas 更新后才等于屏幕尺寸；
+            // 立刻强制布局一次，避免过渡第一帧波浪线网格还按默认 100×100 尺寸生成。
+            Canvas.ForceUpdateCanvases();
+        }
+
+        private void CreateWaveLine(Transform parent)
+        {
             var lineGo = new GameObject("WaveLine", typeof(RectTransform), typeof(WaveSweepGraphic));
-            lineGo.transform.SetParent(_waveCanvasGo.transform, false);
+            lineGo.transform.SetParent(parent, false);
             var lrt = (RectTransform)lineGo.transform;
             lrt.anchorMin = Vector2.zero;
             lrt.anchorMax = Vector2.one;
@@ -1087,10 +1143,6 @@ namespace LMaxOptimizationsAndFixes
 
             _waveGraphic = lineGo.GetComponent<WaveSweepGraphic>();
             _waveGraphic.raycastTarget = false;
-
-            // 新建的 Overlay Canvas 其 RectTransform 要到 Canvas 更新后才等于屏幕尺寸；
-            // 立刻强制布局一次，避免过渡第一帧波浪线网格还按默认 100×100 尺寸生成。
-            Canvas.ForceUpdateCanvases();
         }
 
         // ———————————————————— 屏幕矩形 → UI 本地矩形 ————————————————————
@@ -1183,6 +1235,9 @@ namespace LMaxOptimizationsAndFixes
                     _layers.HideAll();
                     return;
                 }
+
+                // 目标状态由 infiniteAmmo 的当前值与 ToggleEvent 共同驱动（事件里也会同步刷新 _wanted）
+                _wanted = _trackedToggle.value;
 
                 AdvanceState();
                 if (_phase == Phase.Idle)
