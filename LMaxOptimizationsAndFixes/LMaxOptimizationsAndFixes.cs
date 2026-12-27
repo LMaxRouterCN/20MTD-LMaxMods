@@ -4,15 +4,17 @@ using System.Runtime.CompilerServices;
 using BepInEx;
 using BepInEx.Configuration;
 using flanne;
+using flanne.Core;
+using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace LMaxOptimizationsAndFixes
 {
     /// <summary>
-    /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效。
+    /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复。
     ///
-    /// 表现：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
+    /// 虚无附魔光效：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
     /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
     /// 人物中心会扩散出一个不规则的发光圆环，扫过整个武器后消散；准星上另有一个独立的小圆环，
     /// 以准星中心扩散覆盖准星后消散（进入时环内变滤镜，退出时环内还原），
@@ -34,16 +36,27 @@ namespace LMaxOptimizationsAndFixes
     ///     升级图鉴之下）；准星滤镜和环形波浪共用同一个顶层 Overlay 画布——优先借挂比本模组 30000
     ///     更高的常驻 Overlay 画布（例如 LMaxCodex 画在最顶层的准星补绘层 32767，否则准星会被它盖住），
     ///     找不到时才回退到本模组自建的 30000 Overlay 画布，保证准星滤镜和环形波浪始终可见。
+    ///
+    /// 升级慢动作过渡：PowerupMenuState / GunEvoMenuState 进入时原版会立刻 Pause 把时间倍率硬切到 0。
+    /// 本模组用 Harmony 只挂入口：升级状态 Enter 打标记 → PauseController.Pause() 拦截该次暂停，
+    /// 由常驻组件 LevelUpTimeDilationDriver 按 unscaledDeltaTime 把 Time.timeScale 平滑降到 0 后再调原版 Pause；
+    /// 选完牌 UnPause 后同样从 0 平滑恢复到正常倍率。其它来源的暂停（ESC、宝箱、恶魔交易等）不受影响。
     /// </summary>
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class OptimizationsAndFixesPlugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.0.2";
+        public const string PluginVersion = "1.1.0";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
+
+        /// <summary>升级三选一弹出时，周围时间从正常速度平滑降到暂停的时长（秒）；0 = 恢复原版直接暂停。</summary>
+        internal static ConfigEntry<float> LevelUpSlowDownDuration;
+
+        /// <summary>选完升级后，周围时间从暂停平滑恢复到正常速度的时长（秒）；0 = 恢复原版直接恢复。</summary>
+        internal static ConfigEntry<float> LevelUpResumeDuration;
 
         private void Awake()
         {
@@ -54,6 +67,18 @@ namespace LMaxOptimizationsAndFixes
                 0.6f,
                 "虚无附魔光效进入/退出的环形波浪扩散时长（秒）");
 
+            // 升级选择慢动作过渡（默认 0.35s 平滑渐停、选完 0.5s 平滑恢复；填 0 可关掉恢复原版硬暂停）
+            LevelUpSlowDownDuration = Config.Bind(
+                "LevelUpSlowMotion",
+                "SlowDownDuration",
+                0.35f,
+                "升级选择弹出时时间从正常速度平滑降到暂停的时长（秒），0 = 原版直接暂停");
+            LevelUpResumeDuration = Config.Bind(
+                "LevelUpSlowMotion",
+                "ResumeDuration",
+                0.5f,
+                "选完升级后时间从暂停平滑恢复到正常速度的时长（秒），0 = 原版直接恢复");
+
             // 光效查找表在进场时一次性预热，避免战斗中第一次进入虚无状态时卡一帧
             EtherealGlintMath.EnsureReady();
 
@@ -63,7 +88,47 @@ namespace LMaxOptimizationsAndFixes
             var watcher = root.AddComponent<EtherealGlintWatcher>();
             watcher.Configure(Mathf.Clamp(TransitionDuration.Value, 0.1f, 3f));
 
-            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）");
+            // 升级选择慢动作过渡：独立驱动组件 + Harmony 只挂原版暂停/恢复和进入升级状态的入口
+            var levelUpDilation = root.AddComponent<LevelUpTimeDilationDriver>();
+            levelUpDilation.Configure(
+                Mathf.Clamp(LevelUpSlowDownDuration.Value, 0f, 2f),
+                Mathf.Clamp(LevelUpResumeDuration.Value, 0f, 2f));
+
+            try
+            {
+                var harmony = new Harmony(PluginGuid);
+
+                var pauseMethod = AccessTools.Method(typeof(PauseController), "Pause", Type.EmptyTypes);
+                if (pauseMethod != null)
+                    harmony.Patch(pauseMethod, prefix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.PausePrefix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 PauseController.Pause()，升级慢动作渐停未启用");
+
+                var unpauseMethod = AccessTools.Method(typeof(PauseController), "UnPause", Type.EmptyTypes);
+                if (unpauseMethod != null)
+                    harmony.Patch(unpauseMethod, postfix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.UnPausePostfix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 PauseController.UnPause()，升级选完渐恢复未启用");
+
+                var levelUpEnter = AccessTools.Method(typeof(PowerupMenuState), "Enter", Type.EmptyTypes);
+                if (levelUpEnter != null)
+                    harmony.Patch(levelUpEnter, prefix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.LevelUpEnterPrefix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 PowerupMenuState.Enter，升级慢动作过渡未启用");
+
+                // 20 级枪械进化选择也是升级流程的一环，走同一套渐停/渐恢复
+                var gunEvoEnter = AccessTools.Method(typeof(GunEvoMenuState), "Enter", Type.EmptyTypes);
+                if (gunEvoEnter != null)
+                    harmony.Patch(gunEvoEnter, prefix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.GunEvoEnterPrefix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 GunEvoMenuState.Enter，枪械进化选择慢动作过渡未启用");
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxOptimizationsAndFixes] 升级慢动作过渡补丁失败: " + e);
+            }
+
+            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）+ 升级选择慢动作渐停/渐恢复");
         }
     }
 
@@ -1875,5 +1940,226 @@ namespace LMaxOptimizationsAndFixes
             DetachPlayer();
             _layers.DestroyAll();
         }
+    }
+
+    /// <summary>
+    /// 升级选择慢动作过渡的阶段（只在驱动组件内部使用）：
+    /// Idle → SlowingDown（时间平滑降到 0）→ PausedBySelection（调原版 Pause 真正暂停）→ Resuming（选完后时间从 0 平滑恢复）→ Idle。
+    /// </summary>
+    internal enum LevelUpDilationPhase
+    {
+        Idle,
+        SlowingDown,
+        PausedBySelection,
+        Resuming,
+    }
+
+    /// <summary>
+    /// 纯计算层：慢动作时间倍率曲线。smoothstep 首尾导数为 0，时间倍率起落都没有硬拐点。
+    /// </summary>
+    internal static class LevelUpDilationMath
+    {
+        /// <summary>把进度 t（0..1）经 smoothstep 缓动后，在 from 与 to 之间插值。</summary>
+        public static float Evaluate(float from, float to, float t)
+        {
+            t = Mathf.Clamp01(t);
+            float eased = t * t * (3f - 2f * t);
+            return from + (to - from) * eased;
+        }
+    }
+
+    /// <summary>
+    /// 升级三选一 / 枪械进化选择的慢动作过渡驱动（挂在常驻 DontDestroyOnLoad 物体上）。
+    ///
+    /// 原版 PowerupMenuState.Enter / GunEvoMenuState.Enter 第一行就调 PauseController.Pause()：
+    /// 直接把 Time.timeScale 设 0，周围瞬间定格。本组件把这一步接住：
+    ///   - Pause 前缀看到「刚进入升级状态」标记 → 不调原版 Pause，改为按 unscaledDeltaTime 把 Time.timeScale 平滑降到 0
+    ///     （期间 isPaused 仍为 false，敌人 / 弹幕 / 计时器都以减速状态继续运行，玩家也能看到自己动作变慢）；
+    ///   - 降到 0 后再调用原版 Pause()，让 _isPaused=true、Time.timeScale=0，与所有依赖 PauseController.isPaused 的系统完全一致；
+    ///   - UnPause 后置：原版已经把 isPaused 置回 false（输入恢复）并瞬间把 timeScale 设回 1，这里把它接成 0 → 目标倍率平滑抬升，
+    ///     所以选完升级后是慢动作逐渐恢复，而不是瞬间恢复；
+    ///   - 其它来源的暂停（ESC 暂停菜单、宝箱、恶魔交易等）完全不受影响，照原版瞬间暂停。
+    ///
+    /// 计算（LevelUpDilationMath）和调度（本组件 Update）分离；时长由配置文件 [LevelUpSlowMotion] 控制，填 0 退回原版硬暂停/硬恢复。
+    /// </summary>
+    internal sealed class LevelUpTimeDilationDriver : MonoBehaviour
+    {
+        internal static LevelUpTimeDilationDriver Instance;
+
+        private LevelUpDilationPhase _phase = LevelUpDilationPhase.Idle;
+        private float _slowDownDuration = 0.35f;
+        private float _resumeDuration = 0.5f;
+        private float _progress;
+        private float _fromScale = 1f;       // 本次渐停起点倍率（通常是 1）
+        private float _targetScale = 1f;     // 恢复正常时最终要回到的时间倍率
+        private bool _selectionEnterPending; // 升级状态 Enter 前缀置位，等同一调用栈里的 Pause() 消费
+        private bool _allowNativePause;      // 本组件渐停到 0 后放行自己那一次原版 Pause()
+        private PauseController _controller;
+
+        private void Awake()
+        {
+            Instance = this;
+        }
+
+        private void OnDestroy()
+        {
+            if (ReferenceEquals(Instance, this)) Instance = null;
+            // 插件卸载 / 场景销毁时如果还停在过渡中，把时间倍率还原，别让游戏永久卡在慢动作或 0
+            if (_phase == LevelUpDilationPhase.SlowingDown || _phase == LevelUpDilationPhase.Resuming)
+                Time.timeScale = _targetScale;
+        }
+
+        public void Configure(float slowDownDuration, float resumeDuration)
+        {
+            _slowDownDuration = Mathf.Max(0f, slowDownDuration);
+            _resumeDuration = Mathf.Max(0f, resumeDuration);
+        }
+
+        /// <summary>PowerupMenuState.Enter / GunEvoMenuState.Enter 前缀调用：标记接下来那次 Pause() 属于升级选择。</summary>
+        public static void BeginSelection()
+        {
+            if (Instance != null) Instance._selectionEnterPending = true;
+        }
+
+        /// <summary>PauseController.Pause() 前缀：返回 false 表示拦下原版立即暂停，改走慢动作渐停。</summary>
+        public static bool BeforePause(PauseController pc)
+        {
+            try { return Instance == null ? true : Instance.HandleBeforePause(pc); }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxOptimizationsAndFixes] 升级慢动作渐停异常，退回原版暂停：" + e);
+                return true;
+            }
+        }
+
+        /// <summary>PauseController.UnPause() 后置：如果刚结束的是升级选择的暂停，把瞬间恢复改成慢动作渐恢复。</summary>
+        public static void AfterUnPause(PauseController pc)
+        {
+            try { if (Instance != null) Instance.HandleAfterUnPause(pc); }
+            catch (Exception e) { Debug.LogWarning("[LMaxOptimizationsAndFixes] 升级慢动作渐恢复异常：" + e); }
+        }
+
+        private bool HandleBeforePause(PauseController pc)
+        {
+            // 自己渐停到 0 后触发的那次原版 Pause：清标记并放行
+            if (_allowNativePause)
+            {
+                _allowNativePause = false;
+                return true;
+            }
+
+            if (_selectionEnterPending)
+            {
+                _selectionEnterPending = false;
+                // 时长设为 0 或当前本来就停了：直接让原版立即暂停
+                if (_slowDownDuration <= 0f || Time.timeScale <= 0f)
+                {
+                    _phase = LevelUpDilationPhase.Idle;
+                    return true;
+                }
+
+                // 上一次「恢复」还没走完又触发升级：保留原目标倍率，不能把当前半速当成目标
+                if (_phase != LevelUpDilationPhase.Resuming)
+                    _targetScale = Time.timeScale > 0f ? Time.timeScale : 1f;
+                _fromScale = Time.timeScale;
+                _progress = 0f;
+                _controller = pc;
+                _phase = LevelUpDilationPhase.SlowingDown;
+                return false;   // 拦下原版立即暂停，Update 里平滑降到 0 后再调原版 Pause()
+            }
+
+            // 其它来源的暂停（ESC 暂停菜单 / 宝箱 / 恶魔交易等）：如果打断了我们的过渡，立刻放弃过渡并把时间控制权还给原版
+            if (_phase == LevelUpDilationPhase.SlowingDown || _phase == LevelUpDilationPhase.Resuming)
+                _phase = LevelUpDilationPhase.Idle;
+            return true;
+        }
+
+        private void HandleAfterUnPause(PauseController pc)
+        {
+            if (_phase != LevelUpDilationPhase.PausedBySelection)
+            {
+                // 渐停途中被别的方式解除暂停（极端情况）：取消渐停，避免之后又补一次 Pause
+                if (_phase == LevelUpDilationPhase.SlowingDown) _phase = LevelUpDilationPhase.Idle;
+                return;
+            }
+
+            // 原版 UnPause 已经把 _isPaused 置回 false，并且瞬间把 Time.timeScale 设回了目标倍率；
+            // 恢复时长填 0 就保留原版的瞬间恢复，否则在这里接住，从 0 开始平滑抬升。
+            if (_resumeDuration <= 0f)
+            {
+                _phase = LevelUpDilationPhase.Idle;
+                return;
+            }
+            _controller = pc;
+            _fromScale = 0f;
+            _progress = 0f;
+            _phase = LevelUpDilationPhase.Resuming;
+            Time.timeScale = 0f;
+        }
+
+        private void Update()
+        {
+            switch (_phase)
+            {
+                case LevelUpDilationPhase.SlowingDown:
+                {
+                    _progress += Time.unscaledDeltaTime / Mathf.Max(0.0001f, _slowDownDuration);
+                    if (_progress >= 1f)
+                    {
+                        _progress = 1f;
+                        Time.timeScale = 0f;
+                        _phase = LevelUpDilationPhase.PausedBySelection;
+                        if (_controller == null)
+                        {
+                            // 暂停控制器丢了（场景销毁等）：别把新场景卡在 0，直接恢复目标倍率退出过渡
+                            Time.timeScale = _targetScale;
+                            _phase = LevelUpDilationPhase.Idle;
+                            break;
+                        }
+                        // 放行这一次原版 Pause()：翻转 _isPaused，让所有检查 isPaused 的系统进入暂停状态
+                        _allowNativePause = true;
+                        _controller.Pause();
+                        _allowNativePause = false;
+                    }
+                    else
+                    {
+                        Time.timeScale = LevelUpDilationMath.Evaluate(_fromScale, 0f, Mathf.Clamp01(_progress));
+                    }
+                    break;
+                }
+
+                case LevelUpDilationPhase.Resuming:
+                {
+                    _progress += Time.unscaledDeltaTime / Mathf.Max(0.0001f, _resumeDuration);
+                    if (_progress >= 1f)
+                    {
+                        Time.timeScale = _targetScale;
+                        _phase = LevelUpDilationPhase.Idle;
+                    }
+                    else
+                    {
+                        Time.timeScale = LevelUpDilationMath.Evaluate(0f, _targetScale, Mathf.Clamp01(_progress));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Harmony 挂点（只挂入口，不重写原版方法体）：
+    ///   - PowerupMenuState.Enter / GunEvoMenuState.Enter 前缀：标记本次 Pause 属于升级选择；
+    ///   - PauseController.Pause() 前缀：升级选择时改为慢动作渐停，其它来源原样放行；
+    ///   - PauseController.UnPause() 后置：暂停由升级选择产生时，把瞬间恢复改成慢动作渐恢复。
+    /// </summary>
+    internal static class LevelUpTimeDilationPatches
+    {
+        public static void LevelUpEnterPrefix() => LevelUpTimeDilationDriver.BeginSelection();
+
+        public static void GunEvoEnterPrefix() => LevelUpTimeDilationDriver.BeginSelection();
+
+        public static bool PausePrefix(PauseController __instance) => LevelUpTimeDilationDriver.BeforePause(__instance);
+
+        public static void UnPausePostfix(PauseController __instance) => LevelUpTimeDilationDriver.AfterUnPause(__instance);
     }
 }

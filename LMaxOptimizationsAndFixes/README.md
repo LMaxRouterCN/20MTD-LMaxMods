@@ -1,15 +1,15 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.0.2
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.0
 
-## 功能：虚无状态附魔光效
+## 功能一：虚无状态附魔光效
 
 当虚无符文触发、玩家进入**虚无状态**（`Ammo.infiniteAmmo` 变为 `true`，也就是无限子弹期间）时：
 
 - 给**武器精灵**和**准星**盖上一层紫黑色、带斜向闪光条带的动态滤镜，效果类似 Minecraft 的附魔光效。
 - **进入**时不会硬切：一个不规则的发光圆环从**人物中心**向外扩散，扫过整个武器后淡出消散；同时准星上另有一个**独立的小圆环**从准星中心扩散，覆盖准星后消散。环扫过的地方逐步变成滤镜效果。
 - **退出**时同样不会硬切：人物环和准星环各自再从中心扩散一次，环扫过的地方逐步撤掉滤镜、恢复原图。
-- 过渡时长默认 0.6 秒，可在 `BepInEx/config/LMaxOptimizationsAndFixes.cfg` 的 `[Glint] TransitionDuration` 调整。
+- 过渡时长默认 0.6 秒，可在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[Glint] TransitionDuration` 调整。
 
 ### 怎么实现的
 
@@ -37,7 +37,30 @@
 - 枪贴图若被图集打包且发生旋转（`packingRotation != None`），当前 `textureRect` 采样不处理旋转；原版和现有模组的枪贴图未遇到这种情况。
 - 仅对 `SpriteRenderer` 列表（`Gun.gunSprites`）里的枪本体生效；枪口焰等不包含在该列表内的独立粒子/特效不会被染色。
 
+## 功能二：升级选择慢动作渐变
+
+选择升级（三选一或 20 级枪械进化）时，原版会瞬间把时间倍率切到 0 直接定格。现在改成：
+
+- **弹出升级界面时**：周围世界的时间倍率按 smoothstep 曲线从当前值平滑降到 0（默认 0.35 秒），期间敌人、弹幕、计时器都以减速状态继续运行，降完后才真正进入原版暂停并弹出升级界面。
+- **选完升级后**：菜单收起后，时间倍率从 0 按 smoothstep 曲线平滑恢复到正常值（默认 0.5 秒），而不是瞬间恢复。
+- **不影响其它暂停**：ESC 暂停菜单、宝箱、恶魔交易、夏娜光环等其它 `PauseController.Pause()` 调用完全走原版瞬间暂停；过渡途中如果被其它暂停打断，会立刻放弃慢动作过渡并把时间控制权交还原版。
+- **可配置**：在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[LevelUpSlowMotion]` 中调整：
+  - `SlowDownDuration`：进入升级时的渐停时长（秒，默认 `0.35`，填 `0` 恢复原版直接暂停）
+  - `ResumeDuration`：选完升级后的渐恢复时长（秒，默认 `0.5`，填 `0` 恢复原版直接恢复）
+
+### 怎么实现的
+
+| 模块 | 职责 |
+|---|---|
+| `LevelUpDilationMath` | 纯计算层：只做进度到时间倍率的 smoothstep 缓动插值，不碰 Unity 场景 |
+| `LevelUpTimeDilationDriver` | 常驻 `DontDestroyOnLoad` 组件：阶段状态机 `Idle → SlowingDown → PausedBySelection → Resuming`；每帧用 `Time.unscaledDeltaTime` 推进进度并写 `Time.timeScale`，渐停完成后再调原版 `Pause()` 让 `isPaused` 与所有原版检查一致 |
+| `LevelUpTimeDilationPatches` | Harmony 挂点：`PowerupMenuState.Enter` / `GunEvoMenuState.Enter` 前缀打选择标记，`PauseController.Pause()` 前缀拦截升级暂停，`PauseController.UnPause()` 后置接住恢复过程，让原版瞬间设回 1 的倍率改由驱动从 0 平滑抬升 |
+
 ## 更新日志
+
+### 1.1.0
+- 新增：选择升级（三选一 / 枪械进化）时慢动作渐停、选完后慢动作渐恢复；时长可配置，填 0 可关闭。
+- 实机验证：进入升级时 `Time.timeScale` 在 0.35 秒内按 `1.000 → 0.944 → 0.741 → 0.607 → 0.324 → 0.144 → 0.007 → 0.000` 平滑下降，`PauseController.isPaused` 在降到 0 的那一刻变为 `true`；选完后 `paused=false`，倍率在 0.5 秒内按 `0.003 → 0.074 → 0.260 → 0.402 → 0.649 → 0.826 → 0.926 → 0.987 → 1.000` 平滑恢复。
 
 ### 1.0.2
 - 过渡效果改为环形波浪：一个独立的不规则发光圆环从人物中心向外扩散，覆盖整个武器后淡出消散；准星上另有自己的小圆环从准星中心扩散覆盖准星后消散。进入时环内变滤镜、退出时环内还原。
