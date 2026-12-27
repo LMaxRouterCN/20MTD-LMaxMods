@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.12）
+# LMax Weapons（LMax 的武器 · 1.1.13）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -20,7 +20,7 @@
 
 ## 武器二：M.A.D.M.A.N.
 
-| 项目 | 数值（1.1.12） |
+| 项目 | 数值（1.1.13） |
 |---|---|
 | 解锁价格 | 5000 灵魂 |
 | 基础伤害 | 50（走 `recipe.damage`：BulletDamage × ShootEvent 修正） |
@@ -47,7 +47,7 @@
 1. 每次开火释放 `numProjectiles` 道从玩家位置向外匀速扩散的隐形爆炸波（1.1.11 起波数 = 每发弹丸数量，默认 1 道；1.1.12 起多道波**不完全重叠**：第 i 道波延后 `(i - 1) × 波间隔` 开始扩散，基准波间隔 `MadmanWaveLaunchStagger = 0.3s`（= 1.5 × 基准圈间隔 0.2s），实际波间隔 = 实际圈间隔 × (0.3 / 0.2)，与圈间隔同比例吃 FireRate 缩放；延迟期间波冻结在同一开火点，暂停也冻结；各波独立结算伤害、各自每圈播音效）。`Shooter.Shoot` 被 prefix 拦截并手动补发 `TweakProjectileRecipe`，`onShoot` 照常扣弹；伤害 / 弹速 / 子弹大小取 `ProjectileRecipe` 快照（已含 `Gun.ShootEvent` 修改，如爆头增益）。
 2. 波前**整圈同步引爆**：每隔 `cycleInterval = 0.2 ÷ 攻速倍率`（最低 0.05 秒；整圈共用计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）。整圈爆炸最大触及范围都落在 10% 无伤区内的圈会跳过（避免空放特效/音效）。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N_base = ceil(π / (2·asin(Re × scale / (2r))))`（`r ≤ Re×scale/2` 时为 1），再按扩散加成 `N = max(N_base, ceil(N_base × (1 + max(0, spread) × 0.01)))`；负扩散不减少，仍以覆盖圆周的最少点数为下限。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
-4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血，>0 伤害放行原版扣血（1 心/次，带无敌帧、闪避与防护判定）。
+4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5，1.1.13 修击退）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血，>0 伤害放行原版扣血（1 心/次，带无敌帧、闪避与防护判定）。1.1.13 起 `MadmanExplosionDamage` 在激活期间每个物理帧同步与玩家的 `Physics2D.IgnoreCollision`：玩家在 10% 无伤区时连物理碰撞也忽略（不扣血、不被爆炸的 Kinematic Rigidbody2D + 实心 CircleCollider2D 推开，也不触发碰撞回调）；玩家在有伤区时恢复碰撞，照常扣 1 心并保留原版物理击退。第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），其爆炸范围仍会扫进无伤区，只是该区域按目标距离判 0 伤害。
 5. 单个爆炸节点的最终范围（`localScale`）= 距离曲线 `50% → 100%`（`MadmanExplosionScaleAtRadius`，10% 进度处 50%，最外圈 100%）× 子弹大小倍率（`recipe.size`，clamp 0.05～5，`MadmanNodeScaleAtRadius`）。1.1.6 起玩家脚下（r=0）的起点点位已取消。
 6. 伤害取开火快照 `recipe.damage`（已含 BulletDamage 与 ShootEvent 修正），交给波的每个爆炸作为 `baseDamage`；命中时再经过 `TakeDamage(DamageType.Bullet, ...)` 的 TweakBulletDamage / TweakDamageEvent 修正。
 7. 波存活满固定寿命（约 1.82 秒）时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波结束已不足半个圈间隔，就跳过由最外圈统一补。**每圈（含收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`，多波错开后各波各自按自己的圈播放；仍不逐次震屏。
@@ -93,7 +93,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.12） |
+| `LMaxWeapons.dll` | 模组本体（1.1.13） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -118,6 +118,10 @@
 
 ## Changelog
 
+- **1.1.13**：修复 M.A.D.M.A.N. 10% 无伤区仍被击退。
+  - 根因：无伤区此前只通过 `PlayerHurtByMadmanPatch` 屏蔽了 `PlayerHealth` 扣血；爆炸预制体的 `Rigidbody2D` 是 Kinematic + 实心 `CircleCollider2D`，玩家 `PlayerTransform` 是 Dynamic `Rigidbody2D` + `BoxCollider2D`，第一圈爆炸范围扫到玩家时物理引擎会把玩家硬推开（与伤害无关）。
+  - `MadmanExplosionDamage` 新增玩家碰撞体静态缓存与 `Physics2D.IgnoreCollision` 同步：`OnEnable`（激活瞬间）+ `FixedUpdate`（每物理帧）按玩家当前位置套伤害曲线，`WouldHarmAtRaw == false`（10% 无伤区）时忽略本爆炸与玩家碰撞体的碰撞，`true` 时有伤区恢复碰撞；玩家 0.3 秒内跨过 10% 边界也会正确切换；池对象失活时清理绑定状态，下次激活重新同步。只忽略与玩家的碰撞对，敌人碰撞与伤害不受影响。
+  - 武器描述（中英文）与 README 补充「无伤区不掉血也不被击退，出无伤区照常扣 1 心并保留原版击退」；版本号升到 1.1.13。
 - **1.1.12**：多波错开发射。
   - 新增常量 `MadmanWaveLaunchStagger = 0.3f`（基准攻速下相邻两道波的发射延迟，= 1.5 × 基准圈间隔 0.2s）；实际波间隔 `waveGap = interval × (0.3 / 0.2)`，和圈间隔同比例受 `stats[FireRate]` 缩放并继承圈间隔下限。
   - `SpawnMadmanWaves` 给第 i 道波传入 `startDelay = i × waveGap`（第 1 道 0 延迟立即出发），所有波仍在同一开火点 origin、同一发快照参数；原先「多波完全重叠、只有第一波播音效」的 `playSound` 逻辑删除，改为各波 `MadmanWave` 各自延迟启动、各自每圈播音效。

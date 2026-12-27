@@ -111,6 +111,13 @@ namespace LMaxWeapons
 //   - 第 i 道波延后 (i - 1) × 波间隔 发射；基准波间隔 MadmanWaveLaunchStagger = 0.3 秒（= 1.5 × 圈间隔 0.2 秒），
 //     实际间隔 = 实际圈间隔 × (0.3 / 0.2)，和圈间隔一样吃 FireRate 缩放（攻速越快，后续波来得越快），下限跟随圈间隔下限
 //   - 多道波仍从同一个开火点（origin）出发，各自独立存活 / 结算伤害 / 每圈播音效；延迟期间波冻结在起点（暂停也冻结）
+// 1.1.13：修复 M.A.D.M.A.N. 10% 无伤区仍被击退：
+//   - 根因：10% 无伤区只屏蔽了 PlayerHealth 的扣血；爆炸预制体自带 Kinematic Rigidbody2D + 实心 CircleCollider2D，
+//     玩家 PlayerTransform 是 Dynamic Rigidbody2D + BoxCollider2D，爆炸碰撞圈扫到玩家时物理引擎会把玩家硬推开，与伤害无关
+//   - 修复：MadmanExplosionDamage 在激活期间（OnEnable + FixedUpdate）按玩家当前位置套同一条伤害曲线，
+//     玩家处于 0 伤害区时对该玩家碰撞体调用 Physics2D.IgnoreCollision 忽略这个爆炸的碰撞（无伤害、无击退、无碰撞回调）；
+//     玩家位于有伤区时恢复碰撞（照常扣 1 心 + 原版物理击退）；只忽略和玩家的碰撞对，敌人不受影响
+//   - 注：第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），只是爆炸圈范围会扫进无伤区；无伤区按目标位置判定，不是节点不爆炸
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -120,7 +127,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.12";
+        public const string Version = "1.1.13";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -1122,13 +1129,13 @@ namespace LMaxWeapons
                     string descSpreadPct = (MadmanSpreadNodeBonusPerPoint * 100f).ToString("F0");
                     string descZh = "每次开火从自身向外释放一圈隐形爆炸波：波存活时间固定 " + descLife + " 秒，最大半径 = " + descBaseSpeed + " × 弹速倍率 × " + descLife + " 秒（弹速同时提高扩散速度与射程）。"
                         + "每 " + descBaseInterval + " 秒 ÷ 攻速倍率（最低 " + descMinInterval + " 秒）引爆波前整圈点位，每圈一次音效，结束时在最外圈再补一圈。"
-                        + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 无伤害，" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。"
+                        + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 无伤害，" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。玩家自己处于前 " + descNoDmgPct + "% 无伤区内时既不掉血也不被击退，走出无伤区后照常按原版规则被炸掉 1 心并被击退。"
                         + "单点爆炸范围 = 基础范围 × 距离进度 " + descMinScalePct + "%～" + descMaxScalePct + "% × 子弹大小倍率（" + descMinSize + "～" + descMaxSize + " 倍）。"
                         + "每圈点位数先按覆盖圆周所需最少点数向上取整（宁可重叠不漏缝），每 +1 扩散再使基础点位数 +" + descSpreadPct + "%（负扩散不减少）。"
                         + "每发弹丸数量 = 波的数量：第 i 道波延后 (i - 1) × " + descWaveStagger + " 秒 ÷ 攻速倍率发射（从同一开火点出发，基准间隔 " + descWaveStagger + " 秒，与圈间隔同比例受攻速缩放），各波独立结算伤害并各自每圈播一次音效。弹匣 " + MadmanMaxAmmo + " 发，换弹 " + descReload + " 秒。";
                     string descEn = "Each shot releases an invisible expanding explosion wave from you. The wave's lifetime is fixed at " + descLife + " s; max radius = " + descBaseSpeed + " x Projectile Speed multiplier x " + descLife + " s (projectile speed boosts both expansion speed and range). "
                         + "A ring detonates every " + descBaseInterval + " s / Fire Rate multiplier (minimum " + descMinInterval + " s), with one explosion sound per ring and a final outer ring when the wave ends. "
-                        + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - no damage in the first " + descNoDmgPct + "% of max radius, scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. "
+                        + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - no damage in the first " + descNoDmgPct + "% of max radius, scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. While you stand inside the first " + descNoDmgPct + "% zone, blasts neither hurt nor knock you back; once outside it, explosions hurt you for 1 HP with vanilla knockback as usual. "
                         + "Node blast scale = base blast range x " + descMinScalePct + "%-" + descMaxScalePct + "% distance progress x projectile size multiplier (" + descMinSize + "-" + descMaxSize + "x). "
                         + "Each ring's node count starts from the minimum needed to cover the circle (rounded up, no gaps), and each +1 Spread adds +" + descSpreadPct + "% to that base count (negative Spread never reduces it). "
                         + "Each extra projectile adds one wave: wave i launches (i - 1) x " + descWaveStagger + " s / Fire Rate multiplier after the first (from the same firing point; base delay " + descWaveStagger + " s, scaled by Fire Rate just like the ring interval), and each wave settles damage independently with its own sound per ring. " + MadmanMaxAmmo + "-round magazine, " + descReload + " s reload.";
@@ -1784,10 +1791,31 @@ namespace LMaxWeapons
     //     TweakDamageEvent（玻璃之书等全伤害修正），并触发 TookDamageEvent（斩杀）与 BulletDamageKill；同时保留 HitNotification。
     public sealed class MadmanExplosionDamage : MonoBehaviour
     {
+        // 玩家碰撞体静态缓存：每次开火会生成大量爆炸，避免每个爆炸都 GetComponentsInChildren 分配数组；
+        // 换场景 / 换角色时 PlayerHealth 实例变化会重新取（Unity 销毁对象的 == null 语义自动生效）
+        static PlayerHealth cachedPlayerHealth;
+        static Collider2D[] cachedPlayerColliders;
+
         Vector2 origin;
         float maxRadius;
         float baseDamage;
         bool configured;
+
+        Collider2D[] myColliders;                 // 本爆炸自己的碰撞体（模板根上的 CircleCollider2D）
+        PlayerHealth boundPlayer;                 // 当前 IgnoreCollision 绑定的玩家
+        Collider2D[] boundPlayerColliders;        // 当前 IgnoreCollision 绑定的玩家碰撞体
+        bool playerCollisionIgnored;              // 当前是否已对玩家忽略碰撞
+        bool collisionStateKnown;                 // false 表示对象刚激活 / 玩家变化，需要重新调用 Physics2D.IgnoreCollision
+
+        void Awake()
+        {
+            EnsureSelfColliders();
+        }
+
+        void EnsureSelfColliders()
+        {
+            if (myColliders == null) myColliders = GetComponentsInChildren<Collider2D>(true);
+        }
 
         // 每次从对象池取出来激活前调用；必须在 SetActive(true) 前完成配置
         public void Configure(Vector2 origin, float maxRadius, float baseDamage)
@@ -1796,6 +1824,36 @@ namespace LMaxWeapons
             this.maxRadius = Mathf.Max(0.01f, maxRadius);
             this.baseDamage = Mathf.Max(0f, baseDamage);
             configured = true;
+            // 池对象正常是先 Configure 再 SetActive(true)，真正的 IgnoreCollision 在 OnEnable 里同步；
+            // 若以后有路径对已激活对象重新 Configure，这里立刻同步一次
+            if (isActiveAndEnabled) SyncPlayerCollision();
+        }
+
+        // 激活瞬间就同步一次：Unity 的 IgnoreCollision 在对象失活/激活时会被重置，不能只靠 FixedUpdate
+        void OnEnable()
+        {
+            collisionStateKnown = false;
+            if (configured) SyncPlayerCollision();
+        }
+
+        void OnDisable()
+        {
+            // 组件被单独禁用但物体仍激活时，补一次恢复碰撞，避免残留 IgnoreCollision；物体失活时 Unity 会自行重置
+            if (gameObject.activeInHierarchy && collisionStateKnown && playerCollisionIgnored
+                && myColliders != null && boundPlayerColliders != null)
+            {
+                ApplyIgnore(myColliders, boundPlayerColliders, false);
+            }
+            collisionStateKnown = false;
+            boundPlayer = null;
+            boundPlayerColliders = null;
+            playerCollisionIgnored = false;
+        }
+
+        void FixedUpdate()
+        {
+            if (!configured) return;
+            SyncPlayerCollision();
         }
 
         // 给玩家受击判定用（PlayerHurtByMadmanPatch 调用）：按世界坐标 worldPos 距 origin 的真实距离套同一条伤害曲线，
@@ -1803,8 +1861,69 @@ namespace LMaxWeapons
         public bool WouldHarmAt(Vector3 worldPos)
         {
             if (!enabled || !configured) return false;
+            return WouldHarmAtRaw(worldPos);
+        }
+
+        // 不看组件 enabled 的原始距离判定：Configure / OnEnable 阶段也能用
+        bool WouldHarmAtRaw(Vector3 worldPos)
+        {
             float distance = Vector2.Distance(origin, (Vector2)worldPos);
             return WeaponsPlugin.MadmanDamageAtDistance(distance, maxRadius, baseDamage) > 0;
+        }
+
+        static Collider2D[] GetPlayerColliders(PlayerHealth playerHealth)
+        {
+            if (playerHealth == null) return null;
+            if (!ReferenceEquals(cachedPlayerHealth, playerHealth) || cachedPlayerColliders == null)
+            {
+                cachedPlayerHealth = playerHealth;
+                cachedPlayerColliders = playerHealth.GetComponentsInChildren<Collider2D>(true);
+            }
+            return cachedPlayerColliders;
+        }
+
+        // 1.1.13：同步本爆炸与玩家的物理碰撞开关。
+        // 玩家在 10% 无伤区（伤害曲线算出 0）→ 忽略碰撞，物理引擎不会推开玩家；
+        // 玩家在有伤区（>0）→ 恢复碰撞，保留原版「被炸扣 1 心 + 物理击退」。
+        // 每物理帧同步，玩家在爆炸存活的 0.3 秒内跨过 10% 边界也能正确切换。
+        void SyncPlayerCollision()
+        {
+            if (!configured) return;
+            var pc = PlayerController.Instance;
+            var playerHealth = pc != null ? pc.playerHealth : null;
+            if (playerHealth == null) return;
+
+            EnsureSelfColliders();
+            var playerColliders = GetPlayerColliders(playerHealth);
+            if (myColliders == null || myColliders.Length == 0 || playerColliders == null || playerColliders.Length == 0) return;
+
+            bool shouldIgnore = !WouldHarmAtRaw(playerHealth.transform.position);
+            bool playerChanged = !ReferenceEquals(boundPlayer, playerHealth) || !ReferenceEquals(boundPlayerColliders, playerColliders);
+            if (playerChanged)
+            {
+                boundPlayer = playerHealth;
+                boundPlayerColliders = playerColliders;
+                collisionStateKnown = false;
+            }
+            if (collisionStateKnown && playerCollisionIgnored == shouldIgnore) return;
+
+            ApplyIgnore(myColliders, playerColliders, shouldIgnore);
+            playerCollisionIgnored = shouldIgnore;
+            collisionStateKnown = true;
+        }
+
+        static void ApplyIgnore(Collider2D[] mine, Collider2D[] playerColliders, bool ignore)
+        {
+            if (mine == null || playerColliders == null) return;
+            for (int i = 0; i < mine.Length; i++)
+            {
+                if (mine[i] == null) continue;
+                for (int j = 0; j < playerColliders.Length; j++)
+                {
+                    if (playerColliders[j] == null) continue;
+                    Physics2D.IgnoreCollision(mine[i], playerColliders[j], ignore);
+                }
+            }
         }
 
         void OnTriggerEnter2D(Collider2D other)
