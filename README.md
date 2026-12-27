@@ -85,3 +85,7 @@ dotnet build LMaxMods.sln -c Debug
 5. `dotnet build LMaxMods.sln -c Debug` → 复制 dll 到 `BepInEx\plugins\` → 实机验证
 
 不再把单个模组拆成独立仓库/独立根目录（旧的 `20MTD-LMaxCodex`、`20MTD-TomeOfGlassNoInstantKill` 已并入本仓库的子目录）。
+
+## 许可证 / License
+
+本项目采用 [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) 许可证。 / This project is licensed under the Mozilla Public License 2.0 (MPL-2.0).
