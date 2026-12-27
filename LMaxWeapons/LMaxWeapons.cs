@@ -136,6 +136,11 @@ namespace LMaxWeapons
 //   - 无伤区外的爆炸范围仍可能扫进无伤区：爆炸特效照常播，但落在无伤区内的敌人 / 玩家仍按距离伤害曲线判 0 伤害、
 //     不发受击事件、不击退（「0 伤害爆炸有特效无伤无击退」逻辑保留，靠 MadmanExplosionDamage / WouldHarmAt 生效）。
 //   - 武器描述（中英文）同步补充「最大半径前 10% 无伤区内不会产生爆炸节点」。
+// 1.1.17：修复新枪的枪身精灵不在 Gun.gunSprites 里（虚无符文附魔光效只上准星不上枪、SetVisible 也管不到）：
+//   - 根因：BuildSniperModel / BuildMadmanModel 之前直接 Destroy 模型上的 Animator；原版 Gun.LoadGun 只遍历
+//     gunAnimators（Animator 列表）再收集其子物体里的 SpriteRenderer，没有 Animator 时 gunSprites 为空；
+//   - 修复：保留 Animator 组件本身，只把 runtimeAnimatorController 置空并禁用组件（动画不会再把贴图换回原版帧，
+//     同时 Gun.LoadGun 能正常把枪身 SpriteRenderer 收进 gunSprites）。
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -145,7 +150,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.16";
+        public const string Version = "1.1.17";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -989,7 +994,9 @@ namespace LMaxWeapons
             return spr;
         }
 
-        // 克隆左轮模型：去掉 Animator（否则开枪动画会把贴图换回左轮帧），枪身换成手绘狙击枪贴图
+        // 克隆左轮模型：清空 Animator 的控制器并禁用组件，枪身换成手绘狙击枪贴图
+        // （不能直接 Destroy Animator：原版 Gun.LoadGun 靠遍历 gunObj 下的 Animator 收集 gunSprites，
+        //   删掉后 gunSprites 为空，SetVisible 和依赖 gunSprites 的光效等会看不到这把枪的精灵）
         // 手绘贴图的 Sprite pivot 已经设在“手握”像素（#333333）上，所以 GunSprite 放回枪根局部原点即可，
         // 枪根旋转时握持点就钉在角色手部；Firepoint 用“枪口像素（#2D2D2D）相对握持像素的偏移”来摆。
         // 返回的是「模板」：保持 SetActive(false) 藏起来，避免这个克隆体直接留在场景原点显示（标题界面屏幕中间 / 战斗地面粘住）。
@@ -1001,7 +1008,12 @@ namespace LMaxWeapons
             UnityEngine.Object.DontDestroyOnLoad(go);
 
             var anim = go.GetComponentInChildren<Animator>(true);
-            if (anim != null) UnityEngine.Object.Destroy(anim);
+            if (anim != null)
+            {
+                // 保留 Animator 组件本身（供 Gun.LoadGun 收集 gunSprites），只清空动画控制器防止开枪动画把贴图换回左轮帧
+                anim.runtimeAnimatorController = null;
+                anim.enabled = false;
+            }
 
             var gunSprite = go.transform.Find("GunSprite");
             if (gunSprite != null)
@@ -1022,7 +1034,8 @@ namespace LMaxWeapons
         }
 
         // 克隆原版榴弹发射器模型做 M.A.D.M.A.N. 的枪模型（保留 Shooter / 枪口火光，枪身换成 MadmanIcon 贴图）：
-        // - 删掉 GunSprite 上的 Animator（否则开枪动画会把贴图换回榴弹发射器帧）
+        // - 清空 GunSprite 上 Animator 的控制器并禁用组件（否则开枪动画会把贴图换回榴弹发射器帧）；
+        //   保留 Animator 组件本身，Gun.LoadGun 才能把枪身 SpriteRenderer 收进 gunSprites
         // - MadmanIcon 的 Sprite pivot 在图片正中间（用户指定手握位置），GunSprite 放回枪根局部原点即可让贴图中心对齐握持点，
         //   同时消掉原版 GunSprite 的 (0.25, 0, 0) 偏移
         // - Firepoint 摆到图片右边缘中点（贴图半宽），枪口火光贴在图片右侧
@@ -1034,7 +1047,12 @@ namespace LMaxWeapons
             UnityEngine.Object.DontDestroyOnLoad(go);
 
             var anim = go.GetComponentInChildren<Animator>(true);
-            if (anim != null) UnityEngine.Object.Destroy(anim);
+            if (anim != null)
+            {
+                // 保留 Animator 组件本身（供 Gun.LoadGun 收集 gunSprites），只清空动画控制器防止开枪动画把贴图换回榴弹发射器帧
+                anim.runtimeAnimatorController = null;
+                anim.enabled = false;
+            }
 
             var gunSprite = go.transform.Find("GunSprite");
             if (gunSprite != null)
