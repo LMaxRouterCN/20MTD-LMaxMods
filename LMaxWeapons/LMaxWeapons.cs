@@ -105,7 +105,7 @@ namespace LMaxWeapons
 //   - 圈间隔 = 0.2 秒 ÷ 攻速倍率（FireRate；下限 0.05 秒防止一圈接一圈刷爆对象池）；Gun.shotCooldown 本身也吃 FireRate
 //   - 每圈节点数 = 覆盖圆周所需最少点数（精确公式向上取整）为下限，再按扩散增加：每 +1 点扩散 +1% 基础点数（负扩散不减少）
 //   - 每发弹丸数量 = 波的数量：多波完全重叠、各自独立结算伤害；每圈音效只由第一波播一次，避免多波叠响
-//   - 整圈爆炸都落在 10% 无伤区内的圈直接跳过（对任何目标都只能是 0 伤害，不空放特效 / 音效）
+//   - 整圈爆炸都落在 10% 无伤区内的圈直接跳过（对任何目标都只能是 0 伤害，不空放特效 / 音效；1.1.16 起改为节点中心在无伤区内就整圈跳过）
 //   - 子弹命中触发的 Projectile.ImpactEvent 命中链仍未接（保持 1.1.10 行为，只发 HarmfulOnContact.HitNotification）
 // 1.1.12：多波不再完全重叠，改为依次错开发射：
 //   - 第 i 道波延后 (i - 1) × 波间隔 发射；基准波间隔 MadmanWaveLaunchStagger = 0.3 秒（= 1.5 × 圈间隔 0.2 秒），
@@ -118,6 +118,7 @@ namespace LMaxWeapons
 //     玩家处于 0 伤害区时对该玩家碰撞体调用 Physics2D.IgnoreCollision 忽略这个爆炸的碰撞（无伤害、无击退、无碰撞回调）；
 //     玩家位于有伤区时恢复碰撞（照常扣 1 心 + 原版物理击退）；只忽略和玩家的碰撞对，敌人不受影响
 //   - 注：第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），只是爆炸圈范围会扫进无伤区；无伤区按目标位置判定，不是节点不爆炸
+//     （1.1.16 起改为无伤区内的节点不爆炸，见 1.1.16 说明）
 // 1.1.14：M.A.D.M.A.N. 爆炸改为 Trigger 判定 + 显式玩家击退，去掉物理碰撞击退：
 //   - MadmanExplosionPrefab 上所有 Collider2D.isTrigger = true，并移除克隆来的 TriggerOnHitEffects（不再因爆炸互相/撞人乱发 Projectile.ImpactEvent）
 //   - 删掉 1.1.13 的 Physics2D.IgnoreCollision 同步（那是给实心碰撞体擦屁股的）；Trigger 本身不会推人，无伤区自然不会击退玩家
@@ -129,6 +130,12 @@ namespace LMaxWeapons
 //   - 爆炸狙击枪爆炸保持原有伤害管线：固定伤害 HPChange(-damage) + HitNotification；并按目标补发一次 Projectile.ImpactEvent
 //     （原来靠 TriggerOnHitEffects 在实心碰撞时触发，Trigger 化后该组件不会再有回调，改为命中每个 Health 目标时显式发一次，保持词条联动不变）
 //   - 玩家受击补丁统一改认基类 ExplosionDamageBase，两种爆炸都按原版规则扣 1 心并显式击退
+// 1.1.16：M.A.D.M.A.N. 无伤区内的节点直接不爆炸：
+//   - EmitRing 判据从「整圈爆炸最大触及范围都在无伤区内才跳过」改为「节点中心半径 radius ≤ 10% maxRadius 就整圈不引爆」；
+//     r=0 起点和所有落在 10% 无伤区内的内圈自然被跳过，不再需要单独的 r0 特判 / 整圈范围跳过补丁；
+//   - 无伤区外的爆炸范围仍可能扫进无伤区：爆炸特效照常播，但落在无伤区内的敌人 / 玩家仍按距离伤害曲线判 0 伤害、
+//     不发受击事件、不击退（「0 伤害爆炸有特效无伤无击退」逻辑保留，靠 MadmanExplosionDamage / WouldHarmAt 生效）。
+//   - 武器描述（中英文）同步补充「最大半径前 10% 无伤区内不会产生爆炸节点」。
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -138,7 +145,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.15";
+        public const string Version = "1.1.16";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -182,7 +189,7 @@ namespace LMaxWeapons
         internal const float MadmanSpreadNodeBonusPerPoint = 0.01f; // 扩散 → 节点数：每 +1 点扩散使基础节点数 +1%（负扩散不减少，仍以圆周覆盖点数为下限）
         internal const float MadmanMinProjectileSize = 0.05f;   // 子弹大小倍率下限（防止 0 倍缩放导致爆炸不可见 / 无碰撞）
         internal const float MadmanMaxProjectileSize = 5f;      // 子弹大小倍率上限（同原版 Projectile.size 的 Clamp(0,5)）
-        internal const float MadmanNoDamageRadiusFraction = 0.1f; // 最大半径前 10% 范围内无伤害（从 10% 处开始 0% → 200% 线性）
+        internal const float MadmanNoDamageRadiusFraction = 0.1f; // 最大半径前 10% 为无伤区：区内不产生爆炸节点，区外爆炸波及区内目标也判 0 伤害（从 10% 处开始 0% → 200% 线性）
         internal const float MadmanMinExplosionScale = 0.5f;   // 单个爆炸节点基础范围倍率 50%（内圈，还要再乘子弹大小倍率）
         internal const float MadmanMaxExplosionScale = 1f;     // 单个爆炸节点基础范围倍率 100%（最外圈，还要再乘子弹大小倍率）
         internal const float MadmanOuterDamageMultiplier = 2f; // 最外圈伤害倍率：200%
@@ -1146,13 +1153,13 @@ namespace LMaxWeapons
                     string descSpreadPct = (MadmanSpreadNodeBonusPerPoint * 100f).ToString("F0");
                     string descZh = "每次开火从自身向外释放一圈隐形爆炸波：波存活时间固定 " + descLife + " 秒，最大半径 = " + descBaseSpeed + " × 弹速倍率 × " + descLife + " 秒（弹速同时提高扩散速度与射程）。"
                         + "每 " + descBaseInterval + " 秒 ÷ 攻速倍率（最低 " + descMinInterval + " 秒）引爆波前整圈点位，每圈一次音效，结束时在最外圈再补一圈。"
-                        + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 无伤害，" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。玩家自己处于前 " + descNoDmgPct + "% 无伤区内时既不掉血也不被击退，走出无伤区后照常按原版规则被炸掉 1 心并被击退。"
+                        + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 为无伤区（区内不产生爆炸节点；区外爆炸波及区内时仍有爆炸特效但 0 伤害、不击退），" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。玩家自己处于前 " + descNoDmgPct + "% 无伤区内时既不掉血也不被击退，走出无伤区后照常按原版规则被炸掉 1 心并被击退。"
                         + "单点爆炸范围 = 基础范围 × 距离进度 " + descMinScalePct + "%～" + descMaxScalePct + "% × 子弹大小倍率（" + descMinSize + "～" + descMaxSize + " 倍）。"
                         + "每圈点位数先按覆盖圆周所需最少点数向上取整（宁可重叠不漏缝），每 +1 扩散再使基础点位数 +" + descSpreadPct + "%（负扩散不减少）。"
                         + "每发弹丸数量 = 波的数量：第 i 道波延后 (i - 1) × " + descWaveStagger + " 秒 ÷ 攻速倍率发射（从同一开火点出发，基准间隔 " + descWaveStagger + " 秒，与圈间隔同比例受攻速缩放），各波独立结算伤害并各自每圈播一次音效。弹匣 " + MadmanMaxAmmo + " 发，换弹 " + descReload + " 秒。";
                     string descEn = "Each shot releases an invisible expanding explosion wave from you. The wave's lifetime is fixed at " + descLife + " s; max radius = " + descBaseSpeed + " x Projectile Speed multiplier x " + descLife + " s (projectile speed boosts both expansion speed and range). "
                         + "A ring detonates every " + descBaseInterval + " s / Fire Rate multiplier (minimum " + descMinInterval + " s), with one explosion sound per ring and a final outer ring when the wave ends. "
-                        + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - no damage in the first " + descNoDmgPct + "% of max radius, scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. While you stand inside the first " + descNoDmgPct + "% zone, blasts neither hurt nor knock you back; once outside it, explosions hurt you for 1 HP with vanilla knockback as usual. "
+                        + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - the first " + descNoDmgPct + "% of max radius is a no-damage zone (no explosion nodes detonate inside it; blasts from outside that reach into it still show their explosion effects but deal 0 damage and no knockback), scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. While you stand inside the first " + descNoDmgPct + "% zone, blasts neither hurt nor knock you back; once outside it, explosions hurt you for 1 HP with vanilla knockback as usual. "
                         + "Node blast scale = base blast range x " + descMinScalePct + "%-" + descMaxScalePct + "% distance progress x projectile size multiplier (" + descMinSize + "-" + descMaxSize + "x). "
                         + "Each ring's node count starts from the minimum needed to cover the circle (rounded up, no gaps), and each +1 Spread adds +" + descSpreadPct + "% to that base count (negative Spread never reduces it). "
                         + "Each extra projectile adds one wave: wave i launches (i - 1) x " + descWaveStagger + " s / Fire Rate multiplier after the first (from the same firing point; base delay " + descWaveStagger + " s, scaled by Fire Rate just like the ring interval), and each wave settles damage independently with its own sound per ring. " + MadmanMaxAmmo + "-round magazine, " + descReload + " s reload.";
@@ -1989,8 +1996,9 @@ namespace LMaxWeapons
     //     最大半径前 10% 为 0，10% 处开始 0% → 200% 线性，最外圈 200%；重叠几个爆炸就各自结算一次（TakeDamage(Bullet)）。
     //   - 单个爆炸的范围（localScale）= 距离曲线 50% → 100% × 子弹大小倍率（projectileSize）；
     //     点位数量用「缩放后的实际爆炸半径」计算，保证内圈小爆炸也能覆盖圆周、不漏缝。
-    //   - 整圈爆炸最大触及范围都落在 10% 无伤区内的圈直接跳过（对任何目标都只能是 0 伤害，不空放特效 / 音效）。
-    //   - 每圈（含收尾最外圈；1.1.6 起不再有玩家脚下的起点爆炸）只播放一次原版爆炸音效；多波错开发射后各波各自按自己的圈播音效。
+    //   - 节点中心在 10% 无伤区内（radius ≤ 10% maxRadius）的圈直接跳过，不引爆（不空放特效 / 音效）；r=0 起点也天然被跳过。
+//     无伤区外的爆炸范围扫进无伤区时照常引爆（特效照常），但区内目标由伤害曲线 / 玩家补丁判 0 伤害、不击退。
+    //   - 每圈（收尾最外圈除外；无伤区内的圈不引爆）只播放一次原版爆炸音效；多波错开发射后各波各自按自己的圈播音效。
     //   - 波存活到 lifetime 时，沿最外圈补一圈满伤害（200%）爆炸然后销毁波对象。
     public sealed class MadmanWave : MonoBehaviour
     {
@@ -2008,7 +2016,8 @@ namespace LMaxWeapons
         float ringTimer;         // 距离下一次整圈引爆还剩多少秒（整圈共用一个计时器，保证同步）
         bool initialized;
 
-        // 初始化：记录参数，不在玩家脚下放爆炸（1.1.6 取消 r=0 起点点位）；波从第一个 cycleInterval 圈开始引爆。
+        // 初始化：记录参数，波从第一个 cycleInterval 圈开始计时；之后每一圈在 EmitRing 里按无伤区规则决定是否引爆
+        // （1.1.16 起节点中心在无伤区内就不爆炸，不再需要单独的 r=0 起点取消逻辑）。
         // startDelay > 0 时波先原地等待（带剩余帧时间补偿，低帧率下延迟也准确）。
         public void Init(Vector2 origin, float lifetime, float expandSpeed, float cycleInterval, float explosionRadius,
             float baseDamage, float projectileSize, float spread, float startDelay)
@@ -2079,11 +2088,15 @@ namespace LMaxWeapons
         // 节点最终范围 = 距离曲线 50% → 100% × 子弹大小倍率，所以覆盖圆周的点位数必须用「缩放后的实际爆炸半径」，否则内圈小爆炸会漏缝。
         void EmitRing(float radius)
         {
+            // 1.1.16：无伤区（最大半径前 10%）内的节点不爆炸：整圈节点中心到 origin 的距离都等于 radius，
+            // 只要 radius ≤ 10% 无伤半径就整圈跳过（不生成爆炸、不播音效）。
+            // 不再使用「整圈爆炸最大触及范围都在无伤区内才跳过」的旧补丁，也不再需要单独的 r=0 起点特判（r=0 自然满足该条件）。
+            float noDamageRadius = maxRadius * WeaponsPlugin.MadmanNoDamageRadiusFraction;
+            if (radius <= noDamageRadius) return;
+
             float scale = WeaponsPlugin.MadmanNodeScaleAtRadius(radius, maxRadius, projectileSize);
             float scaledExplosionRadius = explosionRadius * scale;
-            // 整圈爆炸最大触及范围都在 10% 无伤区内：这一圈对任何目标都只能是 0 伤害，不空放特效 / 音效
-            float noDamageRadius = maxRadius * WeaponsPlugin.MadmanNoDamageRadiusFraction;
-            if (radius + scaledExplosionRadius <= noDamageRadius) return;
+            // 无伤区外的爆炸照常引爆：爆炸范围可能扫进无伤区（特效照常播），但落在无伤区里的目标由伤害曲线判 0 伤害、不击退。
 
             int count = WeaponsPlugin.MadmanPointCount(radius, scaledExplosionRadius, spread);
             float step = Mathf.PI * 2f / Mathf.Max(1, count);
