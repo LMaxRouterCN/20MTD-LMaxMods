@@ -53,7 +53,7 @@
 | `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
-| `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.17 |
+| `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.18 |
 | `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.0.2 |
 
 ## 构建

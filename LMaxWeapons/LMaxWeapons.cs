@@ -77,7 +77,7 @@ namespace LMaxWeapons
 //     手握位置 = 图片正中间 → Sprite pivot (0.5, 0.5)，GunSprite 放回枪根原点，贴图中心对齐握持点；
 //     世界宽度固定 2.0（同爆炸狙击枪宽度），高度按原图宽高比；删掉 GunSprite 的 Animator 防止开火动画换回榴弹发射器帧；
 //     Firepoint 摆到图片右边缘中点
-//   - 选枪界面图标沿用 InjectOneWeapon 的统一处理（Simple + preserveAspect，保持宽高比适应格子）
+//   - 所有武器图标槽（选枪格子 / 战斗与死亡结算左上角装备栏 / 进化选择界面）统一走 ApplyWeaponIconFit（Simple + preserveAspect，保持宽高比适应）
 // 1.1.8：M.A.D.M.A.N. 开火音效（左键按下时由 Gun.Update 播放的 gunData.gunshotSFX）换成用户提供的 WAV：
 //   - Assets/MadmanGunshot.wav（22050Hz / 16bit / 单声道 PCM）作为嵌入资源打进 DLL
 //   - 运行时自解析 WAV → AudioClip.Create + SetData，再克隆原版榴弹发射器枪声的 SoundEffectSO 改 clips/名字
@@ -141,6 +141,12 @@ namespace LMaxWeapons
 //     gunAnimators（Animator 列表）再收集其子物体里的 SpriteRenderer，没有 Animator 时 gunSprites 为空；
 //   - 修复：保留 Animator 组件本身，只把 runtimeAnimatorController 置空并禁用组件（动画不会再把贴图换回原版帧，
 //     同时 Gun.LoadGun 能正常把枪身 SpriteRenderer 收进 gunSprites）。
+// 1.1.18：修复爆炸狙击枪在结算 / 死亡页面左上角装备栏的图标被拉成方块糊成一块：
+//   - 根因：原版 LoadoutInitializer.Start 把 gunSelection.icon 直接赋给左上角 gunIcon Image，没有设 preserveAspect；
+//     原版枪图标都是 16×16 正方形看不出来，爆炸狙击枪贴图是 32×9 长条、M.A.D.M.A.N. 是 409×321，被压进正方形槽位拉伸成一团；
+//   - 修复：抽出统一的 ApplyWeaponIconFit(Image, Sprite)：type=Simple + preserveAspect=true（保持宽高比 / 适应），
+//     选枪菜单格子、战斗/结算 LoadoutInitializer.gunIcon、枪械进化选择界面 GunEvoUI.icon 三处全部走它；
+//     两处原版 UI 用 Harmony 后置全局补丁（LoadoutIconFitPatch / GunEvoIconFitPatch）覆盖，以后新增武器不用再单独写适配。
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -150,7 +156,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.17";
+        public const string Version = "1.1.18";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -318,6 +324,18 @@ namespace LMaxWeapons
                 else
                     Logger.LogWarning("[LMaxWeapons] 找不到 Ammo.Reload，M.A.D.M.A.N. 换弹音效可能无法区分正常完成和中途打断");
 
+                // 7) 原版 UI 的武器图标自适应：结算 / 死亡页左上角装备栏（LoadoutInitializer.gunIcon）与枪械进化选择（GunEvoUI.icon）
+                //    都直接赋 gun/evolution 的 icon 且没开 preserveAspect；非正方形贴图会被压成方块，这里统一套 ApplyWeaponIconFit
+                var loadoutInitMethod = AccessTools.Method(typeof(LoadoutInitializer), "Start");
+                if (loadoutInitMethod != null)
+                    harmony.Patch(loadoutInitMethod, postfix: new HarmonyMethod(typeof(LoadoutIconFitPatch), nameof(LoadoutIconFitPatch.Postfix)));
+                else Logger.LogWarning("[LMaxWeapons] 找不到 LoadoutInitializer.Start，结算页左上角武器图标可能被拉伸");
+
+                var gunEvoSetMethod = AccessTools.Method(typeof(GunEvoUI), "SetProperties");
+                if (gunEvoSetMethod != null)
+                    harmony.Patch(gunEvoSetMethod, postfix: new HarmonyMethod(typeof(GunEvoIconFitPatch), nameof(GunEvoIconFitPatch.Postfix)));
+                else Logger.LogWarning("[LMaxWeapons] 找不到 GunEvoUI.SetProperties，枪械进化选择界面的武器图标可能被拉伸");
+
                 // 切换语言时原版会重建本地化字典，挂个后置补丁把自定义文本补种回去
                 if (!localizationPatched)
                 {
@@ -340,6 +358,19 @@ namespace LMaxWeapons
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.AddComponent<WeaponInstaller>();
             Logger.LogMessage("[LMaxWeapons] Awake — 爆炸狙击枪 + M.A.D.M.A.N. armed");
+        }
+
+        // 通用：把任意装武器图标的 UI Image 设为「保持宽高比 / 适应」显示。
+        // 原版枪图标是 16×16 正方形，所有图标槽也都是正方形，所以原版直接拉伸没问题；
+        // 本模组的爆炸狙击枪是 32×9 长条、M.A.D.M.A.N. 是 409×321 横图，不设 preserveAspect 会被压扁成糊块。
+        // 以后新增武器仍然沿用同一套入口（选枪菜单 InjectOneWeapon + LoadoutInitializer.gunIcon / GunEvoUI.icon 全局补丁），
+        // 只要武器图标走这里的 ApplyWeaponIconFit，就不用再一处一处单独改。
+        internal static void ApplyWeaponIconFit(Image image, Sprite icon = null)
+        {
+            if (image == null) return;
+            if (icon != null) image.sprite = icon;
+            image.type = Image.Type.Simple;   // Simple 模式才由 preserveAspect 控制等比缩放适应
+            image.preserveAspect = true;      // 在图标槽内等比缩放居中，不拉伸变形
         }
 
         // ====================================================================================
@@ -1319,9 +1350,9 @@ namespace LMaxWeapons
                     if (icon != null) loadoutImg.sprite = icon;
                     loadoutImg.color = Color.white;
                     // 选枪格子的 RectTransform 是正方形，非正方形枪图直接拉伸会被压变形糊成一片；
-                    // type = Simple + preserveAspect = true 即 UI 的「保持宽高比 / 适应」：在格子内等比缩放居中显示，不再拉伸变形
-                    loadoutImg.type = Image.Type.Simple;
-                    loadoutImg.preserveAspect = true;
+                    // 统一走 ApplyWeaponIconFit（Simple + preserveAspect = true，保持宽高比 / 适应）
+                    WeaponsPlugin.ApplyWeaponIconFit(loadoutImg, icon);
+                    loadoutImg.color = Color.white;
                 }
             }
 
@@ -1726,6 +1757,37 @@ namespace LMaxWeapons
             {
                 Debug.LogWarning("[LMaxWeapons] GunLoadTemplatePatch.Postfix failed: " + e);
             }
+        }
+    }
+
+    // 补丁 8（1.1.18）：战斗 / 死亡结算页面左上角装备栏里的武器图标。
+    // 原版 LoadoutInitializer.Start 把 Loadout.GunSelection.icon 赋给私有 Image gunIcon 后就不管了，
+    // 而且 prefab 里该 Image 的 preserveAspect 是关的：原版 16×16 正方形枪图标没问题，本模组的 32×9 长条贴图会被压成方块糊成一块。
+    // 后置拿到同一个 gunIcon，套统一 ApplyWeaponIconFit（Simple + preserveAspect=true），以后新增武器无需改动这里。
+    internal static class LoadoutIconFitPatch
+    {
+        static readonly AccessTools.FieldRef<LoadoutInitializer, Image> GunIconRef =
+            AccessTools.FieldRefAccess<LoadoutInitializer, Image>("gunIcon");
+
+        public static void Postfix(LoadoutInitializer __instance)
+        {
+            try { WeaponsPlugin.ApplyWeaponIconFit(GunIconRef(__instance)); }
+            catch (Exception e) { Debug.LogWarning("[LMaxWeapons] LoadoutIconFitPatch failed: " + e); }
+        }
+    }
+
+    // 补丁 9（1.1.18）：20 级枪械进化选择界面的进化图标同理。
+    // 原版 GunEvoUI.SetProperties 直接 icon.sprite = data.icon，而本模组的 3 个进化图标复用武器长条贴图，
+    // 在正方形槽位里同样会被拉伸；后置统一套 ApplyWeaponIconFit，以后新增武器的进化图标自动适配。
+    internal static class GunEvoIconFitPatch
+    {
+        static readonly AccessTools.FieldRef<GunEvoUI, Image> IconRef =
+            AccessTools.FieldRefAccess<GunEvoUI, Image>("icon");
+
+        public static void Postfix(GunEvoUI __instance)
+        {
+            try { WeaponsPlugin.ApplyWeaponIconFit(IconRef(__instance)); }
+            catch (Exception e) { Debug.LogWarning("[LMaxWeapons] GunEvoIconFitPatch failed: " + e); }
         }
     }
 

@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.17）
+# LMax Weapons（LMax 的武器 · 1.1.18）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -15,7 +15,7 @@
 | 弹速 | 初始同原版十字弩（运行时抄 `CrossbowData.projectileSpeed`，不写死） |
 | 散布 / 不精准 | 0 / 0（指哪打哪） |
 | 子弹外形 | 「尾部更长的菱形」（风筝形）：128×48 贴图，最宽处靠前 64%，尾段约 81px、头段约 46px；长度与原版圆形子弹直径一致（0.2 世界单位） |
-| 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，16 PPU = 每像素 1/16 世界单位，和原版 16×16 @16PPU 枪贴图的像素大小一致 → 2.0×0.5625 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 1.5, 0.1875）给 `Firepoint`；选枪格子用 `type = Simple` + `preserveAspect = true` 保持宽高比适应居中显示 |
+| 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，16 PPU = 每像素 1/16 世界单位，和原版 16×16 @16PPU 枪贴图的像素大小一致 → 2.0×0.5625 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 1.5, 0.1875）给 `Firepoint`；选枪格子、战斗/死亡结算左上角装备栏、进化选择界面全部走统一 `ApplyWeaponIconFit`（`Simple` + `preserveAspect = true`）保持宽高比适应居中显示 |
 | 解锁价格 | 5000 点（走原版 `Unlockable` 解锁流程，点击 Unlock 按钮真实扣 5000 点并写入存档） |
 
 ## 武器二：M.A.D.M.A.N.
@@ -37,7 +37,7 @@
 | 节点数量 | 先按覆盖圆周所需最少点数精确计算并向上取整（宁可重叠不漏缝）；每 +1 扩散使基础点数 +1%（`MadmanSpreadNodeBonusPerPoint = 0.01`），负扩散不减少 |
 | 每发弹丸数量 | 每多 1 发弹丸多生成 1 道波；第 i 道波延后 `(i - 1) × 0.3 秒 × (实际圈间隔 / 0.2)` 发射（基准 0.3 秒，同样吃 FireRate 缩放），同一开火点出发，各波独立结算伤害并各自每圈播一次音效 |
 | 原版爆炸碰撞半径 | 1.0 世界单位（`PF_GrenadeExplosion` 的 `CircleCollider2D.radius`） |
-| 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 上的 `Animator` 保留组件但清空 `runtimeAnimatorController` 并禁用（防止开火动画换回榴弹发射器帧；同时保证 `Gun.LoadGun` 仍能靠 Animator 把枪身收进 `gunSprites`）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子同狙击枪用 `preserveAspect = true` 保持宽高比适应 |
+| 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 上的 `Animator` 保留组件但清空 `runtimeAnimatorController` 并禁用（防止开火动画换回榴弹发射器帧；同时保证 `Gun.LoadGun` 仍能靠 Animator 把枪身收进 `gunSprites`）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子、战斗/死亡结算左上角装备栏、进化选择界面同狙击枪用 `ApplyWeaponIconFit`（`Simple` + `preserveAspect = true`）保持宽高比适应 |
 | 开火音效 | 左键开火时播放 `Assets/MadmanGunshot.wav`（22050Hz / 16bit / 单声道 PCM，≈3.98 秒，嵌入 DLL）：运行时解析 WAV 生成 AudioClip，克隆原版榴弹发射器枪声的 `SoundEffectSO`（沿用其音量 / pitch 配置）只替换 clips，赋给 `gun.gunshotSFX` |
 | 换弹音效 | 换弹期间播放 `Assets/MadmanReload.wav`（22050Hz / 16bit / 单声道 PCM，≈4.34 秒，嵌入 DLL）：赋给 `gun.reloadSFXOverride` 替换原版换弹开始声（音量 / pitch 进换弹前从玩家 `reloadStartSFX` 同步）；正常换弹完成（`Ammo.Reload` 已调用）时不截断、让整段音效自然播完；中途被打断（开火 / 禁用打断，未走到 `Ammo.Reload`）时`ReloadState.Exit` 立即 Stop |
 | 进化 | 高爆载荷（伤害 +50%）、速装机构（换弹 +50%）、扩容弹仓（弹匣 +1） |
@@ -93,7 +93,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.17） |
+| `LMaxWeapons.dll` | 模组本体（1.1.18） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -132,6 +132,9 @@
 
 ## Changelog
 
+- **1.1.18**：修复爆炸狙击枪在死亡结算页面左上角装备栏里的图标被拉成方块糊成一块。
+  - 根因：原版 `LoadoutInitializer.Start` 直接把 `Loadout.GunSelection.icon` 赋给左上角装备栏的 `gunIcon` Image，没有设 `preserveAspect`（原版 16×16 正方形枪图标看不出来）；本模组爆炸狙击枪贴图是 32×9 长条、M.A.D.M.A.N. 是 409×321 横图，被压进正方形槽位拉伸变形。
+  - 修复：抽出统一方法 `WeaponsPlugin.ApplyWeaponIconFit(Image image, Sprite icon = null)`（`type = Image.Type.Simple` + `preserveAspect = true`，即 UI 的「保持宽高比 / 适应」）。三处图标入口全部复用它：`InjectOneWeapon` 选枪格子、`LoadoutIconFitPatch`（Harmony 后置 `LoadoutInitializer.Start` 给 `gunIcon` 套用）、`GunEvoIconFitPatch`（Harmony 后置 `GunEvoUI.SetProperties` 给进化图标套用）；全局补丁对所有枪生效，以后新增武器不用再单独写适配代码。版本号升到 1.1.18。
 - **1.1.17**：修复新枪枪身精灵不在 `Gun.gunSprites` 里（虚无符文附魔光效只染准星不染枪身，`SetVisible` 也管不到新枪）。
   - 根因：`BuildSniperModel` / `BuildMadmanModel` 之前直接 `Destroy` 模型上的 `Animator`；原版 `Gun.LoadGun` 只遍历 `gunAnimators`（`Animator` 列表）再收集其子物体里的 `SpriteRenderer`，没有 Animator 时 `gunSprites` 为空。
   - 修复：两处都改为保留 `Animator` 组件，只把 `runtimeAnimatorController = null` 并 `anim.enabled = false`——开火动画仍不会把贴图换回原版帧，同时 `Gun.LoadGun` 能正常把枪身 `SpriteRenderer` 收进 `gunSprites`（`LMaxOptimizationsAndFixes` 的虚无附魔光效与 `Gun.SetVisible` 都恢复生效）；版本号升到 1.1.17。
