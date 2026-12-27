@@ -1,8 +1,8 @@
-# LMax Codex（1.4.4）· 升级图鉴
+# LMax Codex（1.5.0）· 升级图鉴
 
 原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
-1.3.0 起图鉴共三页、**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）：第 1 页是全部词条的升级图鉴；**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序）；**第 3 页「角色专属」**列出所有角色的**特性描述**（`CharacterData.description`，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）＋该角色的**专属词条**（`exclusivePowerups`，与第 1 页「角色专属」分组同源）；第 2、3 页每行右侧同样显示**选择次数**和**叠层 + 计数**。
+1.3.0 起图鉴改为**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）。1.5.0 起共**四页**：第 1 页是全部词条（仅通用池 + 恶魔交易）；**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序）；**第 3 页「角色专属」**列出所有角色的**特性描述**（`CharacterData.description`，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）＋该角色的**专属词条**（`exclusivePowerups`，角色专属统一在此页列出，第 1 页不再重复）；**第 4 页「武器进化路线」**列出全部武器（原版 11 把 + 模组追加枪，如 LMaxWeapons 的爆炸狙击枪、M.A.D.M.A.N.）的基础数值/描述与各自的进化分支（图标 + 进化名 + 进化效果）。第 1、2、3 页每行右侧同样显示**选择次数**和**叠层 + 计数**。
 
 1.1.1 起，图鉴每行右边多了两列（**局内实时，给无尽模式长局看的**）：**选择次数**（这一局选了几次）和**叠层 + 计数**（只给业力/圣恩这类带计数器的可叠层词条，显示本局叠层数和距下次触发的进度，比如 `叠层 2  433/500`）。不在局内时两列都显示 `—`。
 
@@ -16,7 +16,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.4.4：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 三页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`） |
+| `LMaxCodex.dll` | 模组本体 1.5.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 四页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」、第 4 页「武器进化路线」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`）+ 页面缓存/隐藏预热/技能页增量追加（打开图鉴、翻页不再重建整页） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
 | `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
@@ -25,6 +25,17 @@
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.5.0（相对 1.4.4）改了什么
+
+- **新增第 4 页「武器进化路线」**：从标题场景 `flanne.UI.GunMenu.dataUIs` 按选枪菜单顺序缓存全部 `GunData`（`CodexData.AllWeapons`，含 LMaxWeapons 注入的爆炸狙击枪与 M.A.D.M.A.N.；拿不到菜单时退回扫描已加载 `GunData` 资产排序兜底），在 `GunSelectState.Enter` 后置（`WeaponCachePatch`）和标题菜单就绪时刷新。每把基础武器一行（42×42 图标 + 名称 + 伤害/间隔/弹匣/装填/弹丸/穿透/弹速摘要 + 游戏内描述），下方缩进 26px 铺它的全部 `gunEvolutions`（30×30 图标 + 进化名 + `evo.description`，含自动拼接的数值变化），2px 竖线把分支连成树；没有进化的武器显示「（暂无进化路线）」。当前共 13 把武器 / 39 条进化路线
+- **第 1 页删掉「角色专属」分组**：`CodexData.Collect()` 只收通用池 + 恶魔交易（角色专属统一在第 3 页），第 1 页提示同步更新
+- **性能：按页缓存 + 数据版本失效**：`CodexPage` 首次构建后保留整套 TMP 文本/图标，`PoolVersion` / `CharactersVersion` / `WeaponsVersion` 只有在数据引用真正变化时才递增（`SetPools` / `SameReferences` 比较）；`EnsurePage` 命中缓存直接复用，不再每次开图鉴都销毁重建全部页面
+- **常驻 Canvas**：`LMaxCodexCanvas` 改为 `DontDestroyOnLoad`，跨标题/战斗场景复用同一套已预热页面，不再在进局后首次打开时整套重建
+- **右侧动态两列与静态行解耦**：`AddEntryRow` 创建行时只建文本引用并登记 `CodexRowView`（缓存 key/阈值），由 `UpdatePageRowStats` 统一刷新：`CodexRun.Sync()` 一次、`CountNoSync` 取次数、只有存在「已选过且带计数器」的词条时才用 `CodexStats.BuildLiveMap` 建一次 key→活拷贝字典（原每行 `FindEquippedLive` 反射扫描是 O(N²)）；值没变不赋 text
+- **第 2 页「本局技能」同局增量追加**：新开一局（`CodexRun.Generation` 递增）或换角色才整页重铺；同局每拿一个技能由 `PickCounterPatch` Postfix 触发 `PrewarmPageHidden(1)` 只从 `ContentY` 往后追加新行、原地改标题里的技能数量；0 技能提示行拿到第一个技能后隐藏
+- **隐藏预热**：`BeginHiddenWork` 把 Canvas 短暂激活但 `CanvasGroup.alpha=0` + 不可交互 + 不挡射线，铺完立刻关闭；标题主菜单注入按钮后 `OnTitleMenuReady` 逐帧调用 `PrewarmAllRoutine` 预热 4 页，进局池就绪、选人、选枪、开局、拿技能时各自隐藏预热对应页，把首次构建开销挪到玩家看菜单/选枪时，按 F1 或点「升级图鉴」只做版本比较 + 刷新文字
+- 修正第 4 页进化行误把 `GunEvolution.gunData`（原版数据里它指向所属基础武器，不是进化后的新枪体）显示成「→ 枪体名」造成「暴击之威 → 左轮手枪」的误解，已去掉该后缀
 
 ## 1.4.4（相对 1.4.3）改了什么
 

@@ -18,14 +18,16 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.4.4")]
+    [BepInPlugin(GUID, "LMax Codex", "1.5.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.4.4";
+        public const string Version = "1.5.0";
+        internal static CodexPlugin Instance;
 
         internal void Awake()
         {
+            Instance = this;
             new Harmony(GUID).PatchAll();
             CodexUI.EnsureCursorLayer();   // 常驻准星层：不随图鉴开关，始终压在最上层（含 ESC 暂停菜单）
             Logger.LogMessage("[LMaxCodex] Awake — 升级图鉴 armed");
@@ -37,7 +39,7 @@ namespace LMaxCodex
             var kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb == null) return;
             if (kb.f1Key.wasPressedThisFrame) CodexUI.Toggle();
-            // 图鉴开着时：← → 横向翻页（第 1 页升级图鉴 ↔ 第 2 页本局技能）
+            // 图鉴开着时：← → 横向翻页（第 1 页升级图鉴 / 第 2 页本局技能 / 第 3 页角色专属 / 第 4 页武器进化路线）
             if (CodexUI.Visible)
             {
                 if (kb.leftArrowKey.wasPressedThisFrame) CodexUI.PrevPage();
@@ -59,7 +61,25 @@ namespace LMaxCodex
         internal static PowerupPoolProfile MainProfile;   // 首次进局由 InitPowerupPool 捕获
         internal static PowerupPoolProfile DevilProfile;
         internal static bool PoolCached => MainProfile != null;
+        // 数据版本号：只有数据真正变化才递增，缓存页面据此判断要不要重铺（避免每次开图鉴全量重建）
+        internal static int PoolVersion;
+        internal static int CharactersVersion;
+        internal static int WeaponsVersion;
         internal static List<CharacterData> AllCharacters = new List<CharacterData>();   // 标题选人界面缓存，局内第 3 页用
+        internal static List<GunData> AllWeapons = new List<GunData>();                 // 标题选枪界面缓存，第 4 页用
+        static readonly FieldInfo CharacterMenuDataUIsF =
+            AccessTools.Field(typeof(DataListMenu<CharacterData>), "dataUIs");
+        static readonly FieldInfo GunMenuDataUIsF =
+            AccessTools.Field(typeof(flanne.UI.GunMenu), "dataUIs");
+
+        // 进局时由 PowerupGenerator.InitPowerupPool 调用；只有池引用变化才升版本，重开一局同一套池不会触发第 1 页重铺
+        internal static void SetPools(PowerupPoolProfile main, PowerupPoolProfile devil)
+        {
+            if (ReferenceEquals(MainProfile, main) && ReferenceEquals(DevilProfile, devil)) return;
+            MainProfile = main;
+            DevilProfile = devil;
+            PoolVersion++;
+        }
 
         // 从标题场景 CharacterMenu 的活条目里缓存全部角色（CharacterData 自带 description 特性 + exclusivePowerups 专属词条）。
         // 局内 CharacterMenu 已随标题场景销毁，只能靠这份缓存；每次进选人界面 / 采图鉴时刷新一次。
@@ -68,10 +88,9 @@ namespace LMaxCodex
             try
             {
                 var cm = UnityEngine.Object.FindObjectOfType<flanne.UI.CharacterMenu>();
-                if (cm != null)
+                if (cm != null && CharacterMenuDataUIsF != null)
                 {
-                    var dataUIs = (List<DataUI<CharacterData>>)AccessTools
-                        .Field(typeof(DataListMenu<CharacterData>), "dataUIs").GetValue(cm);
+                    var dataUIs = CharacterMenuDataUIsF.GetValue(cm) as List<DataUI<CharacterData>>;
                     if (dataUIs != null)
                     {
                         var list = new List<CharacterData>();
@@ -81,12 +100,77 @@ namespace LMaxCodex
                             if (ch == null || list.Contains(ch)) continue;
                             list.Add(ch);
                         }
-                        if (list.Count > 0) AllCharacters = list;
+                        // 内容没变就不换引用、不升版本，第 3 页缓存继续用
+                        if (list.Count > 0 && !SameReferences(list, AllCharacters))
+                        {
+                            AllCharacters = list;
+                            CharactersVersion++;
+                        }
                     }
                 }
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] character cache failed: " + e); }
             return AllCharacters;
+        }
+
+        // 从标题场景 GunMenu 的活条目里按选枪菜单顺序缓存全部武器（含 LMaxWeapons 等模组追加的枪）。
+        // 标题场景没有 GunMenu 时（局内）保留已有缓存；缓存为空时退回扫描已加载的 GunData 资产按资产名排序兜底。
+        internal static List<GunData> CacheWeapons()
+        {
+            try
+            {
+                var gm = UnityEngine.Object.FindObjectOfType<flanne.UI.GunMenu>();
+                if (gm != null && GunMenuDataUIsF != null)
+                {
+                    var dataUIs = GunMenuDataUIsF.GetValue(gm) as List<DataUI<GunData>>;
+                    if (dataUIs != null)
+                    {
+                        var list = new List<GunData>();
+                        foreach (var d in dataUIs)
+                        {
+                            var g = d != null ? d.data : null;
+                            if (g == null || list.Contains(g)) continue;
+                            list.Add(g);
+                        }
+                        if (list.Count > 0 && !SameReferences(list, AllWeapons))
+                        {
+                            AllWeapons = list;
+                            WeaponsVersion++;
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] weapon cache failed: " + e); }
+
+            if (AllWeapons.Count == 0)
+            {
+                try
+                {
+                    var found = new List<GunData>();
+                    foreach (var g in Resources.FindObjectsOfTypeAll<GunData>())
+                    {
+                        if (g == null || g.gunEvolutions == null || g.gunEvolutions.Count == 0) continue;
+                        if (!found.Contains(g)) found.Add(g);
+                    }
+                    if (found.Count > 0)
+                    {
+                        // 兜底顺序固定按资产名英文序，保证不同场景/多次打开顺序一致
+                        found.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+                        AllWeapons = found;
+                        WeaponsVersion++;
+                    }
+                }
+                catch (Exception e) { Debug.LogWarning("[LMaxCodex] weapon fallback cache failed: " + e); }
+            }
+            return AllWeapons;
+        }
+
+        static bool SameReferences<T>(List<T> a, List<T> b) where T : class
+        {
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (!ReferenceEquals(a[i], b[i])) return false;
+            return true;
         }
 
         internal static List<CodexEntry> Collect()
@@ -98,21 +182,7 @@ namespace LMaxCodex
                 if (DevilProfile != null)
                     foreach (var p in DevilProfile.powerupPool) list.Add(new CodexEntry { Powerup = p, Source = "恶魔交易" });
             }
-            // 角色专属：标题场景从 CharacterMenu 活条目采并缓存；局内用缓存
-            try
-            {
-                var characters = CacheCharacters();
-                if (characters != null)
-                {
-                    foreach (var ch in characters)
-                    {
-                        if (ch == null || ch.exclusivePowerups == null) continue;
-                        foreach (var p in ch.exclusivePowerups.powerupPool)
-                            list.Add(new CodexEntry { Powerup = p, Source = ch.nameString + " 专属" });
-                    }
-                }
-            }
-            catch (Exception e) { Debug.LogWarning("[LMaxCodex] character pool collect failed: " + e); }
+            // 角色专属词条只在第 3 页「角色专属」里展示，第 1 页不再重复列出
             return list;
         }
 
@@ -123,7 +193,7 @@ namespace LMaxCodex
             sb.AppendLine("<size=140%><b>升 级 图 鉴</b></size>");
             sb.AppendLine($"<size=70%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>");
             if (!PoolCached)
-                sb.AppendLine("<color=#f5d6c1>（通用池与恶魔池将在你本会话第一次进局后自动补全；角色专属已就位）</color>");
+                sb.AppendLine("<color=#f5d6c1>（通用池与恶魔池将在你本会话第一次进局后自动补全）</color>");
             sb.AppendLine();
 
             var entries = Collect();
@@ -280,6 +350,21 @@ namespace LMaxCodex
             catch { }
             return null;
         }
+
+        // 一次刷新里把「key → 已装备活拷贝」建成字典，避免每行都重新扫一遍 _equippedPerks + 反射 KeyOf（O(N²) 变 O(N)）
+        internal static Dictionary<string, Powerup> BuildLiveMap(List<Powerup> equipped)
+        {
+            var map = new Dictionary<string, Powerup>();
+            if (equipped == null) return map;
+            for (int i = 0; i < equipped.Count; i++)
+            {
+                var p = equipped[i];
+                if (p == null) continue;
+                string key = KeyOf(p);
+                if (!string.IsNullOrEmpty(key) && !map.ContainsKey(key)) map[key] = p;
+            }
+            return map;
+        }
     }
 
     // 本局（单次运行，无尽模式也一样）的选词条次数：PlayerPerks.Equip(Powerup) 每调一次 +1
@@ -288,11 +373,14 @@ namespace LMaxCodex
     {
         static readonly Dictionary<string, int> counts = new Dictionary<string, int>();
         static PlayerPerks tracked;
+        // 每一局唯一编号：PlayerPerks.Start / 换 PlayerPerks 实例时递增；技能页据此判断是不是新一局（同局只增量追加）
+        internal static int Generation { get; private set; }
 
         internal static void BeginRun(PlayerPerks pp)
         {
             counts.Clear();
             tracked = pp;
+            Generation++;
         }
 
         internal static bool InRun
@@ -334,34 +422,66 @@ namespace LMaxCodex
             int c;
             return key != null && counts.TryGetValue(key, out c) ? c : 0;
         }
+
+        // 批量刷新 UI 时先 Sync 一次，再逐行调用这个无同步版本（避免每行都走一遍 PlayerController.Instance / Sync）
+        internal static int CountNoSync(string key)
+        {
+            int c;
+            return key != null && counts.TryGetValue(key, out c) ? c : 0;
+        }
     }
 
     // 一页图鉴：各自独立的 ScrollRect + content，横向并排放在同一个裁剪容器里
+    // 每页内容构建一次后缓存（StaticVersion 记录对应的数据版本），开图鉴/翻页只复用，不销毁重建
     internal sealed class CodexPage
     {
         internal RectTransform Root;      // ScrollRect 所在（也负责横向位置：i*PageW - 偏移）
         internal ScrollRect Scroll;
         internal RectTransform Content;   // 行容器
         internal float RowW;
+        internal bool HasContent;         // 是否已经铺过内容（StaticVersion=-1 也能和未构建区分）
+        internal int StaticVersion = -1;  // 静态数据版本（第 1/3/4 页：池/角色/武器版本）
+        internal float ContentY;          // 当前内容底部 y（增量追加新行时从这里继续铺）
+        // 第 2 页「本局技能」的缓存/增量追加状态
+        internal int SkillsRunGeneration = -1;   // 已铺内容对应的局（CodexRun.Generation；-1=不在局内）
+        internal int SkillsBuiltCount;           // 已铺出来的已装备技能数量
+        internal TMP_Text SkillsHeaderText;      // 「本局角色：… 已获得 N 个技能」这一行，数量变化时原地改字
+        internal string SkillsCharName;
+        internal GameObject SkillsEmptyNote;     // 「这一局还没选过升级技能」提示行（拿到第一个技能后隐藏）
+        // 本页里所有带右侧计数的词条行（第 1/2/3 页共用），刷新时只改这两列文字
+        internal readonly List<CodexRowView> Rows = new List<CodexRowView>();
+    }
+
+    // 词条行的动态计数视图：静态文本建一次，之后开图鉴/拿技能只更新「选择次数 / 叠层·计数」两列
+    internal sealed class CodexRowView
+    {
+        internal Powerup Powerup;
+        internal string Key;            // CodexStats.KeyOf 结果，构建时算一次
+        internal string Counter;        // 带计数器词条的静态阈值（如 0/500）；没有计数器为 null
+        internal TMP_Text PicksText;    // 选择次数列
+        internal TMP_Text StacksText;   // 叠层·计数列（仅 Counter != null 时创建）
+        internal bool LastInRun;        // 上次刷新时是否在局内
+        internal int LastPicks = -1;    // 上次刷新的选择次数
+        internal string LastLive;       // 上次刷新的实时计数文本
     }
 
     internal static class CodexUI
     {
         internal static GameObject CanvasGo;
         internal static GameObject CursorCanvasGo;   // 常驻准星层（独立 Overlay Canvas，不随图鉴开关）
-        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）
+        internal static CanvasGroup CanvasGroup;     // 隐藏预热时把整层透明度压 0 且屏蔽输入
+        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）｜ [3] 武器进化路线
         internal static RectTransform PagesClip;
         internal static TMP_Text PageLabel;
         internal static float PageW;
-        internal static int CurrentPage;        // 0 或 1
+        internal static int CurrentPage;        // 0..3
         internal static float CurrentOffset;    // 当前横向偏移（= 当前页 * PageW，动画途中是中间值）
         internal static PageSlide Slider;
         internal static ClipRefresher Clipper;   // 内容重建后补刷裁剪的渲染前回调
         internal static TMP_FontAsset Font;
         internal static bool Visible;
         internal static string ExportedNote;
-
-        // 横向翻页动画：把两页的 x 从 From 平滑（easeOutCubic）滑到 To
+        // 横向翻页动画：把各页的 x 从 From 平滑（easeOutCubic）滑到 To
         internal sealed class PageSlide : MonoBehaviour
         {
             public float From;
@@ -396,7 +516,7 @@ namespace LMaxCodex
         // 内容重建后的「补裁一次」：
         // CanvasUpdateRegistry.PerformUpdate 的顺序是【先 ClipperRegistry.Cull()（RectMask2D 在这里给各 CanvasRenderer
         // SetClipRect/EnableRectClipping）→ 再跑 Graphic.Rebuild（TMP 在这里重建网格/材质）】。
-        // 刚被 FillPage 新建出来的 TMP 文字头一两帧正好赶上重建，本帧的矩形裁剪对它们不生效，
+        // 刚被页面构建函数（EnsurePage 等）新建出来的 TMP 文字头一两帧正好赶上重建，本帧的矩形裁剪对它们不生效，
         // 于是翻页/开窗时会先看到新页文字整段露在窗体左右外侧，随后才被裁掉（用户报的「先露出来再滑进去」）。
         // 这里挂 Canvas.willRenderCanvases：订阅晚于 uGUI 与 TMP，回调在所有重建之后、真正渲染之前，
         // 每次 Kick 之后的几帧里重新强制 pagesClip 刷一遍裁剪，让该帧渲染时裁剪已经生效。
@@ -566,22 +686,46 @@ namespace LMaxCodex
             {
                 if (CanvasGo == null) Build();
                 Visible = !Visible;
-                CanvasGo.SetActive(Visible);
-                if (Visible) RefreshAll();
+                if (Visible)
+                {
+                    // 恢复显示：预热时 CanvasGroup 被压成透明/屏蔽输入，这里全部恢复
+                    if (CanvasGroup != null)
+                    {
+                        CanvasGroup.alpha = 1f;
+                        CanvasGroup.interactable = true;
+                        CanvasGroup.blocksRaycasts = true;
+                    }
+                    CanvasGo.SetActive(true);
+                    // 只刷新当前页的动态计数（选择次数/叠层）；静态内容已缓存，不再每次开图鉴全量重建全部页面
+                    if (Slider != null) Slider.Playing = false;
+                    EnsurePage(CurrentPage);
+                    UpdatePageRowStats(Pages[CurrentPage]);
+                    if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
+                    ApplyPageOffset(CurrentPage * PageW);
+                    if (Clipper != null) Clipper.Kick(ClipKickFrames);
+                }
+                else
+                {
+                    if (Slider != null) Slider.Playing = false;
+                    CanvasGo.SetActive(false);
+                }
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] codex toggle failed: " + e); }
         }
 
         static void Build()
         {
-            Font = GetSceneFont();
+            // 字体只在第一次建 Canvas 时取一次；Canvas 设为 DontDestroyOnLoad 后跨场景复用，不再进一次战斗重建整套 UI
+            if (Font == null) Font = GetSceneFont();
             float sw = Screen.width, sh = Screen.height;
             float W = sw * 0.62f, H = sh * 0.88f;
 
             CanvasGo = new GameObject("LMaxCodexCanvas", typeof(Canvas), typeof(GraphicRaycaster));
+            UnityEngine.Object.DontDestroyOnLoad(CanvasGo);   // 跨标题/战斗场景常驻，预热好的页面缓存一并保留
             var cv = CanvasGo.GetComponent<Canvas>();
             cv.renderMode = RenderMode.ScreenSpaceOverlay;
             cv.sortingOrder = 32760; // 压过游戏所有 UI 层
+            CanvasGroup = CanvasGo.AddComponent<CanvasGroup>();   // 隐藏预热用：alpha=0 + 屏蔽射线，用户看不到也点不到
             CanvasGo.SetActive(false);
             var cvRt = CanvasGo.GetComponent<RectTransform>();
             cvRt.sizeDelta = new Vector2(sw, sh);
@@ -612,7 +756,7 @@ namespace LMaxCodex
             var prevBtn = MakeButton("prevPage", win.transform, new Rect(midX - 170, 6, 104, 36), "◀ 上一页", font: Font);
             prevBtn.onClick.AddListener(PrevPage);
             PageLabel = MakeText("pageLabel", win.transform, Font, 18, new Rect(midX - 56, 6, 112, 36), TextAlignmentOptions.Center);
-            PageLabel.text = "1 / 3";
+            PageLabel.text = "1 / 4";
             var nextBtn = MakeButton("nextPage", win.transform, new Rect(midX + 66, 6, 104, 36), "下一页 ▶", font: Font);
             nextBtn.onClick.AddListener(NextPage);
 
@@ -621,7 +765,7 @@ namespace LMaxCodex
             // 渲染前补刷裁剪的回调器（同样挂在 Canvas 上，随窗口开关启停）
             Clipper = CanvasGo.AddComponent<ClipRefresher>();
 
-            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排三页，超出部分裁掉。
+            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排四页，超出部分裁掉。
             // 注意：只在这里挂唯一一个 RectMask2D（整棵翻页区共用这一个裁剪器）；
             // 之前在每页 viewport 上还各挂了一个 RectMask2D（嵌套裁剪），翻页时文字被内层 mask 认领，
             // 外层 pagesClip 的 mask 裁不到它们，导致相邻页文字会先露在窗体左右两侧再滑进来。
@@ -629,7 +773,7 @@ namespace LMaxCodex
             var clip = NewRect("pagesClip", win.transform, new Rect(8, 52, PageW, H - 64));
             clip.gameObject.AddComponent<RectMask2D>();
             PagesClip = clip;
-            Pages = new CodexPage[3];
+            Pages = new CodexPage[4];
             for (int i = 0; i < Pages.Length; i++) Pages[i] = BuildPage(i, H - 64f);
             CurrentPage = 0;
             ApplyPageOffset(0f);
@@ -671,7 +815,7 @@ namespace LMaxCodex
             vpImg.color = new Color(0f, 0f, 0f, 0f);
             vpImg.raycastTarget = true;
 
-            // content：顶左锚，行由 FillPage 逐条铺（含图标），高度手填
+            // content：顶左锚，行由各页构建函数（EnsurePage 分派）逐条铺（含图标），高度手填
             var content = NewRect("content", viewport, new Rect(0, 0, PageW, 0));
             var sr = root.gameObject.AddComponent<ScrollRect>();
             sr.viewport = viewport;
@@ -683,7 +827,7 @@ namespace LMaxCodex
             return new CodexPage { Root = root, Scroll = sr, Content = content, RowW = PageW - 8f };
         }
 
-        // 把两页的横向位置按统一偏移摆好：page[i].x = i*PageW - offset
+        // 把四页的横向位置按统一偏移摆好：page[i].x = i*PageW - offset
         internal static void ApplyPageOffset(float offset)
         {
             CurrentOffset = offset;
@@ -698,7 +842,7 @@ namespace LMaxCodex
         internal static void PrevPage() { SwitchTo(CurrentPage - 1); }
         internal static void NextPage() { SwitchTo(CurrentPage + 1); }
 
-        // 翻到指定页：刷新该页内容 + 横向滑过去
+        // 翻到指定页：确保该页内容已构建（命中缓存则 O(1)）+ 刷新右侧动态计数 + 横向滑过去
         internal static void SwitchTo(int idx)
         {
             if (Pages == null) return;
@@ -706,40 +850,153 @@ namespace LMaxCodex
             if (idx == CurrentPage) return;
             CurrentPage = idx;
             if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
-            FillPage(idx);
+            EnsurePage(idx);
+            UpdatePageRowStats(Pages[idx]);
             float target = idx * PageW;
             if (Slider != null) Slider.Play(CurrentOffset, target);
             else ApplyPageOffset(target);
-            // 新页文字刚建出来这几帧还没被 RectMask2D 真正裁上（见 ClipRefresher 注释），请它在渲染前补刷裁剪
+            // 新页首次构建/重铺的 TMP 文字这几帧还没被 RectMask2D 真正裁上（见 ClipRefresher 注释），请它在渲染前补刷裁剪
             if (Clipper != null) Clipper.Kick(ClipKickFrames);
         }
 
         // 每次内容重建 / 开始翻页后，需要渲染前补刷裁剪的帧数（实测新建 TMP 文字约 2 帧后裁剪才稳定，留点余量）
         const int ClipKickFrames = 6;
 
-        // 打开窗口时把两页都重铺一遍，并直接归位到当前页（不播翻页动画）
-        static void RefreshAll()
+        // ============ 页面缓存 / 隐藏预热 ============
+        // 目标：开图鉴、翻页时不出现「销毁重建整页 TMP」的卡顿。
+        // 做法：每页只构建一次，静态数据版本没变就直接复用；隐藏时把需要重铺的页面提前铺好（alpha=0 + 屏蔽输入）。
+        // TMP 的 preferredHeight 走纯字体排版计算，不依赖 Canvas 是否可见；但为了让 Sprite/TMP 组件正常 OnEnable，
+        // 预热时短暂激活 Canvas 并把 CanvasGroup 压成透明、不可交互，铺完立刻关掉。
+
+        // 清空某一页的已建内容 + 所有缓存状态（只在数据版本变化/新一局/导出重铺时调用）
+        static void ClearPage(CodexPage page)
         {
-            if (Pages == null) return;
-            // 关窗时如果翻页动画还没播完，先掐掉，避免下次开窗又从头滑一遍
-            if (Slider != null) Slider.Playing = false;
-            for (int i = 0; i < Pages.Length; i++) FillPage(i);
-            if (PageLabel != null) PageLabel.text = (CurrentPage + 1) + " / " + Pages.Length;
-            ApplyPageOffset(CurrentPage * PageW);
-            // 刚铺出来的三页文字同样要补刷裁剪，避免开窗那几帧右侧关着的页漏字
-            if (Clipper != null) Clipper.Kick(ClipKickFrames);
+            for (int i = page.Content.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(page.Content.GetChild(i).gameObject);
+            page.Rows.Clear();
+            page.HasContent = false;
+            page.StaticVersion = -1;
+            page.ContentY = 0f;
+            page.SkillsRunGeneration = -1;
+            page.SkillsBuiltCount = 0;
+            page.SkillsHeaderText = null;
+            page.SkillsCharName = null;
+            page.SkillsEmptyNote = null;
+            page.Content.sizeDelta = new Vector2(page.Content.sizeDelta.x, 0f);
         }
 
-        // 重铺某一页：先清空该页的 content，再按页号分派
-        static void FillPage(int idx)
+        static void SetPageContentHeight(CodexPage page, float y)
+        {
+            page.ContentY = y;
+            page.Content.sizeDelta = new Vector2(page.Content.sizeDelta.x, y + 8f);
+        }
+
+        // 隐藏预热：把 Canvas 临时激活但整层透明 + 屏蔽输入，铺完恢复隐藏。
+        // 如果当前本来就可见（用户正开着图鉴），直接原地构建，不做透明处理。
+        static bool BeginHiddenWork()
+        {
+            if (CanvasGo == null || Pages == null || Visible) return false;
+            if (CanvasGroup != null)
+            {
+                CanvasGroup.alpha = 0f;
+                CanvasGroup.interactable = false;
+                CanvasGroup.blocksRaycasts = false;
+            }
+            if (!CanvasGo.activeSelf) CanvasGo.SetActive(true);
+            return true;
+        }
+
+        static void EndHiddenWork(bool activated)
+        {
+            if (!activated || Visible || CanvasGo == null) return;
+            CanvasGo.SetActive(false);
+        }
+
+        // 在后台（图鉴关闭时）预热某一页；已经在缓存里的页面调用它只会做一次版本比较，几乎零开销
+        internal static void PrewarmPageHidden(int idx)
+        {
+            try
+            {
+                if (CanvasGo == null || Pages == null || idx < 0 || idx >= Pages.Length) return;
+                bool activated = BeginHiddenWork();
+                try
+                {
+                    EnsurePage(idx);
+                    UpdatePageRowStats(Pages[idx]);
+                    // 用户正开着图鉴且这一页刚追加/重铺了 TMP：补刷几帧裁剪，避免新文字短暂越过翻页裁剪区
+                    if (Visible && Clipper != null) Clipper.Kick(ClipKickFrames);
+                }
+                finally { EndHiddenWork(activated); }
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] prewarm page " + idx + " failed: " + e); }
+        }
+
+        // 确保某一页内容与当前数据版本一致（缓存复用 / 失效重铺）
+        static void EnsurePage(int idx)
         {
             if (Pages == null || idx < 0 || idx >= Pages.Length) return;
             var page = Pages[idx];
-            for (int i = page.Content.childCount - 1; i >= 0; i--)
-                UnityEngine.Object.Destroy(page.Content.GetChild(i).gameObject);
+            if (idx == 0)
+            {
+                // 第 1 页：只包含通用池 + 恶魔交易（角色专属统一在第 3 页）；导出提示出现时也需要重铺一次
+                bool needRebuild = !page.HasContent || page.StaticVersion != CodexData.PoolVersion || ExportedNote != null;
+                if (!needRebuild) return;
+                ClearPage(page);
+                float y = FillCodexPage(page, 8f);
+                SetPageContentHeight(page, y);
+                page.StaticVersion = CodexData.PoolVersion;
+                page.HasContent = true;
+            }
+            else if (idx == 1)
+            {
+                EnsureSkillsPage(page);
+            }
+            else if (idx == 2)
+            {
+                // 第 3 页：角色特性 + 专属词条（静态，角色缓存变化才重铺）
+                int ver = CodexData.CharactersVersion;
+                if (page.HasContent && page.StaticVersion == ver) return;
+                ClearPage(page);
+                float y = FillExclusivePage(page, 8f);
+                SetPageContentHeight(page, y);
+                page.StaticVersion = ver;
+                page.HasContent = true;
+            }
+            else
+            {
+                // 第 4 页：全部武器的进化路线（静态，武器缓存变化才重铺）
+                if (CodexData.AllWeapons == null || CodexData.AllWeapons.Count == 0) CodexData.CacheWeapons();
+                int ver = CodexData.WeaponsVersion;
+                if (page.HasContent && page.StaticVersion == ver) return;
+                ClearPage(page);
+                float y = FillWeaponsPage(page, 8f);
+                SetPageContentHeight(page, y);
+                page.StaticVersion = ver;
+                page.HasContent = true;
+            }
+        }
 
-            float y = idx == 0 ? FillCodexPage(page, 8f) : idx == 1 ? FillSkillsPage(page, 8f) : FillExclusivePage(page, 8f);
-            page.Content.sizeDelta = new Vector2(page.Content.sizeDelta.x, y + 8);
+        // 标题主菜单按钮注入完成后调用：建立常驻 Canvas 并逐帧预热各页（把构建耗时挪到玩家看菜单时，打开图鉴瞬间无感）
+        internal static void OnTitleMenuReady()
+        {
+            try
+            {
+                if (CanvasGo == null) Build();
+                CodexData.CacheCharacters();
+                CodexData.CacheWeapons();
+                if (CodexPlugin.Instance != null) CodexPlugin.Instance.StartCoroutine(PrewarmAllRoutine());
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] title prewarm setup failed: " + e); }
+        }
+
+        // 每帧只预铺一页，避免同一帧连续构建多页造成掉帧
+        static System.Collections.IEnumerator PrewarmAllRoutine()
+        {
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                PrewarmPageHidden(i);
+                yield return null;
+            }
         }
 
         // 第 1 页：逐条目铺行，每行＝图标（Powerup.icon 直取）＋名称/前置/描述
@@ -752,9 +1009,9 @@ namespace LMaxCodex
             }
             y = AddTextRow(page, $"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
             y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
-            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」（← → 或顶栏按钮）</color></size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」「武器进化路线」（← → 或顶栏按钮）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
-                y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全；角色专属已就位）</color>", y, 8f);
+                y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全）</color>", y, 8f);
 
             var entries = CodexData.Collect();
             string lastSource = null;
@@ -774,35 +1031,103 @@ namespace LMaxCodex
         }
 
         // 第 2 页（局内）：本局人物已获得的技能（PlayerPerks._equippedPerks 的活拷贝，按获得顺序），
-        // 右侧两列沿用第 1 页：本局选择次数 + 可叠层词条的叠层数/距下次触发计数
-        static float FillSkillsPage(CodexPage page, float y)
+        // 右侧两列沿用第 1 页：本局选择次数 + 可叠层词条的叠层数/距下次触发计数。
+        // 性能：同一局内页面只建一次，每拿一个新技能由 Equip 后置补丁触发「只追加新行」；新开一局/换了本局角色才整页重铺。
+        static void EnsureSkillsPage(CodexPage page)
         {
+            CodexRun.Sync();
+            bool inRun = CodexRun.InRun;
+            int gen = inRun ? CodexRun.Generation : -1;
+            List<Powerup> equipped = inRun ? CodexStats.EquippedList() : null;
+            var pc = PlayerController.Instance;
+            string charName = (inRun && pc != null && pc.loadedCharacter != null) ? pc.loadedCharacter.nameString : "?";
+            bool needRebuild = !page.HasContent
+                || page.SkillsRunGeneration != gen
+                || (inRun && (equipped.Count < page.SkillsBuiltCount || page.SkillsCharName != charName));
+            if (needRebuild)
+            {
+                ClearPage(page);
+                page.HasContent = true;
+                page.SkillsRunGeneration = gen;
+                page.SkillsBuiltCount = 0;
+                float y = FillSkillsHeader(page, inRun, charName);
+                if (inRun)
+                {
+                    if (equipped.Count == 0)
+                    {
+                        TMP_Text emptyTmp;
+                        y = AddTextRow(page, "<color=#a8a29a>这一局还没选过升级技能</color>", y, 8f, out emptyTmp);
+                        page.SkillsEmptyNote = emptyTmp != null ? emptyTmp.gameObject : null;
+                    }
+                    else
+                    {
+                        y = AppendSkillsRows(page, equipped, 0, y);
+                        page.SkillsBuiltCount = equipped.Count;
+                        UpdateSkillsHeaderCount(page);
+                    }
+                }
+                SetPageContentHeight(page, y);
+                UpdatePageRowStats(page);
+                return;
+            }
+            if (!inRun) return;
+            if (equipped.Count > page.SkillsBuiltCount)
+            {
+                // 同一局：列表只会在末尾追加（Equip 一次加一个不重复的技能拷贝），只从上次铺到的位置继续增量追加
+                if (page.SkillsBuiltCount == 0 && page.SkillsEmptyNote != null) page.SkillsEmptyNote.SetActive(false);
+                float y = AppendSkillsRows(page, equipped, page.SkillsBuiltCount, page.ContentY);
+                page.SkillsBuiltCount = equipped.Count;
+                SetPageContentHeight(page, y);
+                UpdateSkillsHeaderCount(page);
+                UpdatePageRowStats(page);
+            }
+        }
+
+        static float FillSkillsHeader(CodexPage page, bool inRun, string charName)
+        {
+            page.SkillsHeaderText = null;
+            page.SkillsEmptyNote = null;
+            page.SkillsCharName = charName;
+            float y = 8f;
             y = AddTextRow(page, $"<size=140%><b>本 局 技 能</b></size>", y, 4f);
             y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 2 页 · 本局人物已获得的技能</size>", y, 8f);
             y = AddTextRow(page, "<size=65%><color=#a8a29a>按获得顺序列出这一局已装备的技能（词条）；右侧同样显示本局选择次数、以及可叠层技能的叠层数与计数</color></size>", y, 8f);
-
-            if (!CodexRun.InRun)
+            if (!inRun)
                 return AddTextRow(page, "<color=#f5d6c1>当前不在战斗中：开局后这里会实时显示本局人物已获得的技能</color>", y, 8f);
+            TMP_Text header;
+            y = AddTextRow(page, SkillsHeaderRich(charName, 0), y, 10f, out header);
+            page.SkillsHeaderText = header;
+            return y;
+        }
 
-            var pc = PlayerController.Instance;
-            string charName = (pc != null && pc.loadedCharacter != null) ? pc.loadedCharacter.nameString : "?";
-            var equipped = CodexStats.EquippedList();
-            y = AddTextRow(page, $"<color=#f5d6c1><b>◆ 本局角色：{charName}</b></color>　<size=75%><color=#a8a29a>已获得 {equipped.Count} 个技能</color></size>", y, 10f);
-            if (equipped.Count == 0)
-                return AddTextRow(page, "<color=#a8a29a>这一局还没选过升级技能</color>", y, 8f);
-            for (int i = 0; i < equipped.Count; i++)
+        static string SkillsHeaderRich(string charName, int count)
+        {
+            return $"<color=#f5d6c1><b>◆ 本局角色：{charName}</b></color>　<size=75%><color=#a8a29a>已获得 {count} 个技能</color></size>";
+        }
+
+        // 拿到新技能后数量变化：只改标题那一行的文字，不重建整页
+        static void UpdateSkillsHeaderCount(CodexPage page)
+        {
+            if (page.SkillsHeaderText == null) return;
+            string wanted = SkillsHeaderRich(page.SkillsCharName ?? "?", page.SkillsBuiltCount);
+            if (page.SkillsHeaderText.text != wanted) page.SkillsHeaderText.text = wanted;
+        }
+
+        static float AppendSkillsRows(CodexPage page, List<Powerup> equipped, int start, float y)
+        {
+            for (int i = start; i < equipped.Count; i++)
                 y = AddEntryRow(page, equipped[i], y);
             return y;
         }
 
-        // 第 3 页：所有角色的专属词条（与第 1 页「角色专属」同源：CharacterData.exclusivePowerups）
+        // 第 3 页：所有角色的专属词条（CharacterData.exclusivePowerups；第 1 页已不再重复列出）
         // + 角色特性描述（CharacterData.description，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）。
         // 右侧两列沿用第 1 页：局内显示本局选择次数 + 可叠层词条的叠层/计数，不在局内显示 —。
         static float FillExclusivePage(CodexPage page, float y)
         {
             y = AddTextRow(page, $"<size=140%><b>角 色 专 属</b></size>", y, 4f);
             y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 3 页 · 角色特性 + 专属词条</size>", y, 8f);
-            y = AddTextRow(page, "<size=65%><color=#a8a29a>每个角色：特性描述 + 该角色的专属词条（即第 1 页「角色专属」分组）；右侧同样显示本局选择次数、可叠层词条的叠层数与计数</color></size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>每个角色：特性描述 + 该角色的专属词条（全部角色专属统一在此页列出）；右侧同样显示本局选择次数、可叠层词条的叠层数与计数</color></size>", y, 8f);
 
             var characters = CodexData.AllCharacters;
             if (characters == null || characters.Count == 0)
@@ -826,10 +1151,148 @@ namespace LMaxCodex
             return y;
         }
 
-        static float AddTextRow(CodexPage page, string rich, float y, float gapAfter = 6f)
+        // 第 4 页：全部武器（基础武器 → 20 级三选一的进化分支）的进化路线。
+        // 数据来源：CodexData.AllWeapons（标题选枪界面 GunMenu 顺序，含 LMaxWeapons 等模组追加的枪）。
+        // 每把基础武器：图标 + 名称 + 基础数值 + 描述；下面缩进铺它的全部 GunEvolution（图标 + 名称 + 进化效果）。
+        // 静态页面：只构建一次并缓存，武器缓存变化才重铺。
+        static float FillWeaponsPage(CodexPage page, float y)
+        {
+            var weapons = CodexData.AllWeapons;
+            int evoTotal = 0;
+            if (weapons != null)
+            {
+                for (int i = 0; i < weapons.Count; i++)
+                {
+                    var g = weapons[i];
+                    if (g == null || g.gunEvolutions == null) continue;
+                    for (int j = 0; j < g.gunEvolutions.Count; j++)
+                        if (g.gunEvolutions[j] != null) evoTotal++;
+                }
+            }
+            y = AddTextRow(page, $"<size=140%><b>武 器 进 化 路 线</b></size>", y, 4f);
+            y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 4 页 · 全部武器与进化分支</size>", y, 8f);
+            if (weapons == null || weapons.Count == 0)
+                return AddTextRow(page, "<color=#f5d6c1>还没采到武器数据：在标题界面进过一次选枪界面（或打开过一次图鉴）后会自动补全</color>", y, 8f);
+
+            y = AddTextRow(page, $"<size=72%><color=#a8a29a>共 {weapons.Count} 把武器 · {evoTotal} 条进化路线｜武器升到 20 级时从该武器的进化分支里三选一；缩进行就是它的进化选项</color></size>", y, 10f);
+            for (int i = 0; i < weapons.Count; i++)
+            {
+                var gun = weapons[i];
+                if (gun == null) continue;
+                y = AddWeaponBaseRow(page, gun, y);
+                float branchTop = y;
+                var evos = gun.gunEvolutions;
+                int evoCount = 0;
+                if (evos != null && evos.Count > 0)
+                {
+                    for (int j = 0; j < evos.Count; j++)
+                    {
+                        if (evos[j] == null) continue;
+                        y = AddEvolutionRow(page, gun, evos[j], y);
+                        evoCount++;
+                    }
+                }
+                if (evoCount == 0)
+                    y = AddTextRow(page, "　　<size=80%><color=#7a746c>（暂无进化路线）</color></size>", y, 8f);
+                else
+                    AddBranchLine(page, branchTop - 2f, y + 2f);   // 左侧细竖线把基础武器和它的进化分支连成树
+                y += 10f;
+            }
+            return y;
+        }
+
+        // 基础武器行：图标 + 名称 + 一行基础数值 + 游戏内武器描述
+        static float AddWeaponBaseRow(CodexPage page, GunData gun, float y)
         {
             float rowW = page.RowW;
-            var txt = MakeText("row", page.Content.transform, Font, 18, new Rect(4, y, rowW - 8, 10), TextAlignmentOptions.TopLeft);
+            var rowRt = NewRect("weapon", page.Content.transform, new Rect(2, y, rowW, 10));
+            var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 4, 42, 42));
+            var img = iconRt.gameObject.AddComponent<Image>();
+            img.raycastTarget = false;
+            if (gun.icon != null) { img.sprite = gun.icon; img.preserveAspect = true; }
+            else img.color = new Color(1f, 1f, 1f, 0.06f);
+
+            string name = "";
+            string desc = "";
+            try { name = FixSymbols(gun.nameString ?? gun.name); } catch { name = gun.name; }
+            try { desc = FixSymbols(gun.description ?? ""); } catch { }
+            string body = $"<color=#f5d6c1><b>◆ {name}</b></color>\n<size=72%><color=#a8a29a>{WeaponStatsLine(gun)}</color></size>";
+            if (!string.IsNullOrEmpty(desc)) body += $"\n<size=80%><color=#d8d0c4>{desc}</color></size>";
+
+            float tw = rowW - 54f - 6f;
+            var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(54, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            txt.text = body;
+            float h = Mathf.Max(54f, txt.preferredHeight + 12f);
+            rowRt.sizeDelta = new Vector2(rowW, h);
+            txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+            return y + h + 4f;
+        }
+
+        // 武器基础数值一行摘要（跳过对理解无意义的默认值，如单发弹丸、无限穿透 999）
+        static string WeaponStatsLine(GunData g)
+        {
+            var sb = new StringBuilder();
+            sb.Append("伤害 ").Append(g.damage.ToString("0.##"));
+            if (g.shotCooldown > 0f) sb.Append(" ｜ 间隔 ").Append(g.shotCooldown.ToString("0.##")).Append(" 秒");
+            sb.Append(" ｜ 弹匣 ").Append(g.maxAmmo);
+            if (g.reloadDuration > 0f) sb.Append(" ｜ 装填 ").Append(g.reloadDuration.ToString("0.##")).Append(" 秒");
+            if (g.numOfProjectiles > 1) sb.Append(" ｜ 弹丸 ").Append(g.numOfProjectiles);
+            if (g.piercing > 0 && g.piercing < 100) sb.Append(" ｜ 穿透 ").Append(g.piercing);
+            if (g.projectileSpeed > 0f) sb.Append(" ｜ 弹速 ").Append(g.projectileSpeed.ToString("0.##"));
+            return sb.ToString();
+        }
+
+        // 进化分支行：缩进 + 小图标 + 进化名 + 进化效果描述
+        static float AddEvolutionRow(CodexPage page, GunData baseGun, GunEvolution evo, float y)
+        {
+            float rowW = page.RowW - 26f;   // 缩进 26px，左边缘给树状竖线留位置
+            var rowRt = NewRect("evolution", page.Content.transform, new Rect(2 + 26f, y, rowW, 10));
+            var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 5, 30, 30));
+            var img = iconRt.gameObject.AddComponent<Image>();
+            img.raycastTarget = false;
+            Sprite icon = evo.icon != null ? evo.icon : (baseGun != null ? baseGun.icon : null);
+            if (icon != null) { img.sprite = icon; img.preserveAspect = true; }
+            else img.color = new Color(1f, 1f, 1f, 0.06f);
+
+            string evoName = "";
+            string desc = "";
+            try { evoName = FixSymbols(evo.nameString ?? evo.name); } catch { evoName = evo.name; }
+            try { desc = FixSymbols(evo.description ?? ""); } catch { }
+            string title = $"<color=#f5d6c1><b>{evoName}</b></color>";
+            // 注：GunEvolution.gunData 在原版数据里指向的是「所属基础武器」（如左轮手枪的三个进化都指向左轮手枪），
+            // 并不是进化后的新枪体；之前在这里追加「→ 枪体名」会显示成「暴击之威 → 左轮手枪」造成误解，已去掉。
+            string body = title + (string.IsNullOrEmpty(desc) ? "" : $"\n<size=85%>{desc}</size>");
+
+            float tw = rowW - 40f - 6f;
+            var txt = MakeText("txt", rowRt.transform, Font, 17, new Rect(40, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            txt.text = body;
+            float h = Mathf.Max(40f, txt.preferredHeight + 10f);
+            rowRt.sizeDelta = new Vector2(rowW, h);
+            txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+            return y + h + 4f;
+        }
+
+        // 树状连接线：一条 2px 宽的竖线，从基础武器行下方串起它所有进化分支
+        static void AddBranchLine(CodexPage page, float yTop, float yBottom)
+        {
+            if (yBottom <= yTop + 2f) return;
+            var lineRt = NewRect("branchLine", page.Content.transform, new Rect(2 + 16f, yTop, 2f, yBottom - yTop));
+            var lineImg = lineRt.gameObject.AddComponent<Image>();
+            lineImg.color = new Color(0.62f, 0.52f, 0.40f, 0.42f);
+            lineImg.raycastTarget = false;
+        }
+
+        static float AddTextRow(CodexPage page, string rich, float y, float gapAfter = 6f)
+        {
+            TMP_Text _;
+            return AddTextRow(page, rich, y, gapAfter, out _);
+        }
+
+        // 与上面同义，额外把新建的 TMP 文本引用交出去（第 2 页标题行数量变化时原地改字用）
+        static float AddTextRow(CodexPage page, string rich, float y, float gapAfter, out TMP_Text txt)
+        {
+            float rowW = page.RowW;
+            txt = MakeText("row", page.Content.transform, Font, 18, new Rect(4, y, rowW - 8, 10), TextAlignmentOptions.TopLeft);
             txt.text = rich;
             float h = Mathf.Max(24f, txt.preferredHeight + 6f);
             txt.rectTransform.sizeDelta = new Vector2(rowW - 8, h);
@@ -859,31 +1322,90 @@ namespace LMaxCodex
             rowRt.sizeDelta = new Vector2(rowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
 
-            string key = CodexStats.KeyOf(p);
-            bool inRun = CodexRun.InRun;
-            int picks = inRun ? CodexRun.Count(key) : 0;
+            // 动态计数的两列先建空文本，页面整体构建完后由 UpdatePageRowStats 统一填一次；
+            // 行视图缓存 key / 静态阈值 / 文本引用，之后开图鉴只改这两列文字，不重建整行
             var ta = MakeText("picks", rowRt.transform, Font, 17, new Rect(xA, 4, colAW, 24), TextAlignmentOptions.TopRight);
-            if (!inRun) ta.text = "<color=#7a746c>选择次数 —</color>";
-            else if (picks > 0) ta.text = $"<color=#f5d6c1>选择次数</color> {picks}";
-            else ta.text = "<color=#7a746c>选择次数 0</color>";
-
+            string key = CodexStats.KeyOf(p);
             string counter = CodexStats.FindCounter(p);   // 池里资产上的计数永远是 0，只用来判定「带计数器的可叠层词条」+ 阈值
+            TMP_Text tb = null;
             if (counter != null)
+                tb = MakeText("stacks", rowRt.transform, Font, 17, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
+
+            page.Rows.Add(new CodexRowView
             {
-                int stacks = inRun ? CodexRun.Count(key) : 0;
-                var tb = MakeText("stacks", rowRt.transform, Font, 17, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
-                if (!inRun) tb.text = "<color=#7a746c>叠层 —</color>";
-                else if (stacks <= 0) tb.text = "<color=#7a746c>叠层 0</color>";
-                else
+                Powerup = p,
+                Key = key,
+                Counter = counter,
+                PicksText = ta,
+                StacksText = tb,
+                LastInRun = false,
+                LastPicks = -1,
+                LastLive = null,
+            });
+            return y + h + 6f;
+        }
+
+        // 刷新一页所有词条行的右侧动态两列（选择次数 / 叠层·计数）。
+        // 只改文字、不动布局/不新建对象；每帧只应在开图鉴、翻页、拿到新技能后调用。
+        static void UpdatePageRowStats(CodexPage page)
+        {
+            if (page == null || page.Rows.Count == 0) return;
+            CodexRun.Sync();
+            bool inRun = CodexRun.InRun;
+            Dictionary<string, Powerup> liveMap = null;
+            if (inRun)
+            {
+                // 只有「已选过且带计数器」的词条才需要实时计数，按需建一次 key→活拷贝 字典
+                for (int i = 0; i < page.Rows.Count; i++)
                 {
-                    string live = null;
-                    var eq = CodexStats.FindEquippedLive(key);
-                    if (eq != null) live = CodexStats.FindCounter(eq);
-                    if (string.IsNullOrEmpty(live)) live = counter;
-                    tb.text = $"<color=#f5d6c1>叠层</color> {stacks}  <color=#9fe6a8>{live}</color>";
+                    var row = page.Rows[i];
+                    if (row.Counter != null && CodexRun.CountNoSync(row.Key) > 0)
+                    {
+                        liveMap = CodexStats.BuildLiveMap(CodexStats.EquippedList());
+                        break;
+                    }
                 }
             }
-            return y + h + 6f;
+            for (int i = 0; i < page.Rows.Count; i++)
+            {
+                var row = page.Rows[i];
+                int picks = inRun ? CodexRun.CountNoSync(row.Key) : 0;
+                string live = null;
+                if (inRun && row.Counter != null && picks > 0)
+                {
+                    Powerup eq = null;
+                    if (liveMap != null && row.Key != null) liveMap.TryGetValue(row.Key, out eq);
+                    if (eq != null) live = CodexStats.FindCounter(eq);
+                    if (string.IsNullOrEmpty(live)) live = row.Counter;
+                }
+                ApplyRowStats(row, inRun, picks, live);
+            }
+        }
+
+        // 单行动态文字：只有值发生变化才重新拼字符串/赋 text（TMP 赋相同文本也会走一遍解析）
+        static void ApplyRowStats(CodexRowView row, bool inRun, int picks, string live)
+        {
+            bool changed = row.LastInRun != inRun || row.LastPicks != picks || row.LastLive != live;
+            if (!changed) return;
+
+            if (row.PicksText != null)
+            {
+                string s = !inRun ? "<color=#7a746c>选择次数 —</color>"
+                    : picks > 0 ? $"<color=#f5d6c1>选择次数</color> {picks}"
+                    : "<color=#7a746c>选择次数 0</color>";
+                if (row.PicksText.text != s) row.PicksText.text = s;
+            }
+            if (row.Counter != null && row.StacksText != null)
+            {
+                string s;
+                if (!inRun) s = "<color=#7a746c>叠层 —</color>";
+                else if (picks <= 0) s = "<color=#7a746c>叠层 0</color>";
+                else s = $"<color=#f5d6c1>叠层</color> {picks}  <color=#9fe6a8>{live}</color>";
+                if (row.StacksText.text != s) row.StacksText.text = s;
+            }
+            row.LastInRun = inRun;
+            row.LastPicks = picks;
+            row.LastLive = live;
         }
 
         // 主字体 Lantern 是像素字体，+ % 这类运算符字形只有 8~9px 而且贴在字顶，
@@ -915,9 +1437,10 @@ namespace LMaxCodex
                 var path = Application.dataPath + "/../LMax_升级图鉴.md";
                 File.WriteAllText(path, CodexData.BuildMd(), new UTF8Encoding(false));
                 ExportedNote = "<color=#9fe6a8>已导出：游戏根目录/LMax_升级图鉴.md</color>";
-                if (Visible)
+                // 导出提示只在第 1 页显示：只让第 1 页失效（ExportedNote != null 时 EnsurePage(0) 会重铺）
+                if (Visible && CurrentPage == 0)
                 {
-                    FillPage(0);
+                    EnsurePage(0);
                     if (Clipper != null) Clipper.Kick(ClipKickFrames);   // 重铺后同样补刷几帧裁剪
                 }
             }
@@ -981,6 +1504,16 @@ namespace LMaxCodex
             try { CodexRun.OnEquip(perk); }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] pick counter failed: " + e); }
         }
+
+        // Equip 后置：此时 _equippedPerks 已经加进技能拷贝；让第 2 页「本局技能」只增量追加新行（隐藏时后台铺好）
+        static void Postfix()
+        {
+            try
+            {
+                if (CodexUI.CanvasGo != null) CodexUI.PrewarmPageHidden(1);
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] skills page incremental update failed: " + e); }
+        }
     }
 
     // 新一局：PlayerPerks.Start 重建 _equippedPerks，本局叠层计数清零
@@ -989,7 +1522,12 @@ namespace LMaxCodex
     {
         static void Postfix(PlayerPerks __instance)
         {
-            try { CodexRun.BeginRun(__instance); }
+            try
+            {
+                CodexRun.BeginRun(__instance);
+                // 新一局把第 2 页重置成空技能表（隐藏预热；之后每拿一个技能只追加一行）
+                if (CodexUI.CanvasGo != null) CodexUI.PrewarmPageHidden(1);
+            }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] run reset failed: " + e); }
         }
     }
@@ -1003,9 +1541,26 @@ namespace LMaxCodex
             try
             {
                 var chars = CodexData.CacheCharacters();
+                if (CodexUI.CanvasGo != null) CodexUI.PrewarmPageHidden(2);
                 Debug.Log("[LMaxCodex] character cache refreshed: " + chars.Count);
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] character cache patch failed: " + e); }
+        }
+    }
+
+    // 进入选枪界面时缓存全部武器（含模组追加的枪），第 4 页「武器进化路线」靠这份缓存
+    [HarmonyPatch(typeof(flanne.TitleScreen.GunSelectState), "Enter")]
+    internal static class WeaponCachePatch
+    {
+        static void Postfix()
+        {
+            try
+            {
+                var guns = CodexData.CacheWeapons();
+                if (CodexUI.CanvasGo != null) CodexUI.PrewarmPageHidden(3);
+                Debug.Log("[LMaxCodex] weapon cache refreshed: " + guns.Count);
+            }
+            catch (Exception e) { Debug.LogWarning("[LMaxCodex] weapon cache patch failed: " + e); }
         }
     }
 
@@ -1021,8 +1576,9 @@ namespace LMaxCodex
                 if (gen == null) return;
                 var f1 = AccessTools.Field(typeof(PowerupGenerator), "profile");
                 var f2 = AccessTools.Field(typeof(PowerupGenerator), "devilDealProfile");
-                CodexData.MainProfile = (PowerupPoolProfile)f1.GetValue(gen);
-                CodexData.DevilProfile = (PowerupPoolProfile)f2.GetValue(gen);
+                // SetPools 内部只在池引用真正变化时升版本；随后隐藏预热第 1 页，首次打开图鉴就不用现铺 124 行
+                CodexData.SetPools(f1.GetValue(gen) as PowerupPoolProfile, f2.GetValue(gen) as PowerupPoolProfile);
+                if (CodexUI.CanvasGo != null) CodexUI.PrewarmPageHidden(0);
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] pool cache failed: " + e); }
         }
@@ -1083,6 +1639,8 @@ namespace LMaxCodex
                     if (legacy != null) legacy.text = "升级图鉴";
                 }
                 Debug.Log("[LMaxCodex] title codex button injected");
+                // 建立常驻图鉴 Canvas 并逐帧隐藏预热全部页面：把首次构建开销挪到菜单待机时，按 F1/点按钮不再卡一下
+                CodexUI.OnTitleMenuReady();
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] title button failed: " + e); }
         }
