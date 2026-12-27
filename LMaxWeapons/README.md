@@ -101,6 +101,20 @@
 | `Assets/MadmanGunshot.wav` | M.A.D.M.A.N. 开火音效（22050Hz / 16bit / 单声道 PCM WAV），以 `LMaxWeapons.MadmanGunshot.wav` 这个逻辑名嵌入 DLL，运行时解析生成 `AudioClip`（`gun.gunshotSFX`） |
 | `Assets/MadmanReload.wav` | M.A.D.M.A.N. 换弹音效（22050Hz / 16bit / 单声道 PCM WAV，≈4.34 秒），以 `LMaxWeapons.MadmanReload.wav` 这个逻辑名嵌入 DLL，运行时解析生成 `AudioClip`（`gun.reloadSFXOverride`） |
 
+## 性能优化说明（1.1.14 / 1.1.15 / 1.1.16）
+
+两把枪的爆炸从原版「实心碰撞体 + Kinematic Rigidbody2D」改成「纯 Trigger + 自管范围伤害」，属于性能向优化（结构上减少物理开销；**没有做过帧率 / 耗时基准测试，暂无量化数据**）。
+
+- **原版做法的问题**：`PF_GrenadeExplosion` 是实心 `CircleCollider2D` + Kinematic `Rigidbody2D`（`useFullKinematicContacts`），带 `HarmfulOnContact` 和 `TriggerOnHitEffects`：
+  - 实心碰撞会进 Box2D 接触生成 / solver：M.A.D.M.A.N. 一圈几十个爆炸同时存在，还会和 Dynamic 玩家刚体互相推挤；
+  - 爆炸之间也会产生碰撞回调；`TriggerOnHitEffects` 在每次碰撞时无条件向 `PlayerController` 发 `Projectile.ImpactEvent`（撞玩家、撞别的爆炸也算）；
+  - 1.1.13 为了 10% 无伤区不被推开，还被迫每个物理帧给每个爆炸同步 `Physics2D.IgnoreCollision`；
+  - 1.1.16 之前，无伤区内的圈虽然对任何目标都只能造成 0 伤害，仍会按「整圈爆炸范围是否全部落入无伤区」的旧判据生成一部分无效爆炸对象。
+- **现在的做法**：
+  - 1.1.14（M.A.D.M.A.N.）/ 1.1.15（爆炸狙击枪）：`MakeTriggerExplosionTemplate` 把两个爆炸模板的 `Harmful` / `TriggerOnHitEffects` 全部 `DestroyImmediate` 移除、所有 `Collider2D.isTrigger = true`；命中只走 `ExplosionDamageBase.OnTriggerEnter2D` → 目标 `Health` 结算，不参与物理 solver、不推刚体、爆炸之间不产生回调；玩家有伤区击退改为一次显式 `Rigidbody2D.velocity` 赋值（`ExplosionPlayerKnockbackSpeed = 30`），不再依赖碰撞推力，也不需要 `IgnoreCollision` 同步。
+  - 爆炸狙击枪的命中词条事件（`Projectile.ImpactEvent`）改由 `SniperExplosionDamage` 对每个真正吃到伤害的 `Health` 目标显式发一次，不再对玩家 / 其他爆炸乱发；M.A.D.M.A.N. 保持不发 `ImpactEvent`。
+  - 1.1.16：M.A.D.M.A.N. 无伤区内（`radius ≤ 10% maxRadius`）的节点整圈不引爆，直接省掉无伤区里的无效爆炸对象与音效；无伤区外的爆炸范围扫进无伤区时仍有特效，但按距离曲线判 0 伤害、不击退。
+
 ## 已知取舍 / 注意
 
 - 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
