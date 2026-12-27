@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using BepInEx;
@@ -40,14 +41,16 @@ namespace LMaxOptimizationsAndFixes
     /// 升级慢动作过渡：PowerupMenuState / GunEvoMenuState 进入时原版会立刻 Pause 把时间倍率硬切到 0。
     /// 本模组用 Harmony 只挂入口：升级状态 Enter 打标记 → PauseController.Pause() 拦截该次暂停，
     /// 由常驻组件 LevelUpTimeDilationDriver 按 unscaledDeltaTime 把 Time.timeScale 平滑降到 0 后再调原版 Pause；
-    /// 选完牌 UnPause 后同样从 0 平滑恢复到正常倍率。其它来源的暂停（ESC、宝箱、恶魔交易等）不受影响。
+    /// 选完牌 UnPause 后同样从 0 平滑恢复到正常倍率。另外 OnConfirm / OnEvoClicked 后置会提前结束原版
+    /// 选完后的 1 秒硬等待（菜单已经收起来了，硬等会让玩家感觉卡一下），只等 ResumeDelay 就开始渐恢复。
+    /// 其它来源的暂停（ESC、宝箱、恶魔交易等）不受影响。
     /// </summary>
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class OptimizationsAndFixesPlugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.1.1";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -58,6 +61,9 @@ namespace LMaxOptimizationsAndFixes
         /// <summary>选完升级后，周围时间从暂停平滑恢复到正常速度的时长（秒）；0 = 恢复原版直接恢复。</summary>
         internal static ConfigEntry<float> LevelUpResumeDuration;
 
+        /// <summary>选完升级后等菜单收起动画的延迟（秒），延迟结束才开始渐恢复；原版这里硬等 1 秒会让人感觉卡一下。</summary>
+        internal static ConfigEntry<float> LevelUpResumeDelay;
+
         private void Awake()
         {
             // 配置自播种：没有配置文件时 BepInEx 会把默认值落盘成 LMaxOptimizationsAndFixes.cfg
@@ -67,17 +73,22 @@ namespace LMaxOptimizationsAndFixes
                 0.6f,
                 "虚无附魔光效进入/退出的环形波浪扩散时长（秒）");
 
-            // 升级选择慢动作过渡（默认 0.35s 平滑渐停、选完 0.5s 平滑恢复；填 0 可关掉恢复原版硬暂停）
+            // 升级选择慢动作过渡（默认 0.8s 平滑渐停、选完 0.2s 后开始 1.0s 平滑恢复；填 0 可关掉对应效果恢复原版）
             LevelUpSlowDownDuration = Config.Bind(
                 "LevelUpSlowMotion",
                 "SlowDownDuration",
-                0.35f,
+                0.8f,
                 "升级选择弹出时时间从正常速度平滑降到暂停的时长（秒），0 = 原版直接暂停");
             LevelUpResumeDuration = Config.Bind(
                 "LevelUpSlowMotion",
                 "ResumeDuration",
-                0.5f,
+                1.0f,
                 "选完升级后时间从暂停平滑恢复到正常速度的时长（秒），0 = 原版直接恢复");
+            LevelUpResumeDelay = Config.Bind(
+                "LevelUpSlowMotion",
+                "ResumeDelay",
+                0.2f,
+                "选完升级后等待菜单收起动画的延迟（秒），之后才解除暂停并开始渐恢复；原版这里硬等 1 秒");
 
             // 光效查找表在进场时一次性预热，避免战斗中第一次进入虚无状态时卡一帧
             EtherealGlintMath.EnsureReady();
@@ -92,7 +103,8 @@ namespace LMaxOptimizationsAndFixes
             var levelUpDilation = root.AddComponent<LevelUpTimeDilationDriver>();
             levelUpDilation.Configure(
                 Mathf.Clamp(LevelUpSlowDownDuration.Value, 0f, 2f),
-                Mathf.Clamp(LevelUpResumeDuration.Value, 0f, 2f));
+                Mathf.Clamp(LevelUpResumeDuration.Value, 0f, 2f),
+                Mathf.Clamp(LevelUpResumeDelay.Value, 0f, 0.8f));
 
             try
             {
@@ -122,6 +134,20 @@ namespace LMaxOptimizationsAndFixes
                     harmony.Patch(gunEvoEnter, prefix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.GunEvoEnterPrefix)));
                 else
                     Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 GunEvoMenuState.Enter，枪械进化选择慢动作过渡未启用");
+
+                // 选完升级后原版还要硬等 1 秒才 UnPause / 回战斗状态（选完界面已经收起来了，玩起来像卡一下）；
+                // 这里挂选择确认/进化点击的后置，提前收尾菜单并开始渐恢复。
+                var powerupConfirm = AccessTools.Method(typeof(PowerupMenuState), "OnConfirm");
+                if (powerupConfirm != null)
+                    harmony.Patch(powerupConfirm, postfix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.PowerupConfirmPostfix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 PowerupMenuState.OnConfirm，升级选完提前恢复未启用");
+
+                var gunEvoClicked = AccessTools.Method(typeof(GunEvoMenuState), "OnEvoClicked");
+                if (gunEvoClicked != null)
+                    harmony.Patch(gunEvoClicked, postfix: new HarmonyMethod(typeof(LevelUpTimeDilationPatches), nameof(LevelUpTimeDilationPatches.GunEvoClickedPostfix)));
+                else
+                    Logger.LogWarning("[LMaxOptimizationsAndFixes] 找不到 GunEvoMenuState.OnEvoClicked，枪械进化选完提前恢复未启用");
             }
             catch (Exception e)
             {
@@ -1987,14 +2013,16 @@ namespace LMaxOptimizationsAndFixes
         internal static LevelUpTimeDilationDriver Instance;
 
         private LevelUpDilationPhase _phase = LevelUpDilationPhase.Idle;
-        private float _slowDownDuration = 0.35f;
-        private float _resumeDuration = 0.5f;
+        private float _slowDownDuration = 0.8f;
+        private float _resumeDuration = 1.0f;
+        private float _resumeDelay = 0.2f;
         private float _progress;
         private float _fromScale = 1f;       // 本次渐停起点倍率（通常是 1）
         private float _targetScale = 1f;     // 恢复正常时最终要回到的时间倍率
         private bool _selectionEnterPending; // 升级状态 Enter 前缀置位，等同一调用栈里的 Pause() 消费
         private bool _allowNativePause;      // 本组件渐停到 0 后放行自己那一次原版 Pause()
         private PauseController _controller;
+        private Coroutine _pendingExitRoutine; // 选完升级后等菜单收起动画、提前收尾并开始渐恢复的协程
 
         private void Awake()
         {
@@ -2009,16 +2037,42 @@ namespace LMaxOptimizationsAndFixes
                 Time.timeScale = _targetScale;
         }
 
-        public void Configure(float slowDownDuration, float resumeDuration)
+        public void Configure(float slowDownDuration, float resumeDuration, float resumeDelay)
         {
             _slowDownDuration = Mathf.Max(0f, slowDownDuration);
             _resumeDuration = Mathf.Max(0f, resumeDuration);
+            _resumeDelay = Mathf.Max(0f, resumeDelay);
         }
 
         /// <summary>PowerupMenuState.Enter / GunEvoMenuState.Enter 前缀调用：标记接下来那次 Pause() 属于升级选择。</summary>
         public static void BeginSelection()
         {
-            if (Instance != null) Instance._selectionEnterPending = true;
+            if (Instance == null) return;
+            Instance.CancelPendingExit();
+            Instance._selectionEnterPending = true;
+        }
+
+        /// <summary>PowerupMenuState.OnConfirm 后置：提前收尾选牌并开始渐恢复，不等原版那 1 秒硬暂停。</summary>
+        public static void AfterPowerupConfirm(PowerupMenuState state)
+        {
+            try { if (Instance != null) Instance.HandlePowerupConfirm(state); }
+            catch (Exception e) { Debug.LogWarning("[LMaxOptimizationsAndFixes] 升级选完提前收尾异常：" + e); }
+        }
+
+        /// <summary>GunEvoMenuState.OnEvoClicked 后置：等进化装备完成后提前回战斗状态并开始渐恢复。</summary>
+        public static void AfterGunEvoClicked(GunEvoMenuState state)
+        {
+            try { if (Instance != null) Instance.HandleGunEvoClicked(state); }
+            catch (Exception e) { Debug.LogWarning("[LMaxOptimizationsAndFixes] 枪械进化选完提前收尾异常：" + e); }
+        }
+
+        private void CancelPendingExit()
+        {
+            if (_pendingExitRoutine != null)
+            {
+                StopCoroutine(_pendingExitRoutine);
+                _pendingExitRoutine = null;
+            }
         }
 
         /// <summary>PauseController.Pause() 前缀：返回 false 表示拦下原版立即暂停，改走慢动作渐停。</summary>
@@ -2051,6 +2105,7 @@ namespace LMaxOptimizationsAndFixes
             if (_selectionEnterPending)
             {
                 _selectionEnterPending = false;
+                CancelPendingExit();
                 // 时长设为 0 或当前本来就停了：直接让原版立即暂停
                 if (_slowDownDuration <= 0f || Time.timeScale <= 0f)
                 {
@@ -2095,6 +2150,66 @@ namespace LMaxOptimizationsAndFixes
             _progress = 0f;
             _phase = LevelUpDilationPhase.Resuming;
             Time.timeScale = 0f;
+        }
+
+        /// <summary>
+        /// 选了升级三选一之后：原版 OnConfirm 启动的 EndLevelUpAnimationCR 已经在 StartCoroutine 时同步执行完
+        /// 隐藏菜单、关监听、触发收起动画，然后停在 WaitForSecondsRealtime(1f) 上等 1 秒才 UnPause/回 CombatState。
+        /// 选完界面其实 0.2 秒左右就收起来了，多出来的近 1 秒硬暂停就是「卡一下」的来源。
+        /// 这里停掉那个协程（它的所有 UI 收尾已经做完了），由驱动等 ResumeDelay 后自己 UnPause + 回战斗状态，
+        /// UnPause 后置会把时间倍率从 0 平滑抬回正常值。
+        /// </summary>
+        private void HandlePowerupConfirm(PowerupMenuState state)
+        {
+            if (state == null || _phase != LevelUpDilationPhase.PausedBySelection) return;
+            var gc = state.GetComponentInParent<GameController>();
+            if (gc == null) return;
+            // 停掉原版末尾 1s 等待，避免它稍后再 UnPause 一次或重复 ChangeState
+            state.StopAllCoroutines();
+            CancelPendingExit();
+            _pendingExitRoutine = StartCoroutine(FinishPowerupSelectionCR(state, gc));
+        }
+
+        private IEnumerator FinishPowerupSelectionCR(PowerupMenuState state, GameController gc)
+        {
+            if (_resumeDelay > 0f) yield return new WaitForSecondsRealtime(_resumeDelay);
+            else yield return null;
+            _pendingExitRoutine = null;
+            // 期间可能已切场景/死亡/退出：只有当前仍是这个升级状态才继续收尾
+            if (gc == null || gc.CurrentState != state) yield break;
+
+            if (PauseController.SharedInstance != null) PauseController.SharedInstance.UnPause();
+            if (gc.playerHealth != null && gc.playerHealth.hp != 0)
+                gc.ChangeState<CombatState>();
+            else
+                gc.ChangeState<PlayerDeadState>();
+        }
+
+        /// <summary>
+        /// 20 级枪械进化选择：原版 EndGunEvoAnimationCR 是「收起面板 → 0.2 秒 → 结束进化动画并装备进化 →
+        /// 再硬等 1 秒 → ChangeState&lt;CombatState&gt;()」。这里保留前半段动画和装备逻辑，
+        /// 等装备完成（0.2 秒 + 一帧，留 0.3 秒余量）后停掉剩余 1 秒等待，提前 ChangeState（Exit 里会 UnPause 触发渐恢复）。
+        /// </summary>
+        private void HandleGunEvoClicked(GunEvoMenuState state)
+        {
+            if (state == null || _phase != LevelUpDilationPhase.PausedBySelection) return;
+            var gc = state.GetComponentInParent<GameController>();
+            if (gc == null) return;
+            CancelPendingExit();
+            _pendingExitRoutine = StartCoroutine(FinishGunEvoSelectionCR(state, gc));
+        }
+
+        private IEnumerator FinishGunEvoSelectionCR(GunEvoMenuState state, GameController gc)
+        {
+            // 0.2s 是原版面板收起等待 + 1 帧给 Equip(evo)，至少等 0.3s 保证进化已装备；ResumeDelay 若更大则一起生效
+            float wait = Mathf.Max(_resumeDelay, 0.3f);
+            yield return new WaitForSecondsRealtime(wait);
+            _pendingExitRoutine = null;
+            if (gc == null || gc.CurrentState != state) yield break;
+
+            // 停掉原版协程尾部那 1 秒等待及其 ChangeState，避免重复切换状态
+            state.StopAllCoroutines();
+            gc.ChangeState<CombatState>();
         }
 
         private void Update()
@@ -2161,5 +2276,9 @@ namespace LMaxOptimizationsAndFixes
         public static bool PausePrefix(PauseController __instance) => LevelUpTimeDilationDriver.BeforePause(__instance);
 
         public static void UnPausePostfix(PauseController __instance) => LevelUpTimeDilationDriver.AfterUnPause(__instance);
+
+        public static void PowerupConfirmPostfix(PowerupMenuState __instance) => LevelUpTimeDilationDriver.AfterPowerupConfirm(__instance);
+
+        public static void GunEvoClickedPostfix(GunEvoMenuState __instance) => LevelUpTimeDilationDriver.AfterGunEvoClicked(__instance);
     }
 }

@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.0
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.1
 
 ## 功能一：虚无状态附魔光效
 
@@ -41,12 +41,13 @@
 
 选择升级（三选一或 20 级枪械进化）时，原版会瞬间把时间倍率切到 0 直接定格。现在改成：
 
-- **弹出升级界面时**：周围世界的时间倍率按 smoothstep 曲线从当前值平滑降到 0（默认 0.35 秒），期间敌人、弹幕、计时器都以减速状态继续运行，降完后才真正进入原版暂停并弹出升级界面。
-- **选完升级后**：菜单收起后，时间倍率从 0 按 smoothstep 曲线平滑恢复到正常值（默认 0.5 秒），而不是瞬间恢复。
+- **弹出升级界面时**：周围世界的时间倍率按 smoothstep 曲线从当前值平滑降到 0（默认 0.8 秒），期间敌人、弹幕、计时器都以减速状态继续运行，降完后才真正进入原版暂停并弹出升级界面。
+- **选完升级后**：原版在菜单收起后会硬等 1 秒才 `UnPause`/回战斗状态，这段时间世界完全定格，就是「选完卡一下」的来源。现在改为只等 `ResumeDelay` 让菜单收起动画开始播放，就解除暂停并把时间倍率从 0 按 smoothstep 曲线平滑恢复到正常值（默认 1.0 秒），三选一和 20 级枪械进化都走这套提前收尾。
 - **不影响其它暂停**：ESC 暂停菜单、宝箱、恶魔交易、夏娜光环等其它 `PauseController.Pause()` 调用完全走原版瞬间暂停；过渡途中如果被其它暂停打断，会立刻放弃慢动作过渡并把时间控制权交还原版。
 - **可配置**：在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[LevelUpSlowMotion]` 中调整：
-  - `SlowDownDuration`：进入升级时的渐停时长（秒，默认 `0.35`，填 `0` 恢复原版直接暂停）
-  - `ResumeDuration`：选完升级后的渐恢复时长（秒，默认 `0.5`，填 `0` 恢复原版直接恢复）
+  - `SlowDownDuration`：进入升级时的渐停时长（秒，默认 `0.8`，填 `0` 恢复原版直接暂停）
+  - `ResumeDuration`：选完升级后的渐恢复时长（秒，默认 `1.0`，填 `0` 恢复原版直接恢复）
+  - `ResumeDelay`：选完升级后等待菜单收起动画的延迟（秒，默认 `0.2`；原版这里硬等 1 秒）
 
 ### 怎么实现的
 
@@ -54,9 +55,17 @@
 |---|---|
 | `LevelUpDilationMath` | 纯计算层：只做进度到时间倍率的 smoothstep 缓动插值，不碰 Unity 场景 |
 | `LevelUpTimeDilationDriver` | 常驻 `DontDestroyOnLoad` 组件：阶段状态机 `Idle → SlowingDown → PausedBySelection → Resuming`；每帧用 `Time.unscaledDeltaTime` 推进进度并写 `Time.timeScale`，渐停完成后再调原版 `Pause()` 让 `isPaused` 与所有原版检查一致 |
-| `LevelUpTimeDilationPatches` | Harmony 挂点：`PowerupMenuState.Enter` / `GunEvoMenuState.Enter` 前缀打选择标记，`PauseController.Pause()` 前缀拦截升级暂停，`PauseController.UnPause()` 后置接住恢复过程，让原版瞬间设回 1 的倍率改由驱动从 0 平滑抬升 |
+| `LevelUpTimeDilationPatches` | Harmony 挂点：`PowerupMenuState.Enter` / `GunEvoMenuState.Enter` 前缀打选择标记，`PauseController.Pause()` 前缀拦截升级暂停，`PauseController.UnPause()` 后置接住恢复过程（原版瞬间设回 1 的倍率改为驱动从 0 平滑抬升），`PowerupMenuState.OnConfirm` / `GunEvoMenuState.OnEvoClicked` 后置提前结束原版选完后的 1 秒硬暂停并开始渐恢复 |
 
 ## 更新日志
+
+### 1.1.1
+- 修复：选完升级后「恢复没生效、还是卡一下」——原版 `PowerupMenuState.EndLevelUpAnimationCR` 在菜单收起后硬等 1 秒才 `UnPause`，这 1 秒里世界完全定格；现在在 `OnConfirm` 后置直接停掉这段尾部等待，只等 `ResumeDelay`（默认 0.2 秒）就让菜单收起并开始渐恢复。20 级枪械进化同样在进化装备后提前回战斗状态，不再等剩余 1 秒。
+- 调整默认慢动作时长：`SlowDownDuration` 0.35 → 0.8 秒，`ResumeDuration` 0.5 → 1.0 秒，新增 `ResumeDelay` 默认 0.2 秒。
+- 实机验证：
+  - 三选一：点击「选择」后 0.25 秒即 `UnPause + ChangeState<CombatState>`，倍率在接下来 1.0 秒内从 0 平滑升到 1；不再出现原版 1 秒死停。
+  - 枪械进化：点击进化卡片后 0.3 秒完成装备并 `ChangeState<CombatState>`，倍率同样 1.0 秒平滑升到 1。
+  - 渐停阶段 `Time.timeScale` 在 0.8 秒内从 `1.000 → 0.980 → 0.908 → 0.819 → 0.683 → 0.593 → 0.376 → 0.205 → 0.058 → 0.000` 平滑下降后 `isPaused` 才变为 `true`。
 
 ### 1.1.0
 - 新增：选择升级（三选一 / 枪械进化）时慢动作渐停、选完后慢动作渐恢复；时长可配置，填 0 可关闭。
