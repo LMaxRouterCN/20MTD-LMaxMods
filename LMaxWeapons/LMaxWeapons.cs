@@ -118,6 +118,11 @@ namespace LMaxWeapons
 //     玩家处于 0 伤害区时对该玩家碰撞体调用 Physics2D.IgnoreCollision 忽略这个爆炸的碰撞（无伤害、无击退、无碰撞回调）；
 //     玩家位于有伤区时恢复碰撞（照常扣 1 心 + 原版物理击退）；只忽略和玩家的碰撞对，敌人不受影响
 //   - 注：第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），只是爆炸圈范围会扫进无伤区；无伤区按目标位置判定，不是节点不爆炸
+// 1.1.14：M.A.D.M.A.N. 爆炸改为 Trigger 判定 + 显式玩家击退，去掉物理碰撞击退：
+//   - MadmanExplosionPrefab 上所有 Collider2D.isTrigger = true，并移除克隆来的 TriggerOnHitEffects（不再因爆炸互相/撞人乱发 Projectile.ImpactEvent）
+//   - 删掉 1.1.13 的 Physics2D.IgnoreCollision 同步（那是给实心碰撞体擦屁股的）；Trigger 本身不会推人，无伤区自然不会击退玩家
+//   - 玩家在有伤区被炸时由 PlayerHurtByMadmanPatch 调用 TryKnockbackPlayer 给玩家动态 Rigidbody2D 赋一次径向击退速度
+//     （常量 MadmanPlayerKnockbackSpeed，替代原版实心碰撞把玩家 Dynamic 刚体推开的效果；原版爆炸不带 Knockback 组件，本来也不推敌人）
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -127,7 +132,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.13";
+        public const string Version = "1.1.14";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -167,6 +172,7 @@ namespace LMaxWeapons
         internal const float MadmanExplosionInterval = 0.2f; // 基准圈间隔（秒）：实际圈间隔 = 该值 ÷ 攻速倍率（FireRate），下限见 MadmanMinExplosionInterval
         internal const float MadmanMinExplosionInterval = 0.05f; // 圈间隔下限（秒）：攻速再高也不会低于它，避免每帧整圈爆炸刷爆对象池
         internal const float MadmanWaveLaunchStagger = 0.3f; // 基准攻速下相邻两道波的发射延迟（秒）= 1.5 × 基准圈间隔 0.2 秒；实际延迟按圈间隔同比例吃 FireRate 缩放
+        internal const float MadmanPlayerKnockbackSpeed = 30f; // 玩家在有伤区被 M.A.D.M.A.N. 爆炸命中时的径向击退初速度（世界单位/秒）；替代原版实心碰撞给玩家 Dynamic 刚体的推力，想调手感改这里
         internal const float MadmanSpreadNodeBonusPerPoint = 0.01f; // 扩散 → 节点数：每 +1 点扩散使基础节点数 +1%（负扩散不减少，仍以圆周覆盖点数为下限）
         internal const float MadmanMinProjectileSize = 0.05f;   // 子弹大小倍率下限（防止 0 倍缩放导致爆炸不可见 / 无碰撞）
         internal const float MadmanMaxProjectileSize = 5f;      // 子弹大小倍率上限（同原版 Projectile.size 的 Clamp(0,5)）
@@ -202,7 +208,7 @@ namespace LMaxWeapons
         internal static float MadmanBaseLifetime = MadmanRangeFallback / MadmanWaveSpeed; // 固定波存活时间（秒）= 基准射程 ÷ 基准波速；弹速提升只拉长最大半径，不改变它
         internal static float ExplosionRadius = 1f;              // 爆炸基础碰撞半径（从原版爆炸预制体的 CircleCollider2D 读出，实际范围还要乘节点缩放）
         internal static GameObject ExplosionPrefab;              // 克隆自原版榴弹爆炸的爆炸预制体（爆炸狙击枪用，保留原版 HarmfulOnContact 固定伤害）
-        internal static GameObject MadmanExplosionPrefab;        // M.A.D.M.A.N. 专用爆炸模板（从 ExplosionPrefab 再克隆并移除 HarmfulOnContact，只挂径向伤害组件，独立对象池）
+        internal static GameObject MadmanExplosionPrefab;        // M.A.D.M.A.N. 专用爆炸模板（从 ExplosionPrefab 再克隆：移除 HarmfulOnContact / TriggerOnHitEffects，碰撞体全改 Trigger，只挂径向伤害组件，独立对象池）
         internal static ExplosionShake2D ExplosionShaker;        // 爆炸震屏（原版榴弹子弹上的组件，直接借用）
         internal static SoundEffectSO ExplosionSound;            // 爆炸音效（原版榴弹的 soundFX）
         internal static SoundEffectSO MadmanGunshotSFX;          // M.A.D.M.A.N. 开火音效（嵌入 WAV 生成的 AudioClip 包进 SoundEffectSO）
@@ -383,6 +389,16 @@ namespace LMaxWeapons
                         MadmanExplosionPrefab.SetActive(false);
                         foreach (var harmful in MadmanExplosionPrefab.GetComponentsInChildren<Harmful>(true))
                             UnityEngine.Object.DestroyImmediate(harmful);
+                        // 1.1.14：M.A.D.M.A.N. 爆炸只用 Trigger 做范围检测，不做实体物理碰撞：
+                        //   - 实心碰撞圈被 Kinematic Rigidbody2D 推着动态刚体，会带来物理 solver 开销 + 无伤区误击退玩家 + 爆炸之间碰撞回调；
+                        //     Trigger 与 Trigger 之间不产生回调，也不会推动任何刚体，玩家有伤区的击退改由 TryKnockbackPlayer 显式给冲量。
+                        foreach (var col in MadmanExplosionPrefab.GetComponentsInChildren<Collider2D>(true))
+                            col.isTrigger = true;
+                        // 克隆原版爆炸时带过来的 TriggerOnHitEffects 会在每次碰撞时向玩家 PostNotification(Projectile.ImpactEvent)，
+                        // 包括爆炸撞爆炸 / 撞玩家；既浪费性能又会误触发“命中时”词条，M.A.D.M.A.N. 明确不接 ImpactEvent，直接移除。
+                        // （爆炸狙击枪用的 ExplosionPrefab 是另一个克隆，不动它，保留原版组件。）
+                        foreach (var hitFx in MadmanExplosionPrefab.GetComponentsInChildren<TriggerOnHitEffects>(true))
+                            UnityEngine.Object.DestroyImmediate(hitFx);
                         // 保留原版爆炸的 HarmfulToPlayer tag：有伤害的爆炸仍要能按原版规则炸伤玩家；
                         // 前 10% 无伤区对玩家的屏蔽放在 PlayerHurtByMadmanPatch（按玩家距 origin 的真实距离套同一条曲线）。
                         MadmanExplosionPrefab.AddComponent<MadmanExplosionDamage>();
@@ -1330,7 +1346,7 @@ namespace LMaxWeapons
 
         // 每个场景加载后都把两份爆炸模板注册进对象池（ObjectPooler.AddObject 遇到同名 tag 会直接 return，幂等）：
         //   - ExplosionPrefab       → 爆炸狙击枪（原版固定伤害）
-        //   - MadmanExplosionPrefab → M.A.D.M.A.N.（无 HarmfulOnContact，只走 MadmanExplosionDamage 径向伤害曲线）
+        //   - MadmanExplosionPrefab → M.A.D.M.A.N.（无 HarmfulOnContact / TriggerOnHitEffects，碰撞体全 Trigger，只走 MadmanExplosionDamage 径向伤害曲线）
         internal static void EnsureExplosionPool()
         {
             try
@@ -1389,7 +1405,8 @@ namespace LMaxWeapons
         }
 
         // M.A.D.M.A.N. 的爆炸（径向伤害模式，走 MadmanExplosionPrefab 独立对象池）：
-        // 模板上已经彻底移除了原版 HarmfulOnContact，只剩 MadmanExplosionDamage 按「目标距 origin 的真实距离」套伤害曲线并用
+        // 1.1.14：模板上彻底移除了原版 HarmfulOnContact 和 TriggerOnHitEffects，所有 Collider2D 都是 Trigger（不推刚体、无物理 solver 开销），
+        // 只剩 MadmanExplosionDamage 按「目标距 origin 的真实距离」套伤害曲线并用
         // Health.TakeDamage(DamageType.Bullet, ...) 结算；
         // 同一个目标被 N 个爆炸同时命中就各结算 N 次（4 个爆炸重叠 = 吃 4 次）。
         // scale 就是单个爆炸节点的最终范围倍率（距离曲线 50%～100% × 子弹大小倍率），会同时缩放视觉和 Collider2D.radius。
@@ -1752,13 +1769,15 @@ namespace LMaxWeapons
         }
     }
 
-    // 补丁 6：M.A.D.M.A.N. 爆炸对玩家的自伤判定（1.1.5）。
+    // 补丁 6：M.A.D.M.A.N. 爆炸对玩家的自伤判定（1.1.5；1.1.14 改显式击退）。
     // 玩家受击不走 Health.HPChange，而是 PlayerHealth.CheckCollision(GameObject other) 读碰撞体 tag：
     // 只要 tag 含 vulnerableTags 里的 "HarmfulToPlayer" 就扣 1 心（带 1s 无敌帧 / 闪避 / 防护判定，原版手雷自伤即此路径）。
     // 本模组保留爆炸的 HarmfulToPlayer tag，但在 CheckCollision 前置：
     //   - 撞上来的是 M.A.D.M.A.N. 爆炸（带 MadmanExplosionDamage）→ 按玩家当前所在位置距 origin 的真实距离套同一条伤害曲线；
-    //   - 算出来是 0 伤害（前 10% 射程）→ 返回 false 跳过原版扣血，真无伤；
-    //   - 算出来 > 0 伤害 → 放行原版 CheckCollision，玩家照常掉 1 心（和原版手雷自伤一模一样）。
+    //   - 算出来是 0 伤害（前 10% 射程）→ 返回 false 跳过原版扣血，真无伤，也不击退；
+    //   - 算出来 > 0 伤害 → 先调 TryKnockbackPlayer 给玩家动态刚体一次显式径向击退（1.1.14 起替代原版实心碰撞推力），
+    //     再放行原版 CheckCollision，玩家照常掉 1 心（和原版手雷自伤一样；前缀在无敌/闪避/防护判定之前，
+    //     所以即使处于无敌帧，有伤区的爆炸照样会推玩家，和原先实心碰撞体一直推着玩家一致）。
     // 其它带 HarmfulToPlayer tag 的物体（原版手雷、敌人爆炸物等）不满足条件直接放行，不受影响。
     internal static class PlayerHurtByMadmanPatch
     {
@@ -1769,7 +1788,9 @@ namespace LMaxWeapons
             {
                 var madman = other.GetComponentInParent<MadmanExplosionDamage>();
                 if (madman == null) return true;   // 不是 M.A.D.M.A.N. 的爆炸，走原版逻辑
-                return madman.WouldHarmAt(__instance.transform.position);
+                bool wouldHarm = madman.WouldHarmAt(__instance.transform.position);
+                if (wouldHarm) madman.TryKnockbackPlayer(__instance);   // 有伤区才击退；无伤区既不扣血也不推人
+                return wouldHarm;
             }
             catch (Exception e)
             {
@@ -1779,43 +1800,25 @@ namespace LMaxWeapons
         }
     }
 
-    // M.A.D.M.A.N. 的爆炸伤害组件（挂在 MadmanExplosionPrefab 模板上，该模板已移除原版 HarmfulOnContact，独立对象池克隆出来的每个爆炸都带）：
+    // M.A.D.M.A.N. 的爆炸伤害组件（挂在 MadmanExplosionPrefab 模板上，该模板已移除原版 HarmfulOnContact 和 TriggerOnHitEffects，
+    // 所有 Collider2D 都是 Trigger，独立对象池克隆出来的每个爆炸都带）：
     //   - 只负责 M.A.D.M.A.N. 的径向伤害曲线；爆炸狙击枪走 ExplosionPrefab 的原版 HarmfulOnContact 固定伤害，两者互不共用对象池。
     //   - 命中目标时按「目标离 origin（开火时玩家位置）的真实距离」套伤害曲线：
     //       distance ≤ 10% × maxRadius → 0 伤害（连受击事件都不发）；
     //       distance 10% ～ 100% × maxRadius → 0% → 200% × baseDamage 线性。
-    //     这样内圈 10% 范围里无论被多少个爆炸的碰撞圈盖住都是真 0 伤害，曲线按目标所在半径生效；
+    //     这样内圈 10% 范围里无论被多少个爆炸的 Trigger 圈盖住都是真 0 伤害，曲线按目标所在半径生效；
     //     同一目标被 N 个爆炸同时命中就各结算一次（4 个爆炸重叠 = 吃 4 次）。
+    //   - 1.1.14 起 Collider2D 全是 Trigger：不参与物理 solver、不推任何刚体、爆炸之间也不会互相触发碰撞回调；
+    //     玩家在有伤区的击退改由 TryKnockbackPlayer 显式设置玩家 Rigidbody2D.velocity（原版爆炸不带 Knockback 组件，本来也不推敌人）。
     //   - 伤害基线 baseDamage 由开火快照 recipe.damage 传入，已包含 BulletDamage 与 ShootEvent（如爆头）修正。
     //   - 1.1.11 起命中走 Health.TakeDamage(DamageType.Bullet, damage)：吃 TweakBulletDamage（致命弹丸 / 龙之烙印 / 灵魂之力等）、
     //     TweakDamageEvent（玻璃之书等全伤害修正），并触发 TookDamageEvent（斩杀）与 BulletDamageKill；同时保留 HitNotification。
     public sealed class MadmanExplosionDamage : MonoBehaviour
     {
-        // 玩家碰撞体静态缓存：每次开火会生成大量爆炸，避免每个爆炸都 GetComponentsInChildren 分配数组；
-        // 换场景 / 换角色时 PlayerHealth 实例变化会重新取（Unity 销毁对象的 == null 语义自动生效）
-        static PlayerHealth cachedPlayerHealth;
-        static Collider2D[] cachedPlayerColliders;
-
         Vector2 origin;
         float maxRadius;
         float baseDamage;
         bool configured;
-
-        Collider2D[] myColliders;                 // 本爆炸自己的碰撞体（模板根上的 CircleCollider2D）
-        PlayerHealth boundPlayer;                 // 当前 IgnoreCollision 绑定的玩家
-        Collider2D[] boundPlayerColliders;        // 当前 IgnoreCollision 绑定的玩家碰撞体
-        bool playerCollisionIgnored;              // 当前是否已对玩家忽略碰撞
-        bool collisionStateKnown;                 // false 表示对象刚激活 / 玩家变化，需要重新调用 Physics2D.IgnoreCollision
-
-        void Awake()
-        {
-            EnsureSelfColliders();
-        }
-
-        void EnsureSelfColliders()
-        {
-            if (myColliders == null) myColliders = GetComponentsInChildren<Collider2D>(true);
-        }
 
         // 每次从对象池取出来激活前调用；必须在 SetActive(true) 前完成配置
         public void Configure(Vector2 origin, float maxRadius, float baseDamage)
@@ -1824,106 +1827,36 @@ namespace LMaxWeapons
             this.maxRadius = Mathf.Max(0.01f, maxRadius);
             this.baseDamage = Mathf.Max(0f, baseDamage);
             configured = true;
-            // 池对象正常是先 Configure 再 SetActive(true)，真正的 IgnoreCollision 在 OnEnable 里同步；
-            // 若以后有路径对已激活对象重新 Configure，这里立刻同步一次
-            if (isActiveAndEnabled) SyncPlayerCollision();
-        }
-
-        // 激活瞬间就同步一次：Unity 的 IgnoreCollision 在对象失活/激活时会被重置，不能只靠 FixedUpdate
-        void OnEnable()
-        {
-            collisionStateKnown = false;
-            if (configured) SyncPlayerCollision();
-        }
-
-        void OnDisable()
-        {
-            // 组件被单独禁用但物体仍激活时，补一次恢复碰撞，避免残留 IgnoreCollision；物体失活时 Unity 会自行重置
-            if (gameObject.activeInHierarchy && collisionStateKnown && playerCollisionIgnored
-                && myColliders != null && boundPlayerColliders != null)
-            {
-                ApplyIgnore(myColliders, boundPlayerColliders, false);
-            }
-            collisionStateKnown = false;
-            boundPlayer = null;
-            boundPlayerColliders = null;
-            playerCollisionIgnored = false;
-        }
-
-        void FixedUpdate()
-        {
-            if (!configured) return;
-            SyncPlayerCollision();
         }
 
         // 给玩家受击判定用（PlayerHurtByMadmanPatch 调用）：按世界坐标 worldPos 距 origin 的真实距离套同一条伤害曲线，
-        // 返回 true 表示该位置处于有伤区（>0 伤害，放行原版 PlayerHealth 扣血），false 表示 0 伤害区（屏蔽扣血）。
+        // 返回 true 表示该位置处于有伤区（>0 伤害，放行原版 PlayerHealth 扣血），false 表示 0 伤害区（屏蔽扣血与击退）。
         public bool WouldHarmAt(Vector3 worldPos)
         {
             if (!enabled || !configured) return false;
-            return WouldHarmAtRaw(worldPos);
-        }
-
-        // 不看组件 enabled 的原始距离判定：Configure / OnEnable 阶段也能用
-        bool WouldHarmAtRaw(Vector3 worldPos)
-        {
             float distance = Vector2.Distance(origin, (Vector2)worldPos);
             return WeaponsPlugin.MadmanDamageAtDistance(distance, maxRadius, baseDamage) > 0;
         }
 
-        static Collider2D[] GetPlayerColliders(PlayerHealth playerHealth)
+        // 1.1.14：玩家在有伤区被爆炸命中时的显式击退。
+        // 原版玩家 PlayerTransform 刚体是 Dynamic（linearDrag=100，MovePlayer 每帧会把物理位移吸收进根节点位置），
+        // 所以直接覆盖 velocity 为「从爆炸中心指向玩家」的径向初速度即可模拟原先实心碰撞的推开效果；
+        // 力度由常量 MadmanPlayerKnockbackSpeed 控制（原版物理推力没有显式常量，这是可调的手感值）。
+        public void TryKnockbackPlayer(PlayerHealth playerHealth)
         {
-            if (playerHealth == null) return null;
-            if (!ReferenceEquals(cachedPlayerHealth, playerHealth) || cachedPlayerColliders == null)
+            if (!enabled || !configured || playerHealth == null) return;
+            var rb = playerHealth.GetComponent<Rigidbody2D>();
+            if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
+
+            Vector2 playerPos = playerHealth.transform.position;
+            Vector2 dir = playerPos - (Vector2)transform.position;
+            if (dir.sqrMagnitude < 1e-8f)
             {
-                cachedPlayerHealth = playerHealth;
-                cachedPlayerColliders = playerHealth.GetComponentsInChildren<Collider2D>(true);
+                // 玩家正好站在爆炸中心：退而求其次用「开火点 → 玩家」方向，再不行朝上，避免零向量
+                dir = playerPos - origin;
+                if (dir.sqrMagnitude < 1e-8f) dir = Vector2.up;
             }
-            return cachedPlayerColliders;
-        }
-
-        // 1.1.13：同步本爆炸与玩家的物理碰撞开关。
-        // 玩家在 10% 无伤区（伤害曲线算出 0）→ 忽略碰撞，物理引擎不会推开玩家；
-        // 玩家在有伤区（>0）→ 恢复碰撞，保留原版「被炸扣 1 心 + 物理击退」。
-        // 每物理帧同步，玩家在爆炸存活的 0.3 秒内跨过 10% 边界也能正确切换。
-        void SyncPlayerCollision()
-        {
-            if (!configured) return;
-            var pc = PlayerController.Instance;
-            var playerHealth = pc != null ? pc.playerHealth : null;
-            if (playerHealth == null) return;
-
-            EnsureSelfColliders();
-            var playerColliders = GetPlayerColliders(playerHealth);
-            if (myColliders == null || myColliders.Length == 0 || playerColliders == null || playerColliders.Length == 0) return;
-
-            bool shouldIgnore = !WouldHarmAtRaw(playerHealth.transform.position);
-            bool playerChanged = !ReferenceEquals(boundPlayer, playerHealth) || !ReferenceEquals(boundPlayerColliders, playerColliders);
-            if (playerChanged)
-            {
-                boundPlayer = playerHealth;
-                boundPlayerColliders = playerColliders;
-                collisionStateKnown = false;
-            }
-            if (collisionStateKnown && playerCollisionIgnored == shouldIgnore) return;
-
-            ApplyIgnore(myColliders, playerColliders, shouldIgnore);
-            playerCollisionIgnored = shouldIgnore;
-            collisionStateKnown = true;
-        }
-
-        static void ApplyIgnore(Collider2D[] mine, Collider2D[] playerColliders, bool ignore)
-        {
-            if (mine == null || playerColliders == null) return;
-            for (int i = 0; i < mine.Length; i++)
-            {
-                if (mine[i] == null) continue;
-                for (int j = 0; j < playerColliders.Length; j++)
-                {
-                    if (playerColliders[j] == null) continue;
-                    Physics2D.IgnoreCollision(mine[i], playerColliders[j], ignore);
-                }
-            }
+            rb.velocity = dir.normalized * WeaponsPlugin.MadmanPlayerKnockbackSpeed;
         }
 
         void OnTriggerEnter2D(Collider2D other)
@@ -1931,6 +1864,7 @@ namespace LMaxWeapons
             TryHit(other != null ? other.gameObject : null);
         }
 
+        // 兜底：万一以后有非 Trigger 碰撞体挂了本组件，仍能结算伤害（当前模板全部是 Trigger，不会走这里）
         void OnCollisionEnter2D(Collision2D other)
         {
             TryHit(other != null ? other.gameObject : null);
