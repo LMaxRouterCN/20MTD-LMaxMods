@@ -107,6 +107,10 @@ namespace LMaxWeapons
 //   - 每发弹丸数量 = 波的数量：多波完全重叠、各自独立结算伤害；每圈音效只由第一波播一次，避免多波叠响
 //   - 整圈爆炸都落在 10% 无伤区内的圈直接跳过（对任何目标都只能是 0 伤害，不空放特效 / 音效）
 //   - 子弹命中触发的 Projectile.ImpactEvent 命中链仍未接（保持 1.1.10 行为，只发 HarmfulOnContact.HitNotification）
+// 1.1.12：多波不再完全重叠，改为依次错开发射：
+//   - 第 i 道波延后 (i - 1) × 波间隔 发射；基准波间隔 MadmanWaveLaunchStagger = 0.3 秒（= 1.5 × 圈间隔 0.2 秒），
+//     实际间隔 = 实际圈间隔 × (0.3 / 0.2)，和圈间隔一样吃 FireRate 缩放（攻速越快，后续波来得越快），下限跟随圈间隔下限
+//   - 多道波仍从同一个开火点（origin）出发，各自独立存活 / 结算伤害 / 每圈播音效；延迟期间波冻结在起点（暂停也冻结）
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -116,7 +120,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.11";
+        public const string Version = "1.1.12";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -155,6 +159,7 @@ namespace LMaxWeapons
         internal const float MadmanWaveSpeed = 5.0f;         // 基准波速（世界单位/秒），同时作为 gunData.projectileSpeed 底值；实际波速 = 该值 × 弹速倍率（ProjectileSpeed）
         internal const float MadmanExplosionInterval = 0.2f; // 基准圈间隔（秒）：实际圈间隔 = 该值 ÷ 攻速倍率（FireRate），下限见 MadmanMinExplosionInterval
         internal const float MadmanMinExplosionInterval = 0.05f; // 圈间隔下限（秒）：攻速再高也不会低于它，避免每帧整圈爆炸刷爆对象池
+        internal const float MadmanWaveLaunchStagger = 0.3f; // 基准攻速下相邻两道波的发射延迟（秒）= 1.5 × 基准圈间隔 0.2 秒；实际延迟按圈间隔同比例吃 FireRate 缩放
         internal const float MadmanSpreadNodeBonusPerPoint = 0.01f; // 扩散 → 节点数：每 +1 点扩散使基础节点数 +1%（负扩散不减少，仍以圆周覆盖点数为下限）
         internal const float MadmanMinProjectileSize = 0.05f;   // 子弹大小倍率下限（防止 0 倍缩放导致爆炸不可见 / 无碰撞）
         internal const float MadmanMaxProjectileSize = 5f;      // 子弹大小倍率上限（同原版 Projectile.size 的 Clamp(0,5)）
@@ -1106,6 +1111,7 @@ namespace LMaxWeapons
                     string descBaseSpeed = MadmanWaveSpeed.ToString("F1");
                     string descBaseInterval = MadmanExplosionInterval.ToString("F2");
                     string descMinInterval = MadmanMinExplosionInterval.ToString("F2");
+                    string descWaveStagger = MadmanWaveLaunchStagger.ToString("F2");
                     string descReload = MadmanReloadDuration.ToString("F1");
                     string descNoDmgPct = (MadmanNoDamageRadiusFraction * 100f).ToString("F0");
                     string descOuterPct = (MadmanOuterDamageMultiplier * 100f).ToString("F0");
@@ -1119,13 +1125,13 @@ namespace LMaxWeapons
                         + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 无伤害，" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。"
                         + "单点爆炸范围 = 基础范围 × 距离进度 " + descMinScalePct + "%～" + descMaxScalePct + "% × 子弹大小倍率（" + descMinSize + "～" + descMaxSize + " 倍）。"
                         + "每圈点位数先按覆盖圆周所需最少点数向上取整（宁可重叠不漏缝），每 +1 扩散再使基础点位数 +" + descSpreadPct + "%（负扩散不减少）。"
-                        + "每发弹丸数量 = 波的数量：多出的波完全重叠、各自独立结算伤害，每圈音效仍只播一次。弹匣 " + MadmanMaxAmmo + " 发，换弹 " + descReload + " 秒。";
+                        + "每发弹丸数量 = 波的数量：第 i 道波延后 (i - 1) × " + descWaveStagger + " 秒 ÷ 攻速倍率发射（从同一开火点出发，基准间隔 " + descWaveStagger + " 秒，与圈间隔同比例受攻速缩放），各波独立结算伤害并各自每圈播一次音效。弹匣 " + MadmanMaxAmmo + " 发，换弹 " + descReload + " 秒。";
                     string descEn = "Each shot releases an invisible expanding explosion wave from you. The wave's lifetime is fixed at " + descLife + " s; max radius = " + descBaseSpeed + " x Projectile Speed multiplier x " + descLife + " s (projectile speed boosts both expansion speed and range). "
                         + "A ring detonates every " + descBaseInterval + " s / Fire Rate multiplier (minimum " + descMinInterval + " s), with one explosion sound per ring and a final outer ring when the wave ends. "
                         + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - no damage in the first " + descNoDmgPct + "% of max radius, scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. "
                         + "Node blast scale = base blast range x " + descMinScalePct + "%-" + descMaxScalePct + "% distance progress x projectile size multiplier (" + descMinSize + "-" + descMaxSize + "x). "
                         + "Each ring's node count starts from the minimum needed to cover the circle (rounded up, no gaps), and each +1 Spread adds +" + descSpreadPct + "% to that base count (negative Spread never reduces it). "
-                        + "Each extra projectile fires one extra fully overlapping wave that settles damage independently; the ring sound still plays only once. " + MadmanMaxAmmo + "-round magazine, " + descReload + " s reload.";
+                        + "Each extra projectile adds one wave: wave i launches (i - 1) x " + descWaveStagger + " s / Fire Rate multiplier after the first (from the same firing point; base delay " + descWaveStagger + " s, scaled by Fire Rate just like the ring interval), and each wave settles damage independently with its own sound per ring. " + MadmanMaxAmmo + "-round magazine, " + descReload + " s reload.";
                     dict[KeyMadmanName] = "M.A.D.M.A.N.";
                     dict[KeyMadmanDesc] = chinese ? descZh : descEn;
                     dict[KeyMadmanEvoDamage] = chinese ? "高爆载荷" : "High-Yield Load";
@@ -1472,7 +1478,8 @@ namespace LMaxWeapons
         // - 子弹大小 = recipe.size（ProjectileSize，clamp 0.05～5）乘到每个节点爆炸范围上
         // - 圈间隔 = 0.2 秒 ÷ 攻速倍率（FireRate），下限 MadmanMinExplosionInterval；射速也仍缩短 shotCooldown
         // - 扩散 = Shooter.Shoot 传入的 spread：每 +1 点让基础节点数 +1%，负扩散不减少
-        // - 每发弹丸数 = 波数：多波完全重叠、各自独立结算伤害；每圈音效只由第一波播一次，避免多波叠响
+        // - 每发弹丸数 = 波数：第 i 道波延后 (i - 1) × 波间隔 发射（1.1.12），同一开火点出发、各自独立结算伤害和每圈音效；
+        //   基准波间隔常量 MadmanWaveLaunchStagger = 0.3 秒，按「实际圈间隔 / 基准圈间隔」同比例随 FireRate 缩放
         // - 波本身不可见，波前整圈点位由 MadmanWave 同步引爆原版爆炸特效；每圈只播一次原版爆炸音效，不逐次震屏
         internal static void SpawnMadmanWaves(PlayerController pc, ProjectileRecipe recipe, int numProjectiles, float spread)
         {
@@ -1486,6 +1493,8 @@ namespace LMaxWeapons
             if (pc.gun.stats != null)
                 interval = pc.gun.stats[StatType.FireRate].ModifyInverse(MadmanExplosionInterval);
             interval = Mathf.Max(MadmanMinExplosionInterval, interval);
+            // 波间隔 = 基准 0.3 秒 × (实际圈间隔 / 基准圈间隔) → 与圈间隔同比例受 FireRate 缩放，也继承圈间隔下限
+            float waveGap = interval * (MadmanWaveLaunchStagger / MadmanExplosionInterval);
             float baseDamage = Mathf.Max(0f, recipe.damage);
             float baseExplosionRadius = ExplosionRadius > 0f ? ExplosionRadius : 1f;
             int waveCount = Mathf.Max(1, numProjectiles);
@@ -1496,9 +1505,9 @@ namespace LMaxWeapons
                 var waveGo = new GameObject(waveCount > 1 ? "MadmanWave_" + (i + 1) : "MadmanWave");
                 waveGo.transform.position = origin;
                 var wave = waveGo.AddComponent<MadmanWave>();
-                // playSound：只有第一道波负责每圈音效，其它完全重叠的波静音（爆炸视觉和伤害仍然各自独立）
+                // startDelay：第 1 道立即出发，第 i 道延后 (i - 1) × waveGap 秒开始扩散（延迟期间留在原点，暂停也冻结）
                 wave.Init(origin, lifetime, waveSpeed, interval, baseExplosionRadius,
-                    baseDamage, projectileSize, spread, i == 0);
+                    baseDamage, projectileSize, spread, i * waveGap);
             }
         }
 
@@ -1844,7 +1853,7 @@ namespace LMaxWeapons
     //   - 单个爆炸的范围（localScale）= 距离曲线 50% → 100% × 子弹大小倍率（projectileSize）；
     //     点位数量用「缩放后的实际爆炸半径」计算，保证内圈小爆炸也能覆盖圆周、不漏缝。
     //   - 整圈爆炸最大触及范围都落在 10% 无伤区内的圈直接跳过（对任何目标都只能是 0 伤害，不空放特效 / 音效）。
-    //   - 每圈（含收尾最外圈；1.1.6 起不再有玩家脚下的起点爆炸）只播放一次原版爆炸音效；多波时只有第一波播（playSound）。
+    //   - 每圈（含收尾最外圈；1.1.6 起不再有玩家脚下的起点爆炸）只播放一次原版爆炸音效；多波错开发射后各波各自按自己的圈播音效。
     //   - 波存活到 lifetime 时，沿最外圈补一圈满伤害（200%）爆炸然后销毁波对象。
     public sealed class MadmanWave : MonoBehaviour
     {
@@ -1857,14 +1866,15 @@ namespace LMaxWeapons
         float baseDamage;
         float projectileSize;    // 子弹大小倍率（ProjectileSize，已 clamp）
         float spread;            // 原始扩散值（正数加节点，负数不减少）
-        bool playSound;          // 多波时只有第一波播音效，避免完全重叠的波同帧叠响
+        float startDelay;        // 1.1.12：开火后延迟多少秒才开始扩散（多波依次错开发射；期间冻结在原点）
         float age;               // 波已经扩散了多久
         float ringTimer;         // 距离下一次整圈引爆还剩多少秒（整圈共用一个计时器，保证同步）
         bool initialized;
 
         // 初始化：记录参数，不在玩家脚下放爆炸（1.1.6 取消 r=0 起点点位）；波从第一个 cycleInterval 圈开始引爆。
+        // startDelay > 0 时波先原地等待（带剩余帧时间补偿，低帧率下延迟也准确）。
         public void Init(Vector2 origin, float lifetime, float expandSpeed, float cycleInterval, float explosionRadius,
-            float baseDamage, float projectileSize, float spread, bool playSound)
+            float baseDamage, float projectileSize, float spread, float startDelay)
         {
             this.origin = origin;
             this.lifetime = Mathf.Max(0.01f, lifetime);
@@ -1875,7 +1885,7 @@ namespace LMaxWeapons
             this.baseDamage = Mathf.Max(0f, baseDamage);
             this.projectileSize = Mathf.Clamp(projectileSize, WeaponsPlugin.MadmanMinProjectileSize, WeaponsPlugin.MadmanMaxProjectileSize);
             this.spread = spread;
-            this.playSound = playSound;
+            this.startDelay = Mathf.Max(0f, startDelay);
             this.age = 0f;
             this.ringTimer = this.cycleInterval;
             initialized = true;
@@ -1887,6 +1897,19 @@ namespace LMaxWeapons
             if (PauseController.isPaused) return;   // 暂停（ESC 菜单）时波冻结，和游戏时间一致
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
+
+            // 1.1.12：多波错开发射。延迟还没走完就原地等待；本帧剩余时间继续用于波扩散，保证延迟精确到秒
+            if (startDelay > 0f)
+            {
+                if (startDelay > dt)
+                {
+                    startDelay -= dt;
+                    return;
+                }
+                dt -= startDelay;
+                startDelay = 0f;
+                if (dt <= 0f) return;
+            }
 
             float duration = lifetime;   // 1.1.11：存活时间固定，不再用 maxRadius / expandSpeed 反算
             age += dt;
@@ -1934,7 +1957,7 @@ namespace LMaxWeapons
                 // 伤害由每个爆炸上的 MadmanExplosionDamage 在命中时按目标距 origin 的距离结算（不再这里预先算）
                 WeaponsPlugin.SpawnMadmanExplosionAt(pos, origin, maxRadius, baseDamage, scale);
             }
-            if (playSound) WeaponsPlugin.PlayExplosionSound();
+            WeaponsPlugin.PlayExplosionSound();
         }
 
         // 按覆盖圆周所需的最少爆炸点数，向上取整（宁可重叠，不能漏缝）
@@ -1962,7 +1985,7 @@ namespace LMaxWeapons
                 Vector2 pos = origin + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * maxRadius;
                 WeaponsPlugin.SpawnMadmanExplosionAt(pos, origin, maxRadius, baseDamage, scale);
             }
-            if (playSound) WeaponsPlugin.PlayExplosionSound();
+            WeaponsPlugin.PlayExplosionSound();
         }
     }
 }

@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.11）
+# LMax Weapons（LMax 的武器 · 1.1.12）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -20,7 +20,7 @@
 
 ## 武器二：M.A.D.M.A.N.
 
-| 项目 | 数值（1.1.11） |
+| 项目 | 数值（1.1.12） |
 |---|---|
 | 解锁价格 | 5000 灵魂 |
 | 基础伤害 | 50（走 `recipe.damage`：BulletDamage × ShootEvent 修正） |
@@ -35,7 +35,7 @@
 | 爆炸波扩散速度 | `recipe.projectileSpeed`（基准 5 世界单位 / 秒 × 弹速倍率） |
 | 爆炸圈间隔 | `FireRate.ModifyInverse(0.2)` 秒（基准 0.2 秒；攻速越高圈越密），下限 `MadmanMinExplosionInterval = 0.05` 秒；整圈点位同时引爆，每圈播一次原版爆炸音效 |
 | 节点数量 | 先按覆盖圆周所需最少点数精确计算并向上取整（宁可重叠不漏缝）；每 +1 扩散使基础点数 +1%（`MadmanSpreadNodeBonusPerPoint = 0.01`），负扩散不减少 |
-| 每发弹丸数量 | 每多 1 发弹丸多生成 1 道完全重叠的波，各自独立结算伤害；每圈音效只由第一波播放一次 |
+| 每发弹丸数量 | 每多 1 发弹丸多生成 1 道波；第 i 道波延后 `(i - 1) × 0.3 秒 × (实际圈间隔 / 0.2)` 发射（基准 0.3 秒，同样吃 FireRate 缩放），同一开火点出发，各波独立结算伤害并各自每圈播一次音效 |
 | 原版爆炸碰撞半径 | 1.0 世界单位（`PF_GrenadeExplosion` 的 `CircleCollider2D.radius`） |
 | 模型 / 贴图 / 图标 | 基于原版榴弹发射器模型（保留 `Shooter` / 枪口火光），枪身换成 `Assets/MADMAN.png`（409×321 普通梗图，嵌入 DLL，Bilinear 采样）：pivot 固定在图片正中间 = 手握位置，贴图中心对齐枪根；`GunSprite` 的 `Animator` 被删掉（防止开火动画换回榴弹发射器帧）；世界宽度固定 2.0（高度按宽高比 ≈1.57），`Firepoint` 摆在图片右边缘中点；选枪格子同狙击枪用 `preserveAspect = true` 保持宽高比适应 |
 | 开火音效 | 左键开火时播放 `Assets/MadmanGunshot.wav`（22050Hz / 16bit / 单声道 PCM，≈3.98 秒，嵌入 DLL）：运行时解析 WAV 生成 AudioClip，克隆原版榴弹发射器枪声的 `SoundEffectSO`（沿用其音量 / pitch 配置）只替换 clips，赋给 `gun.gunshotSFX` |
@@ -44,13 +44,13 @@
 
 ### 机制
 
-1. 每次开火释放 `numProjectiles` 道从玩家位置向外匀速扩散的隐形爆炸波（1.1.11 起波数 = 每发弹丸数量，默认 1 道；多道完全重叠、各自独立结算伤害）。`Shooter.Shoot` 被 prefix 拦截并手动补发 `TweakProjectileRecipe`，`onShoot` 照常扣弹；伤害 / 弹速 / 子弹大小取 `ProjectileRecipe` 快照（已含 `Gun.ShootEvent` 修改，如爆头增益）。
+1. 每次开火释放 `numProjectiles` 道从玩家位置向外匀速扩散的隐形爆炸波（1.1.11 起波数 = 每发弹丸数量，默认 1 道；1.1.12 起多道波**不完全重叠**：第 i 道波延后 `(i - 1) × 波间隔` 开始扩散，基准波间隔 `MadmanWaveLaunchStagger = 0.3s`（= 1.5 × 基准圈间隔 0.2s），实际波间隔 = 实际圈间隔 × (0.3 / 0.2)，与圈间隔同比例吃 FireRate 缩放；延迟期间波冻结在同一开火点，暂停也冻结；各波独立结算伤害、各自每圈播音效）。`Shooter.Shoot` 被 prefix 拦截并手动补发 `TweakProjectileRecipe`，`onShoot` 照常扣弹；伤害 / 弹速 / 子弹大小取 `ProjectileRecipe` 快照（已含 `Gun.ShootEvent` 修改，如爆头增益）。
 2. 波前**整圈同步引爆**：每隔 `cycleInterval = 0.2 ÷ 攻速倍率`（最低 0.05 秒；整圈共用计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）。整圈爆炸最大触及范围都落在 10% 无伤区内的圈会跳过（避免空放特效/音效）。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N_base = ceil(π / (2·asin(Re × scale / (2r))))`（`r ≤ Re×scale/2` 时为 1），再按扩散加成 `N = max(N_base, ceil(N_base × (1 + max(0, spread) × 0.01)))`；负扩散不减少，仍以覆盖圆周的最少点数为下限。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
 4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血，>0 伤害放行原版扣血（1 心/次，带无敌帧、闪避与防护判定）。
 5. 单个爆炸节点的最终范围（`localScale`）= 距离曲线 `50% → 100%`（`MadmanExplosionScaleAtRadius`，10% 进度处 50%，最外圈 100%）× 子弹大小倍率（`recipe.size`，clamp 0.05～5，`MadmanNodeScaleAtRadius`）。1.1.6 起玩家脚下（r=0）的起点点位已取消。
 6. 伤害取开火快照 `recipe.damage`（已含 BulletDamage 与 ShootEvent 修正），交给波的每个爆炸作为 `baseDamage`；命中时再经过 `TakeDamage(DamageType.Bullet, ...)` 的 TweakBulletDamage / TweakDamageEvent 修正。
-7. 波存活满固定寿命（约 1.82 秒）时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波结束已不足半个圈间隔，就跳过由最外圈统一补。**每圈（含收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`，多波时只由第一波播放；仍不逐次震屏。
+7. 波存活满固定寿命（约 1.82 秒）时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波结束已不足半个圈间隔，就跳过由最外圈统一补。**每圈（含收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`，多波错开后各波各自按自己的圈播放；仍不逐次震屏。
 8. 爆炸对象池 80：整圈同步引爆时，基准情况下当前圈最多 29 个 + 上一圈（0.3s 生命周期内）约 27 个，峰值约 56；弹速/扩散/多波/投射物大小会改变实际峰值，池本身支持不够自动扩容。
 9. 选枪菜单里在爆炸狙击枪之后追加第 13 个枪格（克隆十字弩条目），同样禁用 `*Victories` 文本、`preserveAspect=true`。
 
@@ -78,7 +78,7 @@
 - **Harmony 补丁 2（命中爆炸）**：`Projectile.OnCollisionEnter2D` postfix —— 只对带 `SniperBulletMarker` 的子弹、且撞到带 `Health` 的目标时触发 `SpawnExplosion`；复刻原版 `ExplosiveProjectile.SpawnExplosive`：从池里取爆炸物、把 `Harmful.damageAmount` 设为 `FloorToInt(proj.damage)`、放到子弹位置、缩放 = 子弹大小、激活、震屏 + 音效 + `ExplosiveProjectile.ProjExplodeEvent` 通知（`isSecondary` 时不发）。
 - **Harmony 补丁 3（模型模板临时激活）**：`Gun.LoadGun` prefix / postfix —— 只对新枪生效：前置把隐藏模板 `SetActive(true)`，让 `Instantiate` 出来的枪模型是激活状态、`GetComponentsInChildren<Shooter>()` 能收集到开火组件；后置立刻把模板 `SetActive(false)` 藏回原位。参数名 `gunToLoad` 必须与原版一致。
 - **Harmony 补丁 4（本地化补种）**：`LocalizationSystem.UpdateDictionaries` postfix —— 切语言重建字典后重新写入自定义词条。
-- **Harmony 补丁 5（M.A.D.M.A.N. 开火拦截，1.1.11 重构）**：`Shooter.Shoot` prefix（参数 `recipe, numProjectiles, spread`）—— 当前枪是 `MadmanGun` 且属于玩家当前枪时，先手动 `PostNotification(TweakProjectileRecipe, recipe)`，再调用 `SpawnMadmanWaves(pc, recipe, numProjectiles, spread)`（按 `recipe.damage / projectileSpeed / size` 与 `stats[FireRate]`、`numProjectiles`、`spread` 生成 1～N 道 `MadmanWave`）、用反射激活 `Shooter.muzzleFlashObject`、手动调用 `shooter.onShoot?.Invoke()` 走 `Gun.OnShooterShoot` 扣弹，然后返回 `false` 跳过原版 `Shooter.Shoot`，不生成普通子弹。`MadmanWave` 是运行时临时 GameObject，场景切换自动销毁；`PauseController.isPaused` 时冻结；按公式均布点位并复用对象池里的 `PF_MadmanExplosion`（M.A.D.M.A.N. 专用模板：已移除 `HarmfulOnContact`，只挂 `MadmanExplosionDamage`）。`SpawnMadmanExplosionAt` 配置 origin/maxRadius/baseDamage 后激活，命中时 `Health.TakeDamage(DamageType.Bullet, damage)` 按目标距 origin 的距离结算；爆炸狙击枪的 `SpawnExplosionAt` 仍走 `PF_ExplosiveSniperExplosion` 的原版固定伤害（0 伤害时关闭碰撞体，避免对 `enabled=false` 无效）。
+- **Harmony 补丁 5（M.A.D.M.A.N. 开火拦截，1.1.11 重构）**：`Shooter.Shoot` prefix（参数 `recipe, numProjectiles, spread`）—— 当前枪是 `MadmanGun` 且属于玩家当前枪时，先手动 `PostNotification(TweakProjectileRecipe, recipe)`，再调用 `SpawnMadmanWaves(pc, recipe, numProjectiles, spread)`（按 `recipe.damage / projectileSpeed / size` 与 `stats[FireRate]`、`numProjectiles`、`spread` 生成 1～N 道 `MadmanWave`）、用反射激活 `Shooter.muzzleFlashObject`、手动调用 `shooter.onShoot?.Invoke()` 走 `Gun.OnShooterShoot` 扣弹，然后返回 `false` 跳过原版 `Shooter.Shoot`，不生成普通子弹。`MadmanWave` 支持 `startDelay` 延迟启动（多波错开发射；Update 里先扣除延迟再扩散，剩余帧时间补偿，暂停冻结）；按公式均布点位并复用对象池里的 `PF_MadmanExplosion`（M.A.D.M.A.N. 专用模板：已移除 `HarmfulOnContact`，只挂 `MadmanExplosionDamage`）。`SpawnMadmanExplosionAt` 配置 origin/maxRadius/baseDamage 后激活，命中时 `Health.TakeDamage(DamageType.Bullet, damage)` 按目标距 origin 的距离结算；爆炸狙击枪的 `SpawnExplosionAt` 仍走 `PF_ExplosiveSniperExplosion` 的原版固定伤害（0 伤害时关闭碰撞体，避免对 `enabled=false` 无效）。
 
 ## 装机和验证
 
@@ -86,14 +86,14 @@
 2. 标题 → 开始游戏 → 选角色 → 选枪界面第 12 格是爆炸狙击枪，第 13 格是 M.A.D.M.A.N.；两格都显示锁图标 + 红点「Unlock 5000」（没有十字弩的「15 ✦」战绩），各自点 Unlock 扣 5000 点解锁。爆炸狙击枪描述：伤害 40 / 射速 2.0 / 每发弹丸 01 / 弹匣 05 / 换弹 1.5；M.A.D.M.A.N. 描述：伤害 50 / 射速 0.5 / 每发弹丸 01 / 弹匣 01 / 换弹 5.0，附带「整圈同步引爆、每圈一次音效、最大射程前 10% 无伤害、之后线性到最外圈 200%」说明；选枪格子里的 M.A.D.M.A.N. 图标保持原图宽高比适应格子、不拉伸。
 3. 进局：标题界面 / 模式选择界面不再有贴图残留；战斗中只在角色手上有一把自绘 PNG 狙击枪（握持像素钉在角色手部、枪口朝准星、不会粘在出身点地面）；左上角弹药 005/005、开火 5 发后自动换弹（头顶出现换弹条，1.5 秒后回满 005/005）。
 4. 子弹是奶油色风筝形（尾长头短）；命中敌人时出现榴弹同款爆炸（原版 `ExplosionFX` 帧动画 + 震屏 + 榴弹爆炸音效），穿透 2 能连续命中最多 3 个目标、无 bounce。
-5. 选 M.A.D.M.A.N. 进局：手上是用户提供的梗图贴图（图片正中心钉在握持点、不会粘在出身点地面），左键开火听到新的自定义开火音效（`Assets/MadmanGunshot.wav`，原版枪声已被替换）/ 图片右边缘的枪口火光，弹匣变成 001/001，随后 5 秒换弹条；玩家脚下不再出现爆炸（1.1.6 取消起点点位），间隔 `0.2s ÷ 攻速倍率`（最低 0.05s）后开始沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。节点爆炸范围 = 距离曲线 50%～100% × 子弹大小倍率；敌人按自己离你的真实距离吃伤害：最大半径前 10% 范围内严格 0 伤害，10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage / 爆头等修正同步增长，并吃致命弹丸 / 龙之烙印 / 灵魂之力 / 斩杀）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波固定存活约 1.82 秒，最大半径 = 5 × 弹速倍率 × 1.82；弹速越高波跑得越快、射得更远，扩散越高每圈点位越多，每发弹丸多 1 就多 1 道完全重叠的波；存活到时在最外圈补一圈满范围、200% 伤害后结束。
+5. 选 M.A.D.M.A.N. 进局：手上是用户提供的梗图贴图（图片正中心钉在握持点、不会粘在出身点地面），左键开火听到新的自定义开火音效（`Assets/MadmanGunshot.wav`，原版枪声已被替换）/ 图片右边缘的枪口火光，弹匣变成 001/001，随后 5 秒换弹条；玩家脚下不再出现爆炸（1.1.6 取消起点点位），间隔 `0.2s ÷ 攻速倍率`（最低 0.05s）后开始沿波前**整圈同时**爆一圈原版爆炸（角度均匀、从内向外一圈圈同心扩散，每圈只响一次爆炸音效，特效留在原地播完）。节点爆炸范围 = 距离曲线 50%～100% × 子弹大小倍率；敌人按自己离你的真实距离吃伤害：最大半径前 10% 范围内严格 0 伤害，10%～100% 从 0% 线性升到 200%（最外圈满额 100 基础伤害，随 BulletDamage / 爆头等修正同步增长，并吃致命弹丸 / 龙之烙印 / 灵魂之力 / 斩杀）；敌人站在几个爆炸重叠处就按该距离的伤害吃几次。波固定存活约 1.82 秒，最大半径 = 5 × 弹速倍率 × 1.82；弹速越高波跑得越快、射得更远，扩散越高每圈点位越多，每发弹丸多 1 就多 1 道延后 `0.3 秒 ÷ 攻速倍率` 发射的波；存活到时在最外圈补一圈满范围、200% 伤害后结束。
 6. 加载日志应有：`[LMaxWeapons] 枪贴图加载完成：32x9 握持像素(7,6) 枪口像素(31,3) 局部枪口偏移=(1.500, 0.188)`、`[LMaxWeapons] M.A.D.M.A.N. 枪贴图加载完成：409x321 PPU=204.50 世界尺寸=2.00x1.6 握持点=正中间(0.5,0.5)`、`[LMaxWeapons] 原版火炮射程=4.5464 → M.A.D.M.A.N. 基准最大半径(弹速倍率1)=9.0928，爆炸基础碰撞半径=1.000`、`[LMaxWeapons] M.A.D.M.A.N. 固定波存活时间=1.8185 秒…`、`[LMaxWeapons] 爆炸狙击枪组装完成：damage=40 speed=40 ammo=5 pierce=2`、`[LMaxWeapons] M.A.D.M.A.N. 组装完成：damage=50 ammo=1 reload=5 baseWaveSpeed=5 baseInterval=0.2 baseLifetime=1.819 baseRange=9.093` 和 `已把「爆炸狙击枪」注入选枪菜单…` / `已把「M.A.D.M.A.N.」注入选枪菜单…`（共 13 把枪）；无 Harmony / 注入报错。
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.11） |
+| `LMaxWeapons.dll` | 模组本体（1.1.12） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -106,7 +106,7 @@
 - 依赖克隆原版资源：`RevolverData` / `CrossbowData` / `GrenadeLauncherData` 的名字或结构如果因游戏更新改变，需要跟着改 `EnsureBuilt` / `BuildSniperModel` 里的常量。
 - 爆炸狙击枪删掉了模型 `Animator`（没有原版开火后坐动画，保留 `PF_MuzzleFlash` 枪口火光，枪声借用十字弩）；M.A.D.M.A.N. 也删掉了 `GunSprite` 的 `Animator`（防止开火动画把贴图换回榴弹发射器帧；保留 `Shooter` / `PF_MuzzleFlash` 枪口火光），开火音效 1.1.8 起是 `Assets/MadmanGunshot.wav`（嵌入 DLL，不再是原版枪声；`SoundEffectSO` 沿用原版榴弹枪声的音量 / pitch 配置），枪身与选枪图标都是 `Assets/MADMAN.png`（pivot 正中间 = 手握位置，战斗内世界宽度固定 2.0 单位，高度按原图宽高比；改大小改 `MadmanSpriteWorldWidth` 即可）。
 - M.A.D.M.A.N. 数值（基础伤害 50、射击间隔 2.0s = 射速 0.5 发/秒、换弹 5.0s、基准波速 5 单位/秒、基准圈间隔 0.2s、圈间隔下限 0.05s、固定波存活时间 ≈1.82s、前 10% 无伤害、最外圈 200%、扩散每点 +1% 节点、解锁价 5000、3 个进化内容）与狙击枪一样都是 `WeaponsPlugin` 顶部常量，可按手感直接改常量重编；武器描述会按这些常量/基准寿命自动拼接。
-- M.A.D.M.A.N. 每圈（1.1.6 起含收尾最外圈，不再有起点 r=0 爆炸）只调用一次 `ExplosionSound.Play(null)`，不会因为一圈有 29 个爆炸就叠 29 次音效；不逐次震屏；1.1.11 起多波也只由第一波播一次。原版 `SoundEffectSO` 对同名音效有最多 10 个同时播放的限流，如果实测觉得音效太密 / 尾声被吞，可调大 `MadmanExplosionInterval` 或后续换更短的音效。
+- M.A.D.M.A.N. 每圈（1.1.6 起含收尾最外圈，不再有起点 r=0 爆炸）只调用一次 `ExplosionSound.Play(null)`，不会因为一圈有 29 个爆炸就叠 29 次音效；不逐次震屏；1.1.12 起多波错开发射，各波各自每圈播一次。基准波间隔 `0.3s` 可在 `MadmanWaveLaunchStagger` 调。原版 `SoundEffectSO` 对同名音效有最多 10 个同时播放的限流，如果实测觉得音效太密 / 尾声被吞，可调大 `MadmanExplosionInterval` 或后续换更短的音效。
 - 1.1.11 起 M.A.D.M.A.N. 仍**不**发 `Projectile.ImpactEvent`（元素附魔 / OnHitTrigger 等命中触发词条不会从爆炸触发），只发 `HarmfulOnContact.HitNotification`；伤害已走 `TakeDamage(DamageType.Bullet)`。径向圈距 = 波速 × 圈间隔，随弹速增加不会被自动压回，内圈可能出现径向空带（只保证每圈圆周被节点完全覆盖）。
 - 选枪菜单现在 13 格（原版 11 + 新 2）：若原版网格布局为固定 6 列会排成三行（6+6+1），`Buttons` 容器按拉伸锚点留白，正常不溢出；实机请顺手看一眼第 13 格位置。
 - 枪身贴图是嵌入 DLL 的手绘 PNG（`Assets/ExplosiveSniperRifle.png`，Point 采样），不修改游戏目录里的任何资产；子弹贴图仍是运行时 `Texture2D` 生成，退出即消失。
@@ -118,6 +118,11 @@
 
 ## Changelog
 
+- **1.1.12**：多波错开发射。
+  - 新增常量 `MadmanWaveLaunchStagger = 0.3f`（基准攻速下相邻两道波的发射延迟，= 1.5 × 基准圈间隔 0.2s）；实际波间隔 `waveGap = interval × (0.3 / 0.2)`，和圈间隔同比例受 `stats[FireRate]` 缩放并继承圈间隔下限。
+  - `SpawnMadmanWaves` 给第 i 道波传入 `startDelay = i × waveGap`（第 1 道 0 延迟立即出发），所有波仍在同一开火点 origin、同一发快照参数；原先「多波完全重叠、只有第一波播音效」的 `playSound` 逻辑删除，改为各波 `MadmanWave` 各自延迟启动、各自每圈播音效。
+  - `MadmanWave` 用 `startDelay` 字段替代 `playSound`：Update 里先扣延迟，延迟结束当帧把剩余 `dt` 继续用于扩散，保证低帧率下延迟仍准确；暂停时延迟和波一起冻结。
+  - 武器描述与 README 同步补充多波延迟公式；版本号升到 1.1.12。
 - **1.1.11**：M.A.D.M.A.N. 属性映射重构 + 固定波存活时间 + 武器描述写全。
   - 伤害命中由 `Health.HPChange(-damage)` 改为 `Health.TakeDamage(DamageType.Bullet, damage)`：吃 TweakBulletDamage（致命弹丸 / 龙之烙印 / 灵魂之力等）与 TweakDamageEvent，触发 TookDamageEvent（斩杀）与 BulletDamageKill；保留 `HarmfulOnContact.HitNotification`，仍未发 `Projectile.ImpactEvent`。
   - `Shooter.Shoot` 拦截 prefix 改为接收 `ProjectileRecipe recipe, int numProjectiles, float spread`，手动补发 `TweakProjectileRecipe`（对齐原版事件顺序）；伤害 / 弹速 / 子弹大小直接取 recipe 快照，吃到 `Gun.ShootEvent`（如爆头增益）。
