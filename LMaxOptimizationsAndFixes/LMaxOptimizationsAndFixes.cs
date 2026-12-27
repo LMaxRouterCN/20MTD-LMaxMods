@@ -50,7 +50,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.1.1";
+        public const string PluginVersion = "1.1.2";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -73,16 +73,16 @@ namespace LMaxOptimizationsAndFixes
                 0.6f,
                 "虚无附魔光效进入/退出的环形波浪扩散时长（秒）");
 
-            // 升级选择慢动作过渡（默认 0.8s 平滑渐停、选完 0.2s 后开始 1.0s 平滑恢复；填 0 可关掉对应效果恢复原版）
+            // 升级选择慢动作过渡（默认 1.2s 平滑渐停、选完 0.2s 后开始 1.8s 平滑恢复；填 0 可关掉对应效果恢复原版）
             LevelUpSlowDownDuration = Config.Bind(
                 "LevelUpSlowMotion",
                 "SlowDownDuration",
-                0.8f,
+                1.2f,
                 "升级选择弹出时时间从正常速度平滑降到暂停的时长（秒），0 = 原版直接暂停");
             LevelUpResumeDuration = Config.Bind(
                 "LevelUpSlowMotion",
                 "ResumeDuration",
-                1.0f,
+                1.8f,
                 "选完升级后时间从暂停平滑恢复到正常速度的时长（秒），0 = 原版直接恢复");
             LevelUpResumeDelay = Config.Bind(
                 "LevelUpSlowMotion",
@@ -2013,8 +2013,8 @@ namespace LMaxOptimizationsAndFixes
         internal static LevelUpTimeDilationDriver Instance;
 
         private LevelUpDilationPhase _phase = LevelUpDilationPhase.Idle;
-        private float _slowDownDuration = 0.8f;
-        private float _resumeDuration = 1.0f;
+        private float _slowDownDuration = 1.2f;
+        private float _resumeDuration = 1.8f;
         private float _resumeDelay = 0.2f;
         private float _progress;
         private float _fromScale = 1f;       // 本次渐停起点倍率（通常是 1）
@@ -2161,7 +2161,10 @@ namespace LMaxOptimizationsAndFixes
         /// </summary>
         private void HandlePowerupConfirm(PowerupMenuState state)
         {
-            if (state == null || _phase != LevelUpDilationPhase.PausedBySelection) return;
+            if (state == null) return;
+            // 渐停时间拉长后，可能玩家在菜单刚弹出、时间还没完全降到 0 时就点了升级：先把渐停收尾成原版暂停
+            if (_phase == LevelUpDilationPhase.SlowingDown) EnterNativeSelectionPause();
+            if (_phase != LevelUpDilationPhase.PausedBySelection) return;
             var gc = state.GetComponentInParent<GameController>();
             if (gc == null) return;
             // 停掉原版末尾 1s 等待，避免它稍后再 UnPause 一次或重复 ChangeState
@@ -2192,7 +2195,10 @@ namespace LMaxOptimizationsAndFixes
         /// </summary>
         private void HandleGunEvoClicked(GunEvoMenuState state)
         {
-            if (state == null || _phase != LevelUpDilationPhase.PausedBySelection) return;
+            if (state == null) return;
+            // 同上：菜单显示时若渐停还没完成，先收尾成原版暂停
+            if (_phase == LevelUpDilationPhase.SlowingDown) EnterNativeSelectionPause();
+            if (_phase != LevelUpDilationPhase.PausedBySelection) return;
             var gc = state.GetComponentInParent<GameController>();
             if (gc == null) return;
             CancelPendingExit();
@@ -2212,6 +2218,29 @@ namespace LMaxOptimizationsAndFixes
             gc.ChangeState<CombatState>();
         }
 
+        /// <summary>
+        /// 结束渐停阶段：把时间倍率定格在 0 并放行一次原版 Pause()，
+        /// 让 _isPaused 翻转、所有依赖 PauseController.isPaused 的系统真正进入暂停。
+        /// 正常由 Update 在渐停进度到 1 时调用；玩家在菜单刚弹出就抢点时可提前收尾。
+        /// </summary>
+        private void EnterNativeSelectionPause()
+        {
+            _progress = 1f;
+            Time.timeScale = 0f;
+            _phase = LevelUpDilationPhase.PausedBySelection;
+            if (_controller == null)
+            {
+                // 暂停控制器丢了（场景销毁等）：别把新场景卡在 0，直接恢复目标倍率退出过渡
+                Time.timeScale = _targetScale;
+                _phase = LevelUpDilationPhase.Idle;
+                return;
+            }
+            // 放行这一次原版 Pause()：翻转 _isPaused，让所有检查 isPaused 的系统进入暂停状态
+            _allowNativePause = true;
+            _controller.Pause();
+            _allowNativePause = false;
+        }
+
         private void Update()
         {
             switch (_phase)
@@ -2221,20 +2250,7 @@ namespace LMaxOptimizationsAndFixes
                     _progress += Time.unscaledDeltaTime / Mathf.Max(0.0001f, _slowDownDuration);
                     if (_progress >= 1f)
                     {
-                        _progress = 1f;
-                        Time.timeScale = 0f;
-                        _phase = LevelUpDilationPhase.PausedBySelection;
-                        if (_controller == null)
-                        {
-                            // 暂停控制器丢了（场景销毁等）：别把新场景卡在 0，直接恢复目标倍率退出过渡
-                            Time.timeScale = _targetScale;
-                            _phase = LevelUpDilationPhase.Idle;
-                            break;
-                        }
-                        // 放行这一次原版 Pause()：翻转 _isPaused，让所有检查 isPaused 的系统进入暂停状态
-                        _allowNativePause = true;
-                        _controller.Pause();
-                        _allowNativePause = false;
+                        EnterNativeSelectionPause();
                     }
                     else
                     {

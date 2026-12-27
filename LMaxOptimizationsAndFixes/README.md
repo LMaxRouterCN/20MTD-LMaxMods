@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.1
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.2
 
 ## 功能一：虚无状态附魔光效
 
@@ -41,12 +41,12 @@
 
 选择升级（三选一或 20 级枪械进化）时，原版会瞬间把时间倍率切到 0 直接定格。现在改成：
 
-- **弹出升级界面时**：周围世界的时间倍率按 smoothstep 曲线从当前值平滑降到 0（默认 0.8 秒），期间敌人、弹幕、计时器都以减速状态继续运行，降完后才真正进入原版暂停并弹出升级界面。
-- **选完升级后**：原版在菜单收起后会硬等 1 秒才 `UnPause`/回战斗状态，这段时间世界完全定格，就是「选完卡一下」的来源。现在改为只等 `ResumeDelay` 让菜单收起动画开始播放，就解除暂停并把时间倍率从 0 按 smoothstep 曲线平滑恢复到正常值（默认 1.0 秒），三选一和 20 级枪械进化都走这套提前收尾。
+- **弹出升级界面时**：周围世界的时间倍率按 smoothstep 曲线从当前值平滑降到 0（默认 1.2 秒），期间敌人、弹幕、计时器都以减速状态继续运行，降完后才真正进入原版暂停并弹出升级界面。若菜单显示得比渐停早、玩家抢在渐停结束前就点选，会先自动把渐停收尾成真正暂停再走提前收尾，避免状态错位。
+- **选完升级后**：原版在菜单收起后会硬等 1 秒才 `UnPause`/回战斗状态，这段时间世界完全定格，就是「选完卡一下」的来源。现在改为只等 `ResumeDelay` 让菜单收起动画开始播放，就解除暂停并把时间倍率从 0 按 smoothstep 曲线平滑恢复到正常值（默认 1.8 秒），三选一和 20 级枪械进化都走这套提前收尾。
 - **不影响其它暂停**：ESC 暂停菜单、宝箱、恶魔交易、夏娜光环等其它 `PauseController.Pause()` 调用完全走原版瞬间暂停；过渡途中如果被其它暂停打断，会立刻放弃慢动作过渡并把时间控制权交还原版。
 - **可配置**：在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[LevelUpSlowMotion]` 中调整：
-  - `SlowDownDuration`：进入升级时的渐停时长（秒，默认 `0.8`，填 `0` 恢复原版直接暂停）
-  - `ResumeDuration`：选完升级后的渐恢复时长（秒，默认 `1.0`，填 `0` 恢复原版直接恢复）
+  - `SlowDownDuration`：进入升级时的渐停时长（秒，默认 `1.2`，填 `0` 恢复原版直接暂停）
+  - `ResumeDuration`：选完升级后的渐恢复时长（秒，默认 `1.8`，填 `0` 恢复原版直接恢复）
   - `ResumeDelay`：选完升级后等待菜单收起动画的延迟（秒，默认 `0.2`；原版这里硬等 1 秒）
 
 ### 怎么实现的
@@ -58,6 +58,11 @@
 | `LevelUpTimeDilationPatches` | Harmony 挂点：`PowerupMenuState.Enter` / `GunEvoMenuState.Enter` 前缀打选择标记，`PauseController.Pause()` 前缀拦截升级暂停，`PauseController.UnPause()` 后置接住恢复过程（原版瞬间设回 1 的倍率改为驱动从 0 平滑抬升），`PowerupMenuState.OnConfirm` / `GunEvoMenuState.OnEvoClicked` 后置提前结束原版选完后的 1 秒硬暂停并开始渐恢复 |
 
 ## 更新日志
+
+### 1.1.2
+- 慢动作再拉长：`SlowDownDuration` 0.8 → 1.2 秒，`ResumeDuration` 1.0 → 1.8 秒。
+- 提前点选保护：如果玩家在菜单刚弹出、渐停还没走完时就点了升级/进化，会先把渐停立即收尾成原版暂停，再走提前收尾，避免因渐停时长变长导致状态错位。
+- 内部抽出 `EnterNativeSelectionPause()`，统一渐停完成时和抢点时的「定格 + 原版 Pause」逻辑。
 
 ### 1.1.1
 - 修复：选完升级后「恢复没生效、还是卡一下」——原版 `PowerupMenuState.EndLevelUpAnimationCR` 在菜单收起后硬等 1 秒才 `UnPause`，这 1 秒里世界完全定格；现在在 `OnConfirm` 后置直接停掉这段尾部等待，只等 `ResumeDelay`（默认 0.2 秒）就让菜单收起并开始渐恢复。20 级枪械进化同样在进化装备后提前回战斗状态，不再等剩余 1 秒。
