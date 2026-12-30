@@ -1,4 +1,4 @@
-# Simple Health Bars（简单血条 · 1.1.1）
+# Simple Health Bars（简单血条 · 1.3.0）
 
 在《20 Minutes Till Dawn》里给每个活着的怪物头顶画一条**红色血条**。
 
@@ -11,7 +11,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `SimpleHealthBars.dll` | 模组本体（1.1.1）：`HealthBarLayer`（世界空间 SpriteRenderer，每帧刷新）+ 血条对象池 |
+| `SimpleHealthBars.dll` | 模组本体（1.3.0）：`HealthBarLayer`（世界空间按排序层/序号分组的合批 MeshRenderer，每帧重建血条四边形） |
 | `SimpleHealthBars.cs` | 源码，命名空间 `SimpleHealthBars`，插件 GUID `com.lmaxrouter.mtd.simplehealthbars`，显示名 `Simple Health Bars` |
 | `SimpleHealthBars.csproj` | 工程文件：只写 `<AssemblyName>SimpleHealthBars</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
 
@@ -21,9 +21,21 @@
 - **血量**：敌人 GameObject 上的 `flanne.Health`（`HP` / `maxHP`）
 - **头顶位置**：敌人 `SpriteRenderer.bounds` 顶边中点再往上 `4px + 半条高`（按主相机正交尺寸换算成世界单位），血条直接摆在那个世界坐标
 - **血条尺寸**：宽 = 精灵宽 × 0.8，夹在 30~140 屏幕像素换算的世界单位；高 6 屏幕像素
-- **绘制**：世界空间里的两个 `SpriteRenderer`（半透明黑底槽 + 红条，共用一张 4×4 纯白 Sprite，长宽用 `localScale` 表示世界单位）；每帧从对象池取条复用，用不到的条隐藏；红条宽度 = 整条宽 × `HP / maxHP`
-- **为什么是「世界空间」**：游戏的界面（HUD、升级选卡、ESC 暂停菜单…）挂在 **ScreenSpaceCamera** 画布（相机 `UICam`，CanvasScaler scaleFactor=2.4）上；ScreenSpaceOverlay 画布永远在所有相机之后绘制，所以 1.0.x 不管 `sortingOrder` 调多小都压不到游戏 UI 下面。改成世界里的 `SpriteRenderer` 后：主相机把场景画完 → UI 相机再把界面画在上面，血条天然在所有 UI 之下；世界内用 `sortingOrder = 30000`（fill 30001）排在敌人精灵之上
+- **绘制（1.3.0）**：不再给每条血条创建 2 个 SpriteRenderer，而是按 `sortingLayerID / sortingOrder` 分组，把同组血条合并进一个 MeshRenderer；每帧重建可见血条四边形顶点，顶点色区分半透明黑底槽与红条，排序、位置、宽度、颜色与旧版一致，Renderer 数量从「2 × 敌人数」降到「排序组数」
+- **性能（1.2.0 / 1.2.1）**：缓存主相机与每个敌人的 `Health` / `SpriteRenderer`，只在数值或排序变化时写 Transform / Renderer；屏幕外敌人跳过 Bounds 计算与顶点写入，回到屏幕内自动恢复
+- **为什么是「世界空间」**：游戏的界面（HUD、升级选卡、ESC 暂停菜单…）挂在 **ScreenSpaceCamera** 画布（相机 `UICam`，CanvasScaler scaleFactor=2.4）上；ScreenSpaceOverlay 画布永远在所有相机之后绘制，所以 1.0.x 不管 `sortingOrder` 调多小都压不到游戏 UI 下面。改成世界空间后：主相机把场景画完 → UI 相机再把界面画在上面，血条天然在所有 UI 之下
+- **树能盖住血条（1.1.2）**：血条不再固定 `sortingOrder = 30000`，按所属敌人 `SpriteRenderer` 的 `sortingLayerID / sortingOrder` 同步排序。底槽和红条用同一个排序序号，红条靠 `z = -0.01` 离相机更近来盖住底槽；敌人被树压到低层级时（例如 LMaxMonstersAndSpawning 钻树阶段），血条也一起被树挡住，敌人恢复排序后血条同步恢复
 - **显示时机**：不再按游戏状态隐藏——升级选卡、ESC 暂停等界面出现时血条照常留在下面；切回主菜单 / 场景切换后敌人列表清空，血条自动全部隐藏
+
+## 1.3.0 / 1.2.x 改了什么
+
+- **1.3.0**：血条渲染改为按排序层/排序序号分组合批的 MeshRenderer（每帧重建四边形顶点，顶点色区分底槽与红条），消除每条血条 2 个 SpriteRenderer 的渲染器开销，画面与排序规则保持不变
+- **1.2.0**：缓存 `Camera.main`、敌人 `Health` / `SpriteRenderer`；只在血量、宽度、排序变化时写 Transform / Renderer 属性
+- **1.2.1**：屏幕外敌人剔除，不再对远离相机的敌人算 Bounds / 写顶点；回到屏幕内自动恢复
+
+## 1.1.2（相对 1.1.1）改了什么
+
+- **树会盖住血条**：血条排序从写死 `30000`（fill `30001`）改为跟随敌人精灵的 `sortingLayerID / sortingOrder`，底槽与红条同序号（红条靠 `z = -0.01` 盖住底槽）。脑怪在树后被树遮住时，头顶血条不再浮在树冠上面；钻出恢复排序后血条也恢复可见。没有 `SpriteRenderer` 可跟随的敌人仍退回 `30000`
 
 ## 1.1.1（相对 1.1.0）改了什么
 
