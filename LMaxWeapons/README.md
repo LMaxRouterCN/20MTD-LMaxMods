@@ -1,4 +1,4 @@
-# LMax Weapons（LMax 的武器 · 1.1.18）
+# LMax Weapons（LMax 的武器 · 1.1.26）
 
 给《20 Minutes Till Dawn》新增两把武器：**爆炸狙击枪 / Explosive Sniper Rifle** 和 **M.A.D.M.A.N.**。不改磁盘资产，所有枪数据 / 模型 / 子弹 / 爆炸都在标题界面运行时克隆原版资源拼出来。
 
@@ -14,7 +14,7 @@
 | 射速 | 2.0 发/秒（`shotCooldown = 0.5s`） |
 | 弹速 | 初始同原版十字弩（运行时抄 `CrossbowData.projectileSpeed`，不写死） |
 | 散布 / 不精准 | 0 / 0（指哪打哪） |
-| 子弹外形 | 「尾部更长的菱形」（风筝形）：128×48 贴图，最宽处靠前 64%，尾段约 81px、头段约 46px；长度与原版圆形子弹直径一致（0.2 世界单位） |
+| 子弹外形 | 「尖头朝前的三角形」：128×128 贴图 @64 PPU、Sprite 子节点 scale 0.1 → 实际占地 **0.2×0.2 世界单位**（同原版圆形子弹直径）；等腰三角形，平底在尾、尖头朝前（右侧）。1.1.23 起重建成子物体 `Trail` 动态拖尾：挂在三角形平底后方、起始宽度 = 贴图实际宽度、`time=0.1s`（长度 = 当前弹速 × 0.1s）、奶油色、`sortingOrder` 沿用原版 0、与子弹同 layer；1.1.25 起已移除临时 3 倍试看缩放，恢复正式大小 |
 | 枪身贴图 | 手绘 PNG `Assets/ExplosiveSniperRifle.png`（32×9，嵌入 DLL，16 PPU = 每像素 1/16 世界单位，和原版 16×16 @16PPU 枪贴图的像素大小一致 → 2.0×0.5625 世界单位）：`#333333` 像素 = 手握位置 → 作为 Sprite pivot / 枪根挂点；`#2D2D2D` 像素 = 枪口 → 相对手握像素的偏移（当前 1.5, 0.1875）给 `Firepoint`；选枪格子、战斗/死亡结算左上角装备栏、进化选择界面全部走统一 `ApplyWeaponIconFit`（`Simple` + `preserveAspect = true`）保持宽高比适应居中显示 |
 | 解锁价格 | 5000 点（走原版 `Unlockable` 解锁流程，点击 Unlock 按钮真实扣 5000 点并写入存档） |
 
@@ -26,7 +26,7 @@
 | 基础伤害 | 50（走 `recipe.damage`：BulletDamage × ShootEvent 修正） |
 | 伤害结算 | `Health.TakeDamage(DamageType.Bullet, damage)`：吃 TweakBulletDamage（致命弹丸 / 龙之烙印 / 灵魂之力等）、TweakDamageEvent（玻璃之书等全伤害修正），触发 TookDamageEvent（斩杀）与 BulletDamageKill；仍发 `HarmfulOnContact.HitNotification`，未发 `Projectile.ImpactEvent` |
 | 伤害曲线 | 按命中目标距开火位置的真实距离结算，按实际最大半径归一化：最大半径前 10% 为无伤区（1.1.16 起区内不产生爆炸节点；区外爆炸范围扫进区内时仍有爆炸特效但 0 伤害、不击退）；10% 处开始 0% → 200% 线性，最外圈 200%（基础伤害 50 → 最外圈单次爆炸 100）；同一目标被几个爆炸重叠命中就各结算几次 |
-| 单点爆炸范围 | 距离曲线 50% → 100%（与伤害共用 10%～100% 进度）× 子弹大小倍率（`recipe.size`，clamp 0.05～5，同原版 `Projectile.size` 上限）；每圈点位数量按缩放后的实际爆炸半径重算，保证圆周不漏缝 |
+| 单点爆炸范围 | 距离曲线 50% → 100%（与伤害共用 10%～100% 进度）× 子弹大小倍率（`recipe.size`，1.1.26 起仅设 0.05 下限，不设上限）；每圈点位数量按缩放后的实际爆炸半径重算，保证圆周不漏缝 |
 | 弹匣 | 1 发 |
 | 射击间隔 | 2.0 秒（射速 0.5 发/秒，`shotCooldown = 2.0s`；FireRate 同时缩短它和圈间隔） |
 | 换弹时间 | 5.0 秒 |
@@ -48,7 +48,7 @@
 2. 波前**整圈同步引爆**：每隔 `cycleInterval = 0.2 ÷ 攻速倍率`（最低 0.05 秒；整圈共用计时器），按当前半径重新均分一圈点位，同帧全部引爆原版爆炸特效 `PF_GrenadeExplosion`（`ExplosionFX_0` + 0.3s 生命周期，留在原地播完）。1.1.16 起节点中心在 10% 无伤区内（`radius ≤ 10% × maxRadius`）的整圈直接不引爆（不生成爆炸、不播音效；r=0 起点也天然跳过）。
 3. 点位数量随半径增长：按相邻点位中点的弦长 ≤ 当前爆炸的实际碰撞直径推导 `N_base = ceil(π / (2·asin(Re × scale / (2r))))`（`r ≤ Re×scale/2` 时为 1），再按扩散加成 `N = max(N_base, ceil(N_base × (1 + max(0, spread) × 0.01)))`；负扩散不减少，仍以覆盖圆周的最少点数为下限。每圈角度均匀分布（第 i 个角 = `2πi / N`）。
 4. 伤害曲线按**命中目标距 origin（开火时玩家位置）的真实距离**结算（`MadmanExplosionDamage` 组件，挂在 M.A.D.M.A.N. 专用爆炸模板 `PF_MadmanExplosion` 上，随对象池克隆）：`distance ≤ 0.1R → 0`（直接 return），之后按 `t = (distance - 0.1R) / 0.9R` 线性提升到 200%（`floor(baseDamage × 2 × t)`），超过最大半径 R 的目标封顶 200%；R = 当前波速 × 固定存活时间，所以弹速提升会把伤害曲线和 10% 无伤区一起按空间同比拉伸。命中调用 `Health.TakeDamage(DamageType.Bullet, damage)`（1.1.11），每个爆炸独立结算，敌人重叠吃几个爆炸就扣几次伤害。模板已 `DestroyImmediate` 移除原版 `HarmfulOnContact` 和 `TriggerOnHitEffects`，所有 `Collider2D.isTrigger = true`，独立对象池 tag `PF_MadmanExplosion`。**自伤规则（1.1.5，1.1.14 改 Trigger + 显式击退）**：爆炸保留 `HarmfulToPlayer` tag，`PlayerHealth.CheckCollision` 前置补丁按玩家当前位置距 origin 的真实距离套同一条伤害曲线：0 伤害跳过扣血且不击退；>0 伤害先由 `PlayerHurtByExplosionPatch` 调用 `TryKnockbackPlayer` 给玩家 Dynamic `Rigidbody2D.velocity` 赋一次径向初速度（常量 `ExplosionPlayerKnockbackSpeed = 30`，可调手感），再放行原版扣血（1 心/次，带无敌帧、闪避与防护判定；无敌帧内仍在有伤区被推，和以前实心碰撞一致）。1.1.14 起爆炸碰撞体全是 Trigger：不参与物理 solver、不推任何刚体、爆炸之间不会互相触发回调，也删掉了 1.1.13 的 `IgnoreCollision` 同步；原版 `TriggerOnHitEffects` 一并移除，不再因碰撞误发 `Projectile.ImpactEvent`。1.1.16 起无伤区内节点不引爆；无伤区外第一圈节点中心在 10% 外（基准 r=1.0 > 0.909），其爆炸范围仍会扫进无伤区，该区域照常显示爆炸特效但按目标距离判 0 伤害、不击退。
-5. 单个爆炸节点的最终范围（`localScale`）= 距离曲线 `50% → 100%`（`MadmanExplosionScaleAtRadius`，10% 进度处 50%，最外圈 100%）× 子弹大小倍率（`recipe.size`，clamp 0.05～5，`MadmanNodeScaleAtRadius`）。1.1.16 起无伤区内节点不爆炸，r=0 起点和其它内圈节点一起自然跳过（不再需要 1.1.6 的单独 r=0 特判）。
+5. 单个爆炸节点的最终范围（`localScale`）= 距离曲线 `50% → 100%`（`MadmanExplosionScaleAtRadius`，10% 进度处 50%，最外圈 100%）× 子弹大小倍率（`recipe.size`，1.1.26 起仅设 0.05 下限、不设上限，`MadmanNodeScaleAtRadius`）。1.1.16 起无伤区内节点不爆炸，r=0 起点和其它内圈节点一起自然跳过（不再需要 1.1.6 的单独 r=0 特判）。
 6. 伤害取开火快照 `recipe.damage`（已含 BulletDamage 与 ShootEvent 修正），交给波的每个爆炸作为 `baseDamage`；命中时再经过 `TakeDamage(DamageType.Bullet, ...)` 的 TweakBulletDamage / TweakDamageEvent 修正。
 7. 波存活满固定寿命（约 1.82 秒）时，在最外圈整圈补一轮满额（200%）爆炸后销毁；如果某个普通圈到点时距离波结束已不足半个圈间隔，就跳过由最外圈统一补。**每圈（含收尾最外圈）只播一次原版爆炸音效** `ExplosionSound.Play(null)`，多波错开后各波各自按自己的圈播放；仍不逐次震屏。
 8. 爆炸对象池 80：整圈同步引爆时，基准情况下当前圈最多 29 个 + 上一圈（0.3s 生命周期内）约 27 个，峰值约 56；弹速/扩散/多波/投射物大小会改变实际峰值，池本身支持不够自动扩容。
@@ -93,7 +93,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxWeapons.dll` | 模组本体（1.1.18） |
+| `LMaxWeapons.dll` | 模组本体（1.1.26） |
 | `LMaxWeapons.cs` | 源码，命名空间 `LMaxWeapons`，插件 GUID `com.lmaxrouter.mtd.weapons`，显示名 `LMax Weapons` |
 | `LMaxWeapons.csproj` | 工程文件：只写 `<AssemblyName>LMaxWeapons</AssemblyName>` 和枪身 PNG 的嵌入资源项；公共引用都在仓库根 `Directory.Build.props`（1.0.2 起额外引用了 `UnityEngine.ImageConversionModule` 给 `Texture2D.LoadImage` 用） |
 | `Assets/ExplosiveSniperRifle.png` | 手绘枪身贴图（32×9 RGBA），以 `LMaxWeapons.ExplosiveSniperRifle.png` 这个逻辑名嵌入 DLL，运行时 `LoadImage` 加载 |
@@ -132,6 +132,22 @@
 
 ## Changelog
 
+- **1.1.26**：配合 `LMaxOptimizationsAndFixes` 的子弹大小对数递减曲线（不设上限），移除 M.A.D.M.A.N. 自己的 5 倍子弹大小上限：`MadmanNodeScaleAtRadius` / `SpawnMadmanWaves` / `MadmanWave.Init` 三处 clamp 改为只保留 `MadmanMinProjectileSize = 0.05` 下限；中英文武器描述同步改为「下限 0.05 倍，不设上限」。版本号升到 1.1.26。
+- **1.1.25**：用户确认三角形子弹 + 拖尾效果后，移除临时 3 倍试看缩放（`TrialBulletVisualScale`），恢复正式尺寸：`Sprite` 子节点保持原版 `localScale=(0.1, 0.1, 1)` → 实际占地 0.2×0.2 世界单位，拖尾起始宽度自动回到 0.2（与三角形底边等宽）。版本号升到 1.1.25。
+- **1.1.24**：修复重建的三角形子弹拖尾在游戏里看不见。
+  - 根因：1.1.23 把 Trail 的 `sortingOrder` 设成 `-1`，被场景背景/地面层盖住；另外 Trail 子物体用了默认 layer 0，没跟子弹的 Bullet 层对齐；顺带发现 3 倍试看缩放把 `Sprite` 子节点的 Z 也乘成了 3。
+  - 修复：`sortingOrder` 改回沿用原版尾迹的 0；`trailGo.layer = go.layer`；试看缩放只改 X/Y、Z 保持 1。版本号升到 1.1.24。
+- **1.1.23**：给三角形子弹重建动态拖尾（按用户反馈「没有拖尾」）。
+  - 不用原版根节点 `TrailRenderer`（它从子弹中心起、宽 0.1856，会和三角形错位），改为在 `BuildSniperBullet()` 里创建子物体 `Trail`：位置在三角形平底（尾部）正后方，`startWidth` = 贴图实际宽度（3 倍试看时 0.6，正式 1x 时 0.2），`endWidth = 0`；沿用原版 `time=0.1s`、`minVertexDistance=0.1`、奶油色 `colorGradient`、`Default-Line` 材质、`View` 对齐；`sortingOrder=-1` 垫在子弹贴图后面。长度仍然随速度缩放（= 当前弹速 × 0.1s）。版本号升到 1.1.23。
+- **1.1.22**：修复 1.1.21 三角形子弹在游戏里显示成一条横线的问题。
+  - 根因：`BuildTriangleBulletSprite()` 的半宽公式 `(W - 1 - x) / (W - 1)` 是 int 整数除法，x > 0 时恒为 0，只有最左一列有高度，三角形退化成一条线。
+  - 修复：除数显式转 float：`(W - 1 - x) / (float)(W - 1)`，恢复正常等腰三角形；版本号升到 1.1.22。
+- **1.1.21**：按用户要求把爆炸狙击枪子弹从菱形改成三角形（尖头朝前）。
+  - 复用原有的 128×128 画布、64 PPU、Sprite 子节点 scale 0.1 流程：半宽公式改成单段线性收尖（平底在尾 x=0 占满 128px 高，尖头在 x=127），占地仍为 0.2×0.2（同原版 `T_Circle`）；函数改名 `BuildKiteBulletSprite()` → `BuildTriangleBulletSprite()`；`TrailRenderer` 仍保持移除；临时 3 倍试看缩放保留。版本号升到 1.1.21。
+- **1.1.20**：移除爆炸狙击枪子弹的三角形尾迹，改成纯风筝形子弹。
+  - 根因：克隆自左轮子弹的根节点自带 `TrailRenderer`（`time = 0.1s`、`startWidth = 0.1856`、高速下拖出很长的尖三角形），之前的 1.1.19 只把贴图加宽到 0.2×0.2，但尾迹仍在，视觉上还是「三角形底边拼一个大菱形」。
+  - 修复：`BuildSniperBullet()` 用 `DestroyImmediate` 移除所有 `TrailRenderer`，子弹只显示纯风筝贴图本身；保留 128×128 画布（0.2×0.2 占地，同原版 `T_Circle`）。当前 `TrialBulletVisualScale = 3f` 是给用户临时看轮廓的 3 倍缩放，正式值改回 1f 即可。版本号升到 1.1.20。
+- **1.1.19**：爆炸狙击枪子弹贴图画布从 128×48 改为 128×128（实际占地 0.2×0.2，同原版 `T_Circle`），修复宽度只有 0.075 世界单位、被尾迹盖掉大半的问题。
 - **1.1.18**：修复爆炸狙击枪在死亡结算页面左上角装备栏里的图标被拉成方块糊成一块。
   - 根因：原版 `LoadoutInitializer.Start` 直接把 `Loadout.GunSelection.icon` 赋给左上角装备栏的 `gunIcon` Image，没有设 `preserveAspect`（原版 16×16 正方形枪图标看不出来）；本模组爆炸狙击枪贴图是 32×9 长条、M.A.D.M.A.N. 是 409×321 横图，被压进正方形槽位拉伸变形。
   - 修复：抽出统一方法 `WeaponsPlugin.ApplyWeaponIconFit(Image image, Sprite icon = null)`（`type = Image.Type.Simple` + `preserveAspect = true`，即 UI 的「保持宽高比 / 适应」）。三处图标入口全部复用它：`InjectOneWeapon` 选枪格子、`LoadoutIconFitPatch`（Harmony 后置 `LoadoutInitializer.Start` 给 `gunIcon` 套用）、`GunEvoIconFitPatch`（Harmony 后置 `GunEvoUI.SetProperties` 给进化图标套用）；全局补丁对所有枪生效，以后新增武器不用再单独写适配代码。版本号升到 1.1.18。

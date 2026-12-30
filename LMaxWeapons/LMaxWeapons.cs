@@ -27,7 +27,7 @@ namespace LMaxWeapons
     //   - 命中敌人时爆炸（复用原版榴弹发射器的爆炸预制体/爆炸伤害/音效/震屏，每次命中敌人都炸一次，穿透继续往前飞）
     //   - 弹匣 5 发（maxAmmo = 5，走原版 StatType.MaxAmmo 管线）
     //   - 子弹飞行速度初始值和原版十字弩一样（运行时直接抄 CrossbowData.projectileSpeed，不写死）
-    //   - 子弹外形是「尾部更长的菱形」：运行时生成的风筝形（前尖短、尾尖长）贴图，替换掉原版圆形子弹贴图
+    //   - 子弹外形是「尖头朝前的三角形」：运行时生成的 128×128 等腰三角形（平底在尾、尖头在右），实际占地 0.2×0.2 同原版圆形子弹，替换掉原版圆形子弹贴图
     // 1.0.1 修复与补充：
     //   - 解锁价格 5000：保留克隆条目的 Unlockable 并追加进原版 gunUnlocker.unlockables（真实扣点解锁 + 存档持久化）
     //   - 武器描述里写明伤害计算公式
@@ -147,6 +147,28 @@ namespace LMaxWeapons
 //   - 修复：抽出统一的 ApplyWeaponIconFit(Image, Sprite)：type=Simple + preserveAspect=true（保持宽高比 / 适应），
 //     选枪菜单格子、战斗/结算 LoadoutInitializer.gunIcon、枪械进化选择界面 GunEvoUI.icon 三处全部走它；
 //     两处原版 UI 用 Harmony 后置全局补丁（LoadoutIconFitPatch / GunEvoIconFitPatch）覆盖，以后新增武器不用再单独写适配。
+// 1.1.19：爆炸狙击枪子弹贴图画布从 128×48 改为 128×128（占地 0.2×0.2，同原版 T_Circle），修复宽度只有 0.075 被尾迹盖住的问题。
+// 1.1.20：找到真正的「倒三角」来源——克隆自左轮子弹根节点自带的 TrailRenderer 尾迹；
+//   BuildSniperBullet 里用 DestroyImmediate 移除所有 TrailRenderer，子弹只显示纯风筝形贴图本身；
+//   同时保留用户临时试看的 3 倍视觉缩放（BuildSniperBullet 里的 TrialBulletVisualScale，正式值应为 1f）。
+// 1.1.21：按用户要求把爆炸狙击枪子弹从菱形改成三角形（尖头朝前，平底在尾）：
+//   BuildTriangleBulletSprite() 复用原来的 128×128 画布、64 PPU 流程，半宽公式从风筝形两段斜线改成单段线性收尖；
+//   仍保留用户临时试看的 3 倍视觉缩放（TrialBulletVisualScale）。
+// 1.1.22：修复 1.1.21 三角形退化成一条横线的问题：
+//   半宽公式 (W - 1 - x) / (W - 1) 是两个 int 相除，x > 0 时整数除法结果恒为 0，只有最左一列有高度；
+//   把除数显式转成 float：((W - 1 - x) / (float)(W - 1))，恢复正常的等腰三角形。
+// 1.1.23：按用户要求给三角形子弹恢复动态拖尾：
+//   原版根节点 TrailRenderer 从子弹中心起、宽 0.1856，和三角形贴图错位，1.1.20 曾整个移除；
+//   现在在 BuildSniperBullet 里重建为子物体 Trail：挂在三角形平底（尾部）后方、起宽 = 贴图实际宽度（随 3 倍试看缩放同步）、
+//   沿用原版 time=0.1s / 奶油色 / Default-Line 材质 / View 对齐，拖尾长度仍 = 当前弹速 × 0.1s；sortingOrder=-1 垫在贴图后面。
+// 1.1.24：修复重建的拖尾在游戏里看不见：
+//   1) Trail 的 sortingOrder 之前写成 -1，被场景背景/地面层盖住；改回沿用原版尾迹的 sortingOrder（0）；
+//   2) Trail 子物体层改回和子弹相同的 layer（Bullet）；
+//   3) 顺手修复 3 倍试看缩放把 Sprite 子节点的 Z 也乘成 3 的问题，现在只缩放 X/Y、保持 Z=1。
+// 1.1.25：用户确认三角形 + 动态拖尾效果后，移除临时 3 倍试看缩放，恢复正式大小（Sprite 子节点 scale 0.1 → 占地 0.2×0.2，
+//   拖尾起宽随贴图实际宽度自动回到 0.2，从三角形平底开始拖出）。
+// 1.1.26：配合 LMaxOptimizationsAndFixes 的子弹大小对数递减曲线，移除 M.A.D.M.A.N. 自己残留的 5 倍子弹大小上限
+//   （只保留 0.05 下限；节点范围、波初始化和描述同步更新）。
 // 实现方式：不落盘改游戏资产。标题界面加载后，在内存里克隆原版枪数据/模型/子弹/爆炸预制体，拼一把新枪，
     // 并往选枪菜单（GunMenu）末尾追加一个条目；进局时原版 Gun.LoadGun 会照常加载它。
     // 另外：原版 20 级会进「枪械进化」菜单（GunEvoMenuState.GenerateEvolutions 固定抽 3 个进化，空列表会越界），
@@ -156,7 +178,7 @@ namespace LMaxWeapons
     {
         public const string GUID = "com.lmaxrouter.mtd.weapons";
         public const string PluginName = "LMax Weapons";
-        public const string Version = "1.1.18";
+        public const string Version = "1.1.26";
 
         // ---------------- 枪身贴图（手绘 PNG 嵌入资源） ----------------
         const string SniperTextureResource = "LMaxWeapons.ExplosiveSniperRifle.png";   // .csproj 里 EmbeddedResource 的 LogicalName
@@ -199,7 +221,8 @@ namespace LMaxWeapons
         internal const float ExplosionPlayerKnockbackSpeed = 30f; // 玩家在有伤区被爆炸（M.A.D.M.A.N. / 爆炸狙击枪）命中时的径向击退初速度（世界单位/秒）；替代原版实心碰撞给玩家 Dynamic 刚体的推力，想调手感改这里
         internal const float MadmanSpreadNodeBonusPerPoint = 0.01f; // 扩散 → 节点数：每 +1 点扩散使基础节点数 +1%（负扩散不减少，仍以圆周覆盖点数为下限）
         internal const float MadmanMinProjectileSize = 0.05f;   // 子弹大小倍率下限（防止 0 倍缩放导致爆炸不可见 / 无碰撞）
-        internal const float MadmanMaxProjectileSize = 5f;      // 子弹大小倍率上限（同原版 Projectile.size 的 Clamp(0,5)）
+        // 1.1.26：移除原版 5 倍子弹大小上限（子弹大小递减曲线位于 LMaxOptimizationsAndFixes，这里不再二次截断）
+        // internal const float MadmanMaxProjectileSize = 5f;    // 旧上限，已废弃
         internal const float MadmanNoDamageRadiusFraction = 0.1f; // 最大半径前 10% 为无伤区：区内不产生爆炸节点，区外爆炸波及区内目标也判 0 伤害（从 10% 处开始 0% → 200% 线性）
         internal const float MadmanMinExplosionScale = 0.5f;   // 单个爆炸节点基础范围倍率 50%（内圈，还要再乘子弹大小倍率）
         internal const float MadmanMaxExplosionScale = 1f;     // 单个爆炸节点基础范围倍率 100%（最外圈，还要再乘子弹大小倍率）
@@ -401,11 +424,11 @@ namespace LMaxWeapons
                 GrenadeGun = grenade;
                 FlameCannonGun = flame;
 
-                // 1) 运行时贴图：嵌入资源里的手绘狙击枪身 PNG（32×9）+ M.A.D.M.A.N. 贴图（409×321）+ 代码生成的风筝形子弹
+                // 1) 运行时贴图：嵌入资源里的手绘狙击枪身 PNG（32×9）+ M.A.D.M.A.N. 贴图（409×321）+ 代码生成的三角形子弹
                 // （狙击枪贴图加载时会顺带算出握持 pivot 和枪口偏移 SniperMuzzleOffset；M.A.D.M.A.N. 贴图 pivot 固定在图片正中间）
                 SniperIcon = LoadSniperSpriteFromResource();
                 MadmanIcon = LoadMadmanSpriteFromResource();
-                Sprite bulletSprite = BuildKiteBulletSprite();
+                Sprite bulletSprite = BuildTriangleBulletSprite();
 
                 // 2) 从榴弹发射器的子弹上拿到原版爆炸三件套（爆炸预制体 / 震屏 / 音效）
                 var grenadeEP = grenade.bullet != null ? grenade.bullet.GetComponent<ExplosiveProjectile>() : null;
@@ -483,7 +506,7 @@ namespace LMaxWeapons
                 // 3) 克隆左轮模型 → 换掉动画器/贴图/开火点，做成狙击枪模型
                 GameObject model = BuildSniperModel(revolver.model);
 
-                // 4) 克隆左轮子弹 → 换子弹贴图（尾部更长的菱形）+ 挂标记组件（命中爆炸补丁靠它认人）
+                // 4) 克隆左轮子弹 → 换子弹贴图（尖头朝前的三角形）+ 挂标记组件（命中爆炸补丁靠它认人）
                 GameObject bullet = BuildSniperBullet(revolver.bullet, bulletSprite);
 
                 // 5) 本地化文本（两把枪的枪名 / 描述 / 进化名）
@@ -997,20 +1020,22 @@ namespace LMaxWeapons
             return spr;
         }
 
-        // 「尾部更长的菱形」子弹贴图：白色（颜色由 SpriteRenderer.color 上色，跟原版子弹一样吃奶油色），
-        // 形状是风筝形：右端是短尖（弹头），左端是长尖（尾巴），最宽处靠前 → 尾段明显比头段长。
-        static Sprite BuildKiteBulletSprite()
+        // 「尖头朝前的三角形」子弹贴图：白色（颜色由 SpriteRenderer.color 上色，跟原版子弹一样吃奶油色），
+        // 等腰三角形：平底在左（尾部，x=0，占满 128px 高），尖头在右（弹头，x=W-1），半宽从左到右线性收到 0。
+        // 画布与占地沿用 128×128 @64 PPU、Sprite 子节点 scale 0.1 → 实际 0.2×0.2 世界单位，和原版圆形子弹 T_Circle 一致；
+        // TrailRenderer 已在 1.1.20 的 BuildSniperBullet 里移除，所以这里只需要管纯三角形轮廓本身。
+        static Sprite BuildTriangleBulletSprite()
         {
-            const int W = 128, H = 48;
+            const int W = 128, H = 128;
             float cy = (H - 1) * 0.5f;
-            float xWide = (W - 1) * 0.64f;   // 最宽处的 x：0.64 → 尾长 ≈ 81px、头长 ≈ 46px（尾巴更长）
             var px = new Color32[W * H];
             for (int y = 0; y < H; y++)
             {
                 for (int x = 0; x < W; x++)
                 {
-                    // 顶点：尾尖(0, cy) / 上下角(xWide, 0 和 H-1) / 前尖(W-1, cy)
-                    float half = x <= xWide ? cy * (x / xWide) : cy * ((W - 1 - x) / (W - 1 - xWide));
+                    // 顶点：尾底上下角 (0, 0 / H-1) / 前尖 (W-1, cy)
+                    // 注意：必须把除数转成 float，否则 (W - 1 - x) / (W - 1) 是整数除法，x>0 时全是 0，三角形会退化成一条线（1.1.21 的 bug）
+                    float half = cy * ((W - 1 - x) / (float)(W - 1));
                     float d = Mathf.Abs(y - cy) - half;      // <= 0 在形状内
                     float a = Mathf.Clamp01(0.5f - d);       // 1px 抗锯齿边缘
                     px[y * W + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
@@ -1019,7 +1044,7 @@ namespace LMaxWeapons
             var tex = new Texture2D(W, H, TextureFormat.RGBA32, false) { name = "T_ExplosiveSniperBullet", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             tex.SetPixels32(px);
             tex.Apply(false, false);
-            // 64 PPU → 2 x 0.75 世界单位；原版子弹 Sprite 子节点 localScale=0.1 → 实际 0.2 x 0.075，长度和原版圆形子弹直径相同（0.2）
+            // 64 PPU → 2 x 2 世界单位（同原版圆形子弹 200px@100PPU 的 2 x 2）；原版子弹 Sprite 子节点 localScale=0.1 → 实际 0.2 x 0.2，和原版子弹占地一致
             var spr = Sprite.Create(tex, new Rect(0, 0, W, H), new Vector2(0.5f, 0.5f), 64f);
             spr.name = "T_ExplosiveSniperBullet";
             return spr;
@@ -1108,19 +1133,69 @@ namespace LMaxWeapons
             return go;
         }
 
-        // 克隆左轮子弹：换 Sprite 贴图 + 挂 SniperBulletMarker 标记
+        // 克隆左轮子弹：换 Sprite 贴图 + 重建贴合三角形的动态拖尾 + 挂 SniperBulletMarker 标记
         // 同样保持 SetActive(false) 当模板，避免子弹克隆体粘在场景原点；对象池（ObjectPooler）克隆池对象时会自己 SetActive(false) 管理激活。
-        static GameObject BuildSniperBullet(GameObject revolverBullet, Sprite kiteSprite)
+        // 1.1.20：左轮根节点自带 TrailRenderer（起宽 0.1856、time 0.1s，从子弹中心向后拖）会和三角形错位，先移除。
+        // 1.1.23：按用户要求恢复拖尾，但改成专用子物体 Trail：
+        //   - 挂在三角形平底（尾部）正后方，不再从子弹中心冒出来压住三角形；
+        //   - 起始宽度 = 贴图实际宽度（正式大小 0.2，与三角形底边等宽）；
+        //   - 其余参数沿用原版：time=0.1s（拖尾长度 = 当前弹速 × 0.1s，速度越快拖得越长）、起点宽度线性收到 0、
+        //     奶油色、Default-Line 材质、View 对齐；sortingOrder=-1 垫在子弹贴图下面。
+        static GameObject BuildSniperBullet(GameObject revolverBullet, Sprite bulletSprite)
         {
             var go = UnityEngine.Object.Instantiate(revolverBullet);
             go.name = "PF_ExplosiveSniperProjectile";   // ObjectPooler 的 tag 直接用 bullet.name，必须唯一
             UnityEngine.Object.DontDestroyOnLoad(go);
 
+            // 先备份原版尾迹的配置（材质 / 颜色 / 时长 / 采样距离 / 对齐 / SortingLayer），再移除原版组件
+            var sourceTrail = go.GetComponentInChildren<TrailRenderer>(true);
+            float trailTime = 0.1f, trailMinVertexDist = 0.1f, trailWidthMultiplier = 1f;
+            LineTextureMode trailTextureMode = LineTextureMode.Stretch;
+            LineAlignment trailAlignment = LineAlignment.View;
+            int trailSortingLayerID = 0;
+            int trailSortingOrder = 0;   // 1.1.24：沿用原版尾迹的 sortingOrder（0），之前自设 -1 被场景背景层盖住了
+            Material trailMaterial = null;
+            Gradient trailGradient = null;
+            if (sourceTrail != null)
+            {
+                trailTime = sourceTrail.time;
+                trailMinVertexDist = sourceTrail.minVertexDistance;
+                trailWidthMultiplier = sourceTrail.widthMultiplier;
+                trailTextureMode = sourceTrail.textureMode;
+                trailAlignment = sourceTrail.alignment;
+                trailSortingLayerID = sourceTrail.sortingLayerID;
+                trailSortingOrder = sourceTrail.sortingOrder;
+                trailMaterial = sourceTrail.sharedMaterial;
+                trailGradient = sourceTrail.colorGradient;
+            }
+            foreach (var trail in go.GetComponentsInChildren<TrailRenderer>(true))
+                UnityEngine.Object.DestroyImmediate(trail);
+
             var spriteT = go.transform.Find("Sprite");
             if (spriteT != null)
             {
                 var sr = spriteT.GetComponent<SpriteRenderer>();
-                if (sr != null) sr.sprite = kiteSprite;   // 颜色保持原版子弹的奶油色
+                if (sr != null) sr.sprite = bulletSprite;   // 颜色保持原版子弹的奶油色
+                // 1.1.25：临时 3 倍试看缩放已移除，Sprite 子节点保持原版 localScale=(0.1, 0.1, 1) → 实际 0.2×0.2 世界单位
+
+                // 动态拖尾：挂在三角形平底（贴图左端）上，起始宽度与贴图实际宽度一致，随后线性收到 0
+                var trailGo = new GameObject("Trail");
+                trailGo.layer = go.layer;   // 和子弹同层（Bullet），避免受 Culling Mask / 层相关逻辑影响
+                trailGo.transform.SetParent(go.transform, false);
+                trailGo.transform.localPosition = new Vector3(bulletSprite.bounds.min.x * spriteT.localScale.x, 0f, 0f);
+                var tr = trailGo.AddComponent<TrailRenderer>();
+                tr.time = trailTime;
+                tr.startWidth = bulletSprite.bounds.size.y * spriteT.localScale.y;
+                tr.endWidth = 0f;
+                tr.widthMultiplier = trailWidthMultiplier;
+                tr.minVertexDistance = trailMinVertexDist;
+                tr.textureMode = trailTextureMode;
+                tr.alignment = trailAlignment;
+                tr.autodestruct = false;
+                if (trailMaterial != null) tr.sharedMaterial = trailMaterial;
+                if (trailGradient != null) tr.colorGradient = trailGradient;
+                tr.sortingLayerID = trailSortingLayerID;
+                tr.sortingOrder = trailSortingOrder;   // 与原版尾迹同级（0），不再用 -1 藏到背景后面
             }
             go.AddComponent<SniperBulletMarker>();
             go.SetActive(false);   // 模板隐藏；池对象由 ObjectPooler 克隆并在发射时激活
@@ -1198,18 +1273,17 @@ namespace LMaxWeapons
                     string descMinScalePct = (MadmanMinExplosionScale * 100f).ToString("F0");
                     string descMaxScalePct = (MadmanMaxExplosionScale * 100f).ToString("F0");
                     string descMinSize = MadmanMinProjectileSize.ToString("F2");
-                    string descMaxSize = MadmanMaxProjectileSize.ToString("F0");
                     string descSpreadPct = (MadmanSpreadNodeBonusPerPoint * 100f).ToString("F0");
                     string descZh = "每次开火从自身向外释放一圈隐形爆炸波：波存活时间固定 " + descLife + " 秒，最大半径 = " + descBaseSpeed + " × 弹速倍率 × " + descLife + " 秒（弹速同时提高扩散速度与射程）。"
                         + "每 " + descBaseInterval + " 秒 ÷ 攻速倍率（最低 " + descMinInterval + " 秒）引爆波前整圈点位，每圈一次音效，结束时在最外圈再补一圈。"
                         + "伤害按子弹伤害结算：基础伤害 = 武器伤害 × 子弹伤害倍率（含开火时的子弹伤害修正），再乘距离曲线——最大半径前 " + descNoDmgPct + "% 为无伤区（区内不产生爆炸节点；区外爆炸波及区内时仍有爆炸特效但 0 伤害、不击退），" + descNoDmgPct + "%～100% 从 0% 线性升到 " + descOuterPct + "%；每个爆炸独立结算，重叠几次吃几次。命中走原版子弹伤害管线，继续吃子弹伤害类词条（致命弹丸、龙之烙印、灵魂之力等）并触发斩杀。玩家自己处于前 " + descNoDmgPct + "% 无伤区内时既不掉血也不被击退，走出无伤区后照常按原版规则被炸掉 1 心并被击退。"
-                        + "单点爆炸范围 = 基础范围 × 距离进度 " + descMinScalePct + "%～" + descMaxScalePct + "% × 子弹大小倍率（" + descMinSize + "～" + descMaxSize + " 倍）。"
+                        + "单点爆炸范围 = 基础范围 × 距离进度 " + descMinScalePct + "%～" + descMaxScalePct + "% × 子弹大小倍率（下限 " + descMinSize + " 倍，不设上限）。"
                         + "每圈点位数先按覆盖圆周所需最少点数向上取整（宁可重叠不漏缝），每 +1 扩散再使基础点位数 +" + descSpreadPct + "%（负扩散不减少）。"
                         + "每发弹丸数量 = 波的数量：第 i 道波延后 (i - 1) × " + descWaveStagger + " 秒 ÷ 攻速倍率发射（从同一开火点出发，基准间隔 " + descWaveStagger + " 秒，与圈间隔同比例受攻速缩放），各波独立结算伤害并各自每圈播一次音效。弹匣 " + MadmanMaxAmmo + " 发，换弹 " + descReload + " 秒。";
                     string descEn = "Each shot releases an invisible expanding explosion wave from you. The wave's lifetime is fixed at " + descLife + " s; max radius = " + descBaseSpeed + " x Projectile Speed multiplier x " + descLife + " s (projectile speed boosts both expansion speed and range). "
                         + "A ring detonates every " + descBaseInterval + " s / Fire Rate multiplier (minimum " + descMinInterval + " s), with one explosion sound per ring and a final outer ring when the wave ends. "
                         + "Damage is dealt as Bullet damage: base damage = weapon damage x Bullet Damage multiplier (including shot-time damage modifiers), multiplied by the distance curve - the first " + descNoDmgPct + "% of max radius is a no-damage zone (no explosion nodes detonate inside it; blasts from outside that reach into it still show their explosion effects but deal 0 damage and no knockback), scaling linearly from 0% at " + descNoDmgPct + "% to " + descOuterPct + "% at 100%; each blast settles independently, so overlapping blasts each deal damage. Hits use the vanilla Bullet damage pipeline, so Bullet-damage perk modifiers (Death Rounds, Dragon Bond, Soul Powered, etc.) still apply and damage-taken triggers such as Assassin's execute can fire. While you stand inside the first " + descNoDmgPct + "% zone, blasts neither hurt nor knock you back; once outside it, explosions hurt you for 1 HP with vanilla knockback as usual. "
-                        + "Node blast scale = base blast range x " + descMinScalePct + "%-" + descMaxScalePct + "% distance progress x projectile size multiplier (" + descMinSize + "-" + descMaxSize + "x). "
+                        + "Node blast scale = base blast range x " + descMinScalePct + "%-" + descMaxScalePct + "% distance progress x projectile size multiplier (minimum " + descMinSize + "x, no upper limit). "
                         + "Each ring's node count starts from the minimum needed to cover the circle (rounded up, no gaps), and each +1 Spread adds +" + descSpreadPct + "% to that base count (negative Spread never reduces it). "
                         + "Each extra projectile adds one wave: wave i launches (i - 1) x " + descWaveStagger + " s / Fire Rate multiplier after the first (from the same firing point; base delay " + descWaveStagger + " s, scaled by Fire Rate just like the ring interval), and each wave settles damage independently with its own sound per ring. " + MadmanMaxAmmo + "-round magazine, " + descReload + " s reload.";
                     dict[KeyMadmanName] = "M.A.D.M.A.N.";
@@ -1520,10 +1594,10 @@ namespace LMaxWeapons
             return Mathf.Lerp(MadmanMinExplosionScale, MadmanMaxExplosionScale, MadmanProgressAtRadius(radius, maxRadius));
         }
 
-        // 单个爆炸节点的最终范围倍率 = 距离曲线倍率（50%～100%）× 子弹大小倍率（ProjectileSize，同原版 clamp 0～5）
+        // 单个爆炸节点的最终范围倍率 = 距离曲线倍率（50%～100%）× 子弹大小倍率（1.1.26 起仅设 0.05 下限，不设上限）
         internal static float MadmanNodeScaleAtRadius(float radius, float maxRadius, float projectileSize)
         {
-            float size = Mathf.Clamp(projectileSize, MadmanMinProjectileSize, MadmanMaxProjectileSize);
+            float size = Mathf.Max(MadmanMinProjectileSize, projectileSize);
             return MadmanExplosionScaleAtRadius(radius, maxRadius) * size;
         }
 
@@ -1577,7 +1651,7 @@ namespace LMaxWeapons
         // - 波存活时间固定 = MadmanBaseLifetime（基准射程 ÷ 基准波速），最大半径 = 当前波速 × 存活时间
         //   → 弹速（recipe.projectileSpeed）同时提高扩散速度与最大半径；伤害曲线 / 10% 无伤区 / 爆炸范围曲线都按实际最大半径归一化
         // - 伤害基数 = 开火快照 recipe.damage（已含 BulletDamage 与 Gun.ShootEvent 修正，如爆头增益）
-        // - 子弹大小 = recipe.size（ProjectileSize，clamp 0.05～5）乘到每个节点爆炸范围上
+        // - 子弹大小 = recipe.size（ProjectileSize，仅下限 0.05，不设上限）乘到每个节点爆炸范围上
         // - 圈间隔 = 0.2 秒 ÷ 攻速倍率（FireRate），下限 MadmanMinExplosionInterval；射速也仍缩短 shotCooldown
         // - 扩散 = Shooter.Shoot 传入的 spread：每 +1 点让基础节点数 +1%，负扩散不减少
         // - 每发弹丸数 = 波数：第 i 道波延后 (i - 1) × 波间隔 发射（1.1.12），同一开火点出发、各自独立结算伤害和每圈音效；
@@ -1590,7 +1664,7 @@ namespace LMaxWeapons
 
             float lifetime = MadmanBaseLifetime > 0.01f ? MadmanBaseLifetime : MadmanRangeFallback / MadmanWaveSpeed;
             float waveSpeed = recipe.projectileSpeed > 0.01f ? recipe.projectileSpeed : MadmanWaveSpeed;
-            float projectileSize = Mathf.Clamp(recipe.size > 0f ? recipe.size : 1f, MadmanMinProjectileSize, MadmanMaxProjectileSize);
+            float projectileSize = Mathf.Max(MadmanMinProjectileSize, recipe.size > 0f ? recipe.size : 1f);
             float interval = MadmanExplosionInterval;
             if (pc.gun.stats != null)
                 interval = pc.gun.stats[StatType.FireRate].ModifyInverse(MadmanExplosionInterval);
@@ -2109,7 +2183,7 @@ namespace LMaxWeapons
             this.cycleInterval = Mathf.Max(0.01f, cycleInterval);
             this.explosionRadius = Mathf.Max(0.01f, explosionRadius);
             this.baseDamage = Mathf.Max(0f, baseDamage);
-            this.projectileSize = Mathf.Clamp(projectileSize, WeaponsPlugin.MadmanMinProjectileSize, WeaponsPlugin.MadmanMaxProjectileSize);
+            this.projectileSize = Mathf.Max(WeaponsPlugin.MadmanMinProjectileSize, projectileSize);
             this.spread = spread;
             this.startDelay = Mathf.Max(0f, startDelay);
             this.age = 0f;
