@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LMaxLanCoop</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- IMGUI（OnGUI/GUIStyle）在独立模块里，联机状态面板需要 -->
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

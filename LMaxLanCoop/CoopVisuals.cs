@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+using flanne;
+using UnityEngine;
+
+namespace LMaxLanCoop
+{
+    // 精灵蓝图：只保存渲染所需数据，绝不实例化带脚本的原预制体，避免触发 Awake/AI 逻辑。
+    internal sealed class SpriteBlueprint
+    {
+        public Sprite Sprite;
+        public Color Color;
+        public int SortingLayerId;
+        public int SortingOrder;
+        public Material Material;
+        public Vector3 LocalPosition;
+        public Quaternion LocalRotation;
+        public Vector3 LocalScale;
+        public bool FlipX;
+        public bool FlipY;
+        public bool Enabled;
+        public int Layer;
+    }
+
+    internal static class CoopVisuals
+    {
+        private static readonly Dictionary<string, List<SpriteBlueprint>> s_poolBlueprints = new Dictionary<string, List<SpriteBlueprint>>();
+
+        public static List<SpriteBlueprint> CaptureBlueprints(Transform root, Func<SpriteRenderer, bool> filter = null)
+        {
+            var list = new List<SpriteBlueprint>();
+            if (root == null) return list;
+            var renderers = root.GetComponentsInChildren<SpriteRenderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                SpriteRenderer sr = renderers[i];
+                if (sr == null || sr.sprite == null) continue;
+                if (filter != null && !filter(sr)) continue;
+                list.Add(CaptureOne(root, sr));
+            }
+            return list;
+        }
+
+        public static SpriteBlueprint CaptureOne(Transform root, SpriteRenderer sr)
+        {
+            // 以 root 为参考系保存局部变换，这样新根节点放在任意位置时相对布局保持一致。
+            Vector3 worldPos = sr.transform.position;
+            Quaternion worldRot = sr.transform.rotation;
+            Vector3 localPos = root.InverseTransformPoint(worldPos);
+            Quaternion localRot = Quaternion.Inverse(root.rotation) * worldRot;
+            Vector3 rootScale = root.lossyScale;
+            Vector3 childScale = sr.transform.lossyScale;
+            Vector3 localScale = new Vector3(
+                Mathf.Abs(rootScale.x) > 0.0001f ? childScale.x / rootScale.x : childScale.x,
+                Mathf.Abs(rootScale.y) > 0.0001f ? childScale.y / rootScale.y : childScale.y,
+                Mathf.Abs(rootScale.z) > 0.0001f ? childScale.z / rootScale.z : childScale.z);
+            // Unity 局部旋转下的反向缩放处理从简，MVP 只展示精灵朝向与大小。
+            if (sr.transform.lossyScale.x < 0 != rootScale.x < 0) localScale.x = -localScale.x;
+            if (sr.transform.lossyScale.y < 0 != rootScale.y < 0) localScale.y = -localScale.y;
+            return new SpriteBlueprint
+            {
+                Sprite = sr.sprite,
+                Color = sr.color,
+                SortingLayerId = sr.sortingLayerID,
+                SortingOrder = sr.sortingOrder,
+                Material = sr.sharedMaterial,
+                LocalPosition = localPos,
+                LocalRotation = localRot,
+                LocalScale = localScale,
+                FlipX = sr.flipX,
+                FlipY = sr.flipY,
+                Enabled = sr.enabled,
+                Layer = sr.gameObject.layer,
+            };
+        }
+
+        public static List<SpriteRenderer> CreateRenderers(Transform parent, List<SpriteBlueprint> blueprints, string namePrefix = "v")
+        {
+            var result = new List<SpriteRenderer>(blueprints.Count);
+            for (int i = 0; i < blueprints.Count; i++)
+            {
+                SpriteBlueprint bp = blueprints[i];
+                GameObject go = new GameObject(namePrefix + i);
+                go.layer = bp.Layer;
+                go.transform.SetParent(parent, false);
+                go.transform.localPosition = bp.LocalPosition;
+                go.transform.localRotation = bp.LocalRotation;
+                go.transform.localScale = bp.LocalScale;
+                SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+                sr.sprite = bp.Sprite;
+                sr.color = bp.Color;
+                sr.sortingLayerID = bp.SortingLayerId;
+                sr.sortingOrder = bp.SortingOrder;
+                if (bp.Material != null) sr.sharedMaterial = bp.Material;
+                sr.flipX = bp.FlipX;
+                sr.flipY = bp.FlipY;
+                sr.enabled = bp.Enabled;
+                result.Add(sr);
+            }
+            return result;
+        }
+
+        public static List<SpriteBlueprint> GetPoolBlueprints(string poolTag)
+        {
+            if (string.IsNullOrEmpty(poolTag)) return null;
+            if (s_poolBlueprints.TryGetValue(poolTag, out List<SpriteBlueprint> cached)) return cached;
+            ObjectPooler op = ObjectPooler.SharedInstance;
+            if (op == null || !op.itemDictionary.TryGetValue(poolTag, out ObjectPoolItem item) || item == null || item.objectToPool == null)
+            {
+                return null;
+            }
+            List<SpriteBlueprint> bps = CaptureBlueprints(item.objectToPool.transform, sr => sr.enabled && sr.gameObject.activeInHierarchy);
+            s_poolBlueprints[poolTag] = bps;
+            return bps;
+        }
+
+        public static void ClearPoolBlueprintCache()
+        {
+            s_poolBlueprints.Clear();
+            s_fallbackSprite = null;
+        }
+
+        private static Sprite s_fallbackSprite;
+
+        public static List<SpriteBlueprint> CreateFallbackBlueprints(Color color, float size)
+        {
+            if (s_fallbackSprite == null)
+            {
+                // 运行时生成一个小圆点精灵，用于客户端缺少某弹体池时的兜底显示。
+                const int n = 16;
+                Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+                for (int y = 0; y < n; y++)
+                {
+                    for (int x = 0; x < n; x++)
+                    {
+                        float dx = (x + 0.5f) / n * 2f - 1f;
+                        float dy = (y + 0.5f) / n * 2f - 1f;
+                        tex.SetPixel(x, y, dx * dx + dy * dy <= 1f ? new Color(1, 1, 1, 1) : new Color(1, 1, 1, 0));
+                    }
+                }
+                tex.Apply();
+                s_fallbackSprite = Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(0.5f, 0.5f), n);
+            }
+            return new List<SpriteBlueprint>
+            {
+                new SpriteBlueprint
+                {
+                    Sprite = s_fallbackSprite,
+                    Color = color,
+                    SortingLayerId = 0,
+                    SortingOrder = 10,
+                    Material = null,
+                    LocalPosition = Vector3.zero,
+                    LocalRotation = Quaternion.identity,
+                    LocalScale = new Vector3(size, size, 1f),
+                    FlipX = false,
+                    FlipY = false,
+                    Enabled = true,
+                    Layer = 0,
+                }
+            };
+        }
+    }
+
+    // 客户端世界实体（敌人/弹体/投射物）的纯表现木偶：无脚本、无碰撞，只按快照做插值移动。
+    internal sealed class NetPuppet : MonoBehaviour
+    {
+        public string PoolTag;
+        public bool IsBullet;
+        private Vector3 _targetPos;
+        private Quaternion _targetRot;
+        private Vector3 _targetScale;
+        private bool _initialized;
+
+        public void SetState(Vector3 pos, float rotationZ, float scaleX, float scaleY, bool snap)
+        {
+            _targetPos = pos;
+            _targetRot = Quaternion.Euler(0f, 0f, rotationZ);
+            _targetScale = new Vector3(scaleX, scaleY, 1f);
+            if (!_initialized || snap)
+            {
+                _initialized = true;
+                transform.position = _targetPos;
+                transform.rotation = _targetRot;
+                transform.localScale = _targetScale;
+            }
+        }
+
+        private void Update()
+        {
+            if (!_initialized) return;
+            // 指数平滑，帧率无关；弹体比怪物更紧一些。
+            float k = IsBullet ? 35f : 20f;
+            float t = 1f - Mathf.Exp(-k * Time.deltaTime);
+            transform.position = Vector3.Lerp(transform.position, _targetPos, t);
+            transform.rotation = Quaternion.Slerp(transform.rotation, _targetRot, t);
+            transform.localScale = Vector3.Lerp(transform.localScale, _targetScale, t);
+        }
+    }
+
+    // 木偶对象池：按 poolTag 复用，缺少蓝图时使用兜底圆点。
+    internal sealed class PuppetPool
+    {
+        private readonly Dictionary<string, Stack<NetPuppet>> _free = new Dictionary<string, Stack<NetPuppet>>();
+        private readonly bool _isBullet;
+
+        public PuppetPool(bool isBullet)
+        {
+            _isBullet = isBullet;
+        }
+
+        public NetPuppet Acquire(string poolTag)
+        {
+            if (_free.TryGetValue(poolTag, out Stack<NetPuppet> stack) && stack.Count > 0)
+            {
+                NetPuppet reused = stack.Pop();
+                reused.gameObject.SetActive(true);
+                return reused;
+            }
+            return Create(poolTag);
+        }
+
+        private NetPuppet Create(string poolTag)
+        {
+            GameObject go = new GameObject((_isBullet ? "NetBullet_" : "NetEnemy_") + poolTag);
+            NetPuppet puppet = go.AddComponent<NetPuppet>();
+            puppet.PoolTag = poolTag;
+            puppet.IsBullet = _isBullet;
+            List<SpriteBlueprint> bps = CoopVisuals.GetPoolBlueprints(poolTag);
+            if (bps == null || bps.Count == 0)
+            {
+                bps = CoopVisuals.CreateFallbackBlueprints(_isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f), _isBullet ? 0.15f : 0.6f);
+            }
+            CoopVisuals.CreateRenderers(go.transform, bps);
+            return puppet;
+        }
+
+        public void Release(NetPuppet puppet)
+        {
+            if (puppet == null) return;
+            puppet.gameObject.SetActive(false);
+            string tag = puppet.PoolTag ?? string.Empty;
+            if (!_free.TryGetValue(tag, out Stack<NetPuppet> stack))
+            {
+                stack = new Stack<NetPuppet>();
+                _free[tag] = stack;
+            }
+            if (stack.Count >= 128)
+            {
+                UnityEngine.Object.Destroy(puppet.gameObject);
+                return;
+            }
+            stack.Push(puppet);
+        }
+
+        public void DestroyAll()
+        {
+            foreach (var kv in _free)
+            {
+                while (kv.Value.Count > 0) UnityEngine.Object.Destroy(kv.Value.Pop().gameObject);
+            }
+            _free.Clear();
+        }
+    }
+}
