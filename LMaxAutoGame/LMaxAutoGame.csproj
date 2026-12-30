@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LMaxAutoGame</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 托管中提示用 IMGUI（OnGUI / GUIStyle）绘制，IMGUI 模块不在 Directory.Build.props 的默认引用里 -->
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

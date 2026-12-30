@@ -38,23 +38,45 @@
 ├─ LMaxWeapons/                 # ⑨ LMax 的武器（爆炸狙击枪 + M.A.D.M.A.N.）
 │  ├─ LMaxWeapons.cs / .csproj
 │  └─ README.md
-└─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复）
-   ├─ LMaxOptimizationsAndFixes.cs / .csproj
+├─ Shared/                      # 共享常量源（LMaxTuning.cs：Tuning + 子弹大小曲线纯公式，源码级编译进平衡调整与优化修复，不产生 DLL 互相引用）
+├─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（不改玩法行为：虚无附魔光效 + 升级慢动作过渡 + 描述溢出修复 + 原版性能优化 + 从平衡调整挪入的描述修正 / 子弹大小曲线描述修正）
+   ├─ LMaxOptimizationsAndFixes.cs / DescriptionOverflowFix.cs / DescriptionCatalog.cs / DescriptionPatches.cs / ProjectileSizeDescriptionCorrection.cs / PerformanceOptimizations.cs / ExplosionTriggerOptimizations.cs / .csproj
+   └─ README.md
+├─ LMaxBalance/                 # ⑪ LMax 的平衡调整（改原版行为：数值调整 + 子弹大小对数递减曲线）
+   ├─ LMaxBalance.cs / BalancePatches.cs / ProjectileSizeCurve.cs / .csproj
+   └─ README.md
+└─ LMaxMonstersAndSpawning/                    # ⑫ LMax的怪物和出怪（无尽森林扩展：脑怪 / 行走的树 / 罗戈格 / 死神 / 犹格 / 哈斯塔 / 莎布）
+   ├─ LMaxMonstersAndSpawning.cs / BrainPrefabCatalog.cs / BrainTreeSpawnDirector.cs / EndlessForestDirector.cs / ShubEscapeSystem.cs / .csproj
+   └─ README.md
+└─ LMaxTestMap/                     # ⑬ LMax的测试地图（独立测试场景：作弊面板 + 怪物召唤，软兼容「LMax的怪物和出怪」）
+   ├─ TestMapPlugin.cs / TestMapFactory.cs / TestMonsterCatalog.cs / TestMapSession.cs / TestMapSession.Ui.cs / UiKit.cs / .csproj
+   └─ README.md
+└─ LMaxLanCoop/                     # ⑭ LMax的局域网状态同步联机（2 人主机权威合作：UDP 直连 + 状态快照 + 可靠事件/开火请求）
+   ├─ LanCoopPlugin.cs / CoopSession.cs / CoopPatches.cs / CoopVisuals.cs / CoopProxyAvatar.cs / NetTransport.cs / .csproj
+   ├─ tools/hidden_desktop_launch.py
+   └─ README.md
+└─ LMaxAutoGame/                    # ⑮ LMax的自动游戏模组（进战斗后自动走位/瞄准/开火，屏幕显示「正在托管中」，Ctrl+Alt+Space 开关）
+   ├─ AutoGamePlugin.cs / AutoGameSettings.cs / AutoGameSteering.cs / AutoGameBot.cs / AutoGameHud.cs / .csproj
    └─ README.md
 ```
 
 | 目录 | dll（装到 BepInEx/plugins/） | 插件名 | GUID | 版本 |
 |---|---|---|---|---|
-| `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.5.0 |
+| `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.6.0 |
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
-| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.1.1 |
+| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.3.0 |
 | `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.2.0 |
 | `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
-| `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.18 |
-| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.1.2 |
+| `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.26 |
+| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.5.0 |
+| `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
+| `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.1 |
+| `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
+| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.1.0 |
+| `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.0.0 |
 
 ## 构建
 

@@ -1,0 +1,70 @@
+# LMaxAutoGame / LMax的自动游戏模组
+
+《20 Minutes Till Dawn》的自动托管模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 1.0.0）。
+
+进入战斗后由模组直接驱动原版玩家状态机：自动走位、避开敌弹与障碍压力、瞄准带提前量并自动开火/换弹；屏幕中间偏下显示「正在托管中」。**不注入虚拟键鼠**，不抢系统鼠标和键盘。
+
+## 使用方式
+
+1. 把 `LMaxAutoGame.dll` 放进游戏目录的 `BepInEx/plugins/`。
+2. 进入任意战斗，默认自动开启托管（可在配置中改 `General.DefaultEnabled`）。
+3. 局内按 **Ctrl + Alt + Space** 切换托管开/关：
+   - 开启时显示「正在托管中」提示，并暂时接管移动、瞄准与开火；
+   - 关闭时立刻把移动权交还玩家并停止自动开火，同时恢复开启托管前记录的原版自动瞄准（`autoAim`）状态。
+4. 托管开启期间原版空格「自动瞄准」切换会被拦截，避免和 Ctrl+Alt+Space 冲突或误改原版 autoAim。
+
+> 托管不会替你点升级选项：升级弹窗出现时游戏暂停，选完升级后自动继续托管；按 ESC 打开暂停菜单同理。
+
+## 行为概览
+
+- **走位**：基于「敌方弹幕弹道预测 + 敌人位置预测」的力场求解器，融合远离敌人、绕最近敌人切向走位、横向闪避弹幕、出生点缰绳、安全时捡经验球，再做方向平滑（避免硬拐）。
+- **撤退滞回**：最近敌人贴到 `RetreatStartDistance` 内时停止射击、利用原版 `IdleState` 满移速后撤；拉开到 `ResumeFireDistance` 以上恢复边打边走；连续后撤超过 `MaxRetreatTime` 仍被贴住时允许还击，防止被高速 Boss 贴死。
+- **瞄准与开火**：选最近敌人，按自身武器弹速与目标速度计算提前量；通过原版 `IdleState ↔ ShootingState` 切换开火与停火，弹匣打空后交给原版 `ReloadState` 自动换弹，不在开火状态外残留 `gun.isShooting` 幽灵开火。
+- **提示**：IMGUI 直角底框 + 描边 + 右下阴影文字，字号按屏幕高度比例自适应；颜色、位置、文本、字号都可在配置中改。
+
+## 配置
+
+首次运行自动生成 `BepInEx/config/com.lmaxrouter.mtd.autogame.cfg`，所有数值加载时做范围钳制。
+
+| 节 | 键 | 默认 | 说明 |
+|---|---|---|---|
+| `General` | `DefaultEnabled` | true | 进入新一局战斗时默认开启托管 |
+| `Overlay` | `ShowOverlay` | true | 是否显示「正在托管中」提示 |
+| `Overlay` | `Text` | 正在托管中 | 提示文字 |
+| `Overlay` | `VerticalPosition` | 0.58 | 提示中心纵向位置（0=顶部，0.5=正中，1=底部） |
+| `Overlay` | `FontScale` | 0.030 | 字号相对屏幕高度比例（1080p 约 32px） |
+| `Overlay` | `TextColor` / `BackgroundColor` / `BorderColor` / `BackgroundAlpha` | `#E8F5E9` / `#0C1711` / `#7FB88A` / 0.55 | 提示配色 |
+| `Movement` | `RetreatStartDistance` / `ResumeFireDistance` | 2.2 / 3.2 | 停止射击后撤与恢复射击的体表距离滞回 |
+| `Movement` | `MaxRetreatTime` | 1.2 | 连续后撤超过该秒数仍拉不开时照常还击 |
+| `Movement` | `EnemyAvoidPadding` / `EnemyAvoidStrength` / `EnemyPredictionTime` | 3.2 / 2.4 / 0.2 | 敌人排斥与预测参数 |
+| `Movement` | `OrbitDistance` / `OrbitStrength` / `OrbitDirection` | 4.2 / 0.65 / 1 | 绕最近敌人的切向走位参数（方向 1=逆时针，-1=顺时针） |
+| `Movement` | `ProjectileAvoidRadius` / `ProjectileClearance` / `ProjectileAvoidStrength` | 4.5 / 1.0 / 3.0 | 敌方弹幕检测半径、安全横向距离与闪避权重 |
+| `Movement` | `TurnSharpness` / `StopDeceleration` | 12 / 10 | 转向平滑锐度与无意图时回零速度 |
+| `Movement` | `LeashRadius` / `LeashReturnRange` / `LeashStrength` | 12 / 3 / 2.0 | 出生点缰绳：最大离开距离、满力度回拉范围与权重 |
+| `Movement` | `PickupSeekRadius` / `PickupWeight` / `PickupMaxDanger` / `PickupScanInterval` | 8 / 0.8 / 0.25 / 0.35 | 安全时主动捡经验球的相关参数 |
+| `Combat` | `StopFireWhenRetreating` | true | 后撤时停火换取原版满移速 |
+| `Combat` | `EnableTargetLead` / `LeadFactor` / `MaxLeadTime` / `ProjectileSpeedFallback` | true / 0.9 / 0.35 / 25 | 提前量开关、比例、最大飞行时间与弹速兜底值 |
+| `Debug` | `VerboseLog` | false | 输出走位/瞄准细节日志 |
+
+## 文件结构
+
+| 文件 | 说明 |
+|---|---|
+| `AutoGamePlugin.cs` | BepInEx 插件入口（主类 `AutoGamePlugin`，GUID `com.lmaxrouter.mtd.autogame`，版本 1.0.0）；Harmony 仅补一处：`ShootingCursor.OnAutoAimToggle` 前缀拦截 |
+| `AutoGameSettings.cs` | 全部可调参数绑定、自播种与范围钳制（纯数据） |
+| `AutoGameSteering.cs` | 纯数学走位求解器（无 Unity 场景依赖，输出归一化移动方向） |
+| `AutoGameBot.cs` | 托管主控制器：场景/状态绑定、敌人与弹幕感知、走位、瞄准写入、开火状态机切换、热键开关与输入释放 |
+| `AutoGameHud.cs` | IMGUI「正在托管中」提示 |
+| `LMaxAutoGame.csproj` | 工程文件（`AssemblyName=LMaxAutoGame`，额外引用 `UnityEngine.IMGUIModule`） |
+
+## 构建与安装
+
+```powershell
+dotnet build 'LMaxAutoGame\LMaxAutoGame.csproj' -c Release --nologo
+Copy-Item 'LMaxAutoGame\bin\Release\net462\LMaxAutoGame.dll' 'E:\!GAME\20 Minutes Till Dawn v1.0.3\BepInEx\plugins' -Force
+```
+
+## 已知限制
+
+- 托管开启时只负责移动、瞄准、开火；升级菜单/暂停菜单仍由玩家手动选择。
+- 直接驱动原版输入状态（`PlayerController.moveVec` 与 `ShootingCursor.cursorPosition`），未注入真实键鼠事件；因此不会触发任何外部按键监听类模组或工具。
