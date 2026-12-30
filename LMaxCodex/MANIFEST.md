@@ -1,8 +1,8 @@
-# LMax Codex（1.5.0）· 升级图鉴
+# LMax Codex（1.6.0）· 升级图鉴 + 怪物图鉴
 
-原 LMax Arsenal 改名而来，**只保留升级图鉴**；5 把自制枪、枪池注入、存档守卫已全部删除。
+原 LMax Arsenal 改名而来，**只保留图鉴（升级图鉴 + 怪物图鉴）**；5 把自制枪、枪池注入、存档守卫已全部删除。
 
-1.3.0 起图鉴改为**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）。1.5.0 起共**四页**：第 1 页是全部词条（仅通用池 + 恶魔交易）；**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序）；**第 3 页「角色专属」**列出所有角色的**特性描述**（`CharacterData.description`，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）＋该角色的**专属词条**（`exclusivePowerups`，角色专属统一在此页列出，第 1 页不再重复）；**第 4 页「武器进化路线」**列出全部武器（原版 11 把 + 模组追加枪，如 LMaxWeapons 的爆炸狙击枪、M.A.D.M.A.N.）的基础数值/描述与各自的进化分支（图标 + 进化名 + 进化效果）。第 1、2、3 页每行右侧同样显示**选择次数**和**叠层 + 计数**。
+1.3.0 起图鉴改为**横向翻页**（顶栏「◀ 上一页 / 下一页 ▶」按钮，或键盘 ← →，带横向滑动动画）。1.5.0 起共**四页**，1.6.0 增至**五页**：第 1 页是全部词条（仅通用池 + 恶魔交易）；**第 2 页「本局技能」**在局内实时列出本局人物已获得的技能（`PlayerPerks._equippedPerks`，按获得顺序）；**第 3 页「角色专属」**列出所有角色的**特性描述**（`CharacterData.description`，如夏娜「每次升级，有一次机会可以重置可选择的技能。」）＋该角色的**专属词条**（`exclusivePowerups`，角色专属统一在此页列出，第 1 页不再重复）；**第 4 页「武器进化路线」**列出全部武器（原版 11 把 + 模组追加枪，如 LMaxWeapons 的爆炸狙击枪、M.A.D.M.A.N.）的基础数值/描述与各自的进化分支（图标 + 进化名 + 进化效果）；**第 5 页「怪物图鉴」**列出原版全部 25 种单位（普通/精英/Boss/召唤物/隐藏事件，含森林之树），并自动发现模组通过入口协议注册/新增的单位，每行 = 精灵图标 + 代码内注册名 + 自取中文名 + 运行时数值 + 出没摘要 + 手写介绍。主菜单与 ESC 暂停屏都有并列的「升级图鉴」「怪物图鉴」两个入口，后者直达第 5 页。第 1、2、3 页每行右侧同样显示**选择次数**和**叠层 + 计数**。
 
 1.1.1 起，图鉴每行右边多了两列（**局内实时，给无尽模式长局看的**）：**选择次数**（这一局选了几次）和**叠层 + 计数**（只给业力/圣恩这类带计数器的可叠层词条，显示本局叠层数和距下次触发的进度，比如 `叠层 2  433/500`）。不在局内时两列都显示 `—`。
 
@@ -10,21 +10,63 @@
 
 1. `LMaxCodex.dll` → 游戏目录 `BepInEx/plugins/`
 2. **删掉旧的 `LMaxArsenal.dll`**（同一功能旧版，留着会双份注入按钮）
-3. 进游戏验证：主菜单「升级图鉴」按钮 → 开窗从屏幕底部滑上来 → 窗内滚轮翻页 → 关闭；ESC 暂停屏底部「升级图鉴」胶囊，退出暂停后消失
+3. 进游戏验证：主菜单「升级图鉴」→ 开窗第 1 页；主菜单「怪物图鉴」→ 开窗第 5 页；ESC 暂停屏底部左右并排的「升级图鉴」「怪物图鉴」两颗胶囊，退出暂停后都消失
+4. 怪物图鉴图标已嵌入 `LMaxCodex.dll`（`LMaxCodex.MonsterIcons.*.png`），不需要额外复制图片文件
 
 ## 文件清单
 
 | 文件 | 是什么 |
 |---|---|
-| `LMaxCodex.dll` | 模组本体 1.5.0：主菜单按钮 + ESC 暂停屏胶囊按钮 + F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 四页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」、第 4 页「武器进化路线」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`）+ 页面缓存/隐藏预热/技能页增量追加（打开图鉴、翻页不再重建整页） |
+| `LMaxCodex.dll` | 模组本体 1.6.0：主菜单/暂停屏各两个并列图鉴入口（升级图鉴 + 怪物图鉴）+ F1 开关 + 滑入动画 + 滚动 + 逐行图标 + 字号/图标加大 + 全角符号 + 顶部署名行 + 右侧「选择次数 / 叠层·计数」两列（本局实时）+ 五页横向翻页（第 2 页「本局技能」、第 3 页「角色专属」、第 4 页「武器进化路线」、第 5 页「怪物图鉴」）+ 常驻准星补绘层（独立 Canvas 置顶，图鉴/ESC 暂停菜单下都可见）+ 翻页/重铺后渲染前补刷裁剪（`ClipRefresher`）+ 页面缓存/隐藏预热/技能页增量追加（打开图鉴、翻页不再重建整页）+ 本轮 UI 增强（全图鉴字号大一号、双击条目详情弹窗、双击图标图像弹窗、滚轮按固定距离平滑滚动、平滑开合动画、弹窗高度自适应） |
 | `LMaxCodex.cs` | 源码，命名空间 `LMaxCodex`，插件 GUID `com.lmaxrouter.mtd.codex`，显示名 `LMax Codex` |
-| `LMaxCodex.csproj` | 工程文件：只写 `<AssemblyName>LMaxCodex</AssemblyName>`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
+| `MonsterCodex.cs` | 怪物图鉴数据聚合：25 条原版词条（注册名/中文名/分组/手写介绍）+ 运行时动态发现（扫描 `AIComponent` 且同一物体带 `Health`，按 `CleanName` 去重，同名优先 prefab 资产，自动排除无 `Health` 的 Boss 场地占位体 `EnemyBL/BR/TL/TR`；未登记 key 自动生成条目）+ 运行时从 `Health` / `MapData`（`SpawnSession` + `BossSpawn`）读取数值、出没地图、刷新时间、实战生命范围、清场/封锁场地标记 + 模组入口协议注册的元数据覆盖与额外出处来源 |
+| `MonsterCodexApi.cs` | 模组入口协议 `LMaxCodex.MonsterCodexApi`（`public static`，参数全为 `string`，其他模组用反射调用即可，不产生硬引用）：`RegisterMonster(key, name, description, group)`、`AddSpawnSource(key, source)`、`Refresh()`、`ProtocolVersion = "1"` |
+| `MonsterIcons/*.png` | 从原版 Sprite 离线抽取的 25 张怪物图标（含 `PF_TreeMonster.png` 森林之树），编译时嵌入 DLL |
+| `LMaxCodex.csproj` | 工程文件：`<AssemblyName>LMaxCodex</AssemblyName>` + 嵌入 `MonsterIcons\\*.png`；`net462`、游戏目录 `MTDGameDir`（默认 `E:\!GAME\20 Minutes Till Dawn v1.0.3`）和全部引用都在仓库根 `Directory.Build.props` |
 | `upgrade-codex.md` | 离线图鉴终稿：167 词条 / 13 角色 / 11 原型枪 / 24 符文 / 26 解锁链 |
 | `LMaxArsenal-2.1.1-package.dll` | 旧版存档留档，不装 |
 
 ## 重建
 
 仓库根 `20MTD-LMaxMods\` 下：`dotnet build LMaxMods.sln -c Debug`（或只编本包 `dotnet build LMaxCodex\LMaxCodex.csproj`）→ `LMaxCodex\bin\Debug\net462\LMaxCodex.dll`（0 警告 0 错误）
+
+## 1.6.0 动态怪物发现 + 模组入口协议（追加）
+
+- **第 5 页从静态白名单升级为「运行时动态发现 + 元数据覆盖 + 模组入口协议」**：
+  - 发现层不再依赖 `KnownKeys` 白名单；`CodexMonsters.Cache` 扫描全部 `Resources.FindObjectsOfTypeAll<AIComponent>()`，只保留同一 GameObject 上带 `Health` 的单位（过滤条件 1），按 `CleanName` 去重，同名候选优先 `!activeInHierarchy` 的 prefab 资产。原版 `EnemyBL / EnemyBR / EnemyTL / EnemyTR`（Boss 场地四角占位体，有 `AIComponent` 无 `Health`）被自动过滤。
+  - 不设黑名单（过滤条件 2 不做），`PF_TreeMonster`（森林之树）进入图鉴：新增静态词条（Name=`森林之树`，Group=`隐藏事件`，SpawnHint=`场景：森林10 / 森林20 / 森林·无尽的森林地图中成片分布（不占出怪表）；仅森林10 / 森林20 砍倒任意一棵会触发隐藏事件（森林·无尽砍树不会触发）`，Desc 写明静止/不伤害玩家/靠近只播放闪烁动画/生命 45000/仅森林10、森林20 砍倒后罗戈格出现且其余树木变为行走的树/森林·无尽砍树只会消失），并嵌入离线抽取的 `PF_TreeMonster.png`（sprite `T_TreeMonster_0`，70×92）。1.6.x 更正：`ForestMapRhogogSpawner` 只挂在 `PF_ForestMap` 根上，`PF_EndlessForestMap` 没有该组件，所以无尽森林里砍树不会变成行走的树，也不会出罗戈格。
+  - 合并顺序：静态 `Defs` → `MetadataOverrides`（协议 `RegisterMonster`）→ 动态发现但未登记 key 的自动生成条目（Name 空、Group「其他」、无 Desc，UI 只显示注册名并用 prefab 上 `GetComponentInChildren<SpriteRenderer>(true).sprite` 作为 `RuntimeIcon` 兜底，无图则灰色占位）。
+  - 排序：普通敌人 0 → 精英敌人 1 → Boss 2 → 召唤物 3 → 隐藏事件 4 → 其他/自定义 5；同分组按分组名、静态 Defs 顺序、自动条目按 key 排序。原版当前 25 条（24 + 森林之树），加上模组自动发现/注册的条目。
+  - 日志：`[LMaxCodex] monster codex cached: N entries, prefabs=..., maps=...`。
+- **模组入口协议 `LMaxCodex.MonsterCodexApi`**（`MonsterCodexApi.cs`，namespace `LMaxCodex`，全名 `LMaxCodex.MonsterCodexApi, LMaxCodex`，`ProtocolVersion = "1"`）：
+  - `RegisterMonster(string key, string name, string description, string group)`：覆盖/新增元数据；空字段不覆盖已有值；同 key 重复调用按非空字段后写生效；刷新缓存。
+  - `AddSpawnSource(string key, string source)`：给「出没」行追加模组来源文本（自动去重）；原版 `MapData` 无该怪或该怪有 `SpawnHint` 时也会显示；刷新缓存。
+  - `Refresh()`：仅标记缓存失效，下次打开/预热第 5 页重新扫描。
+  - `BuildSpawnLine` 已消费额外来源：`SpawnHint` 条目在末尾追加 ` ｜ 模组来源：...`；原版 `MapData` 命中条目在实战生命/标记后追加；`any == false` 但有额外来源时返回 `出没：<模组来源>`。
+- **`LMaxMonstersAndSpawning` 软对接**：新增 `CodexBridge.cs`（纯反射查找 `LMaxCodex.MonsterCodexApi, LMaxCodex`，找不到静默跳过，不硬依赖 `LMaxCodex.dll`）；插件 `Awake` 读取配置后调用 `AddSpawnSource("BrainMonster", ...)`，来源文本按当前 `StartTimeMinutes / SpawnIntervalSeconds / MaxAlive` 生成，例如「LMax的怪物和出怪：森林·无尽开局 5 分钟后，每 3 秒从玩家附近的树后钻出（最多同时 10 只）」。
+- **第 5 页 UI 文案/兜底同步**：表头改为「原版 + 模组敌对单位（自动发现）」；帮助小字补充自动扫描条件、未登记中文名只显示注册名、出没＝原版 MapData + 模组入口协议追加来源；计数行分组列表补「其他」；`AddMonsterRow` 兼容空 `Name`（不出现尾随 ` · `）并用 `m.RuntimeIcon` 兜底图标；双击详情弹窗标题同样兼容。
+
+## 1.6.0（相对 1.5.0）改了什么
+
+- **新增第 5 页「怪物图鉴」**：`MonsterCodex.cs` 的 `CodexMonsters` 在标题菜单就绪时（`OnTitleMenuReady` → `CodexMonsters.Cache(force:true)`）一次性扫描 `Resources.FindObjectsOfTypeAll<AIComponent>()` 与 `<MapData>()`，聚合 24 种敌对单位：
+  - 名称：代码内注册名（prefab 根 GameObject 名）+ 自取中文名，全部 24 条手写介绍含机制与关键数值；
+  - 数值：`Health.maxHP`（仅召唤物/隐藏单位用）、`AIComponent.baseMaxMoveSpeed` / `baseAcceleration` / `specialRangeSqr`（换算触发距离）/ `specialCooldown`；
+  - 出没：`MapData.spawnSessions` / `endlessSpawnSessions` / `bossSpawns` / `endlessBossSpawn` 的波次与 HP 范围、刷新时间，Boss 的 `killAllOnSpawn`（登场清场）与 `dontSpawnArena`（封锁场地）标记；
+  - 图标：24 张原版 Sprite 由 UnityPy 离线抽取为 `MonsterIcons/*.png` 嵌入 DLL，运行时按 `LMaxCodex.MonsterIcons.<注册名>.png` 读入并缓存为 `Sprite`（Point 过滤保持像素风）；Boomer / PF_YogsBoomer / PF_WalkingTree / Rhogog 的主 SpriteRenderer 由 Animator 驱动或为空，因此离线取图避免运行时缺图。
+  - 召唤物/隐藏事件：PF_YogsBoomer（犹格喷出）、PF_SpawnedBug（孵化者一次 6 只）、PF_TentacleEnemy（哈斯塔 3 根一批）、PF_WalkingTree（仅森林10 / 森林20 砍树触发）与 Rhogog（仅森林10 / 森林20 的森林隐藏 Boss，击败解锁孢子枪）单独写了 `SpawnHint`。
+- **主菜单 / ESC 暂停屏新增并列入口**：主菜单在「升级图鉴」下再注入「怪物图鉴」；暂停屏把原来的单胶囊改成底部左右并排的「升级图鉴」「怪物图鉴」两颗胶囊（位置按原版「放弃」按钮宽度算，不写死像素）。点击「升级图鉴」固定开第 1 页，点击「怪物图鉴」固定开第 5 页（`CodexUI.OpenUpgradeCodex` / `OpenMonsterCodex`），不会记住上次停留页导致两个入口串页；F1 仍是开关并保留上次页码。
+- **页面与预热扩展**：`Pages` 4 → 5，`PageLabel` 初始 `1 / 5`，顶栏标题改为「LMax 图鉴」；`EnsurePage(4)` 按 `CodexData.MonstersVersion` 缓存，`PrewarmAllRoutine` 自动多预热一页。
+- **主菜单新增按钮悬停高亮修复**：`CloneMenuButton` 之前销毁了克隆按钮上的 `ButtonExtension`，而原版按钮的悬停/选中变色动画由它的 UnityEvent 驱动，所以新增的「升级图鉴」「怪物图鉴」既不闪红也不变白。现在保留 `ButtonExtension`，只重置它的 `onClick` 持久事件并销毁 `Unlockable`，点击回调仍只保留图鉴打开入口（不会误触发原「退出」）。
+- **标题预热改为分帧增量构建**：原先 `PrewarmAllRoutine` 每帧同步铺一整页，标题界面刚出现两个按钮时连续 3 帧各阻塞 166–182ms（合计约 0.6 秒掉帧）。现在拆成 `PrewarmPlan`：每页由 `PlanCodexPage` / `PlanExclusivePage` / `PlanWeaponsPage` / `PlanMonstersPage` 把原有 `Add*Row` 调用排成一行一步的队列，调度器每帧只执行一行（`yield return null`），页与页之间空一帧；期间 Canvas 保持「激活 + 全透明 + 屏蔽输入」以免 TMP `preferredHeight` 算错行高，且不逐行开关 Canvas。用户中途打开图鉴时 `StopPrewarmForOpen` 停掉调度器并清掉未铺完的半页，当前页走原来的同步 `EnsurePage` 立刻补齐；关掉图鉴后再由 `KickPrewarm` 继续剩余页面。选人/选枪/进局池缓存触发的静态页预热也统一走这条增量调度器（本局技能页仍走原同步增量追加）。
+- **新增文件**：`MonsterCodex.cs`、`MonsterIcons/`（24 张 PNG）；`LMaxCodex.csproj` 增加 `EmbeddedResource` 项。
+- **原版可用数据核对**：标题界面即可拿到全部 5 张 `MapData` 和全部 24 个怪物 prefab 的 `AIComponent` / `Health`；普通怪 prefab 的 `Health.maxHP` 只是占位值，实战血量以 `SpawnSession.HP` / `BossSpawn.maxHP` 为准，所以图鉴常规怪显示「实战生命」范围、召唤物/隐藏单位才显示 prefab 基础生命。原版没有怪物中文名、介绍文案和怪物图鉴记录系统，这部分均为手写。
+- **图鉴 UI 增强（字号 / 弹窗 / 滚轮 / 平滑动画）**：
+  - 所有图鉴字号统一大一号：顶栏标题 31（原 30）、按钮/页码/正文 19（原 18/17）、进化与行附属信息 18（原 17/16）；弹窗标题 27、详情正文 27、图像标题 23。顶栏提示缩短为「F1 开关 · 滚轮 · ← → 翻页」，避免在 31 号字下与「上一页」按钮重叠。
+  - **双击条目打开独立详情弹窗**：每行根加透明 `Image`（raycastTarget）+ `CodexRowClick`/`CodexRowHover`（悬停淡入高亮）；左键双击打开 `codexPopup`：全屏半透明遮罩（点击遮罩或右上角「关闭」关闭）+ 居中直角暖棕金边面板 + 标题栏 + `ScrollRect`/`RectMask2D` 大字正文（`enableWordWrapping=true` 正常折行）；面板宽 1500px（80% 屏宽）、最大高 950px（88% 屏高）；详情高度按内容 `prefH + 110` 自适应、短条目最小 340px（clamp 最大 950px，超长时封顶并在内部平滑滚动）；图像窗也使用同一放大后的最大面板。
+  - **双击图标打开图像弹窗**：条目图标 `raycastTarget=true` + `CodexIconClick`（优先级高于行，不冒泡打开详情）；`PopupImage` 在最大面板内等比放大居中（Point 过滤保持像素风清晰），标题栏显示「注册名 · 中文名」，同样支持关闭按钮/遮罩点击。
+  - **弹窗开合与 ESC/F1**：`PopupAnim` 0.18s easeOutCubic 淡入 + 0.94→1 缩放，0.12s 淡出 + 0.96 缩放；`PopupShowing` 时 ESC 关闭弹窗（屏蔽翻页），F1 先关弹窗再开关图鉴，`Toggle` 开/关都 `ClosePopup(true)` 兜底复位。
+  - **滚轮按固定距离平滑滚动**：`CodexSmoothScroll` 每次 `OnScroll` 事件直接按方向走一格（新 Input System 单格 delta 约 0.1，不再按 0.5 阈值累计，避免滚好几下才动一次），不再做条目顶部吸附（已删掉 `SnapRows` / `CollectStops`）；页面每格固定 120px（约 4~5 行 19 号字），详情弹窗每格固定 96px（约三行大字），`unscaledDeltaTime` + easeOutCubic 0.12~0.30s 平滑；拖拽 `IBeginDragHandler` 可取消滚动动画，`ScrollRect.velocity` 始终清零。
+  - 实机验证：第 1~5 页字体放大正常；第 3 页双击「黛蒙德：狂怒」打开紧凑自适应详情窗；第 3 页/第 5 页双击图标打开像素放大图像窗（BrainMonster 图标清晰）；详情长文折行（5 行）；点击遮罩/关闭按钮正常；拖拽滚动正常；gcu 单次滚轮事件直接触发一次 120px 固定距离平滑滚动。
 
 ## 1.5.0（相对 1.4.4）改了什么
 

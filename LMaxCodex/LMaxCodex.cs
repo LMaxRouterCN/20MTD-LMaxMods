@@ -18,11 +18,11 @@ using UnityEngine.UI;
 
 namespace LMaxCodex
 {
-    [BepInPlugin(GUID, "LMax Codex", "1.5.0")]
+    [BepInPlugin(GUID, "LMax Codex", "1.6.0")]
     public class CodexPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.codex";
-        public const string Version = "1.5.0";
+        public const string Version = "1.6.0";
         internal static CodexPlugin Instance;
 
         internal void Awake()
@@ -30,7 +30,7 @@ namespace LMaxCodex
             Instance = this;
             new Harmony(GUID).PatchAll();
             CodexUI.EnsureCursorLayer();   // 常驻准星层：不随图鉴开关，始终压在最上层（含 ESC 暂停菜单）
-            Logger.LogMessage("[LMaxCodex] Awake — 升级图鉴 armed");
+            Logger.LogMessage("[LMaxCodex] Awake — 升级图鉴/怪物图鉴 armed");
         }
 
         internal void Update()
@@ -38,10 +38,20 @@ namespace LMaxCodex
             // 游戏构建层关闭了旧输入管理器（disableOldInputManagerSupport），必须走新 Input System
             var kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb == null) return;
-            if (kb.f1Key.wasPressedThisFrame) CodexUI.Toggle();
-            // 图鉴开着时：← → 横向翻页（第 1 页升级图鉴 / 第 2 页本局技能 / 第 3 页角色专属 / 第 4 页武器进化路线）
+            if (kb.f1Key.wasPressedThisFrame)
+            {
+                // F1 在放大窗口打开时也直接收起整个图鉴（先把弹窗状态归零，避免下次打开残留）
+                if (CodexUI.PopupShowing) CodexUI.ClosePopup(true);
+                CodexUI.Toggle();
+            }
+            // 图鉴开着时：放大窗口优先吃掉 ESC（关闭弹窗）并屏蔽翻页；否则 ← → 横向翻页
             if (CodexUI.Visible)
             {
+                if (CodexUI.PopupShowing)
+                {
+                    if (kb.escapeKey.wasPressedThisFrame) CodexUI.ClosePopup();
+                    return;
+                }
                 if (kb.leftArrowKey.wasPressedThisFrame) CodexUI.PrevPage();
                 else if (kb.rightArrowKey.wasPressedThisFrame) CodexUI.NextPage();
             }
@@ -65,6 +75,7 @@ namespace LMaxCodex
         internal static int PoolVersion;
         internal static int CharactersVersion;
         internal static int WeaponsVersion;
+        internal static int MonstersVersion;   // 怪物图鉴数据版本（CodexMonsters.Cache 刷新时递增，第 5 页据此重建）
         internal static List<CharacterData> AllCharacters = new List<CharacterData>();   // 标题选人界面缓存，局内第 3 页用
         internal static List<GunData> AllWeapons = new List<GunData>();                 // 标题选枪界面缓存，第 4 页用
         static readonly FieldInfo CharacterMenuDataUIsF =
@@ -470,17 +481,66 @@ namespace LMaxCodex
         internal static GameObject CanvasGo;
         internal static GameObject CursorCanvasGo;   // 常驻准星层（独立 Overlay Canvas，不随图鉴开关）
         internal static CanvasGroup CanvasGroup;     // 隐藏预热时把整层透明度压 0 且屏蔽输入
-        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）｜ [3] 武器进化路线
+        internal static CodexPage[] Pages;      // [0] 升级图鉴 ｜ [1] 本局技能 ｜ [2] 角色专属（特性 + 专属词条）｜ [3] 武器进化路线 ｜ [4] 怪物图鉴
         internal static RectTransform PagesClip;
         internal static TMP_Text PageLabel;
         internal static float PageW;
-        internal static int CurrentPage;        // 0..3
+        internal static int CurrentPage;        // 0..4
+        internal const int MonsterPageIndex = 4;   // 第 5 页（0 基索引 4）= 怪物图鉴，主菜单/暂停菜单的「怪物图鉴」按钮直达这一页
         internal static float CurrentOffset;    // 当前横向偏移（= 当前页 * PageW，动画途中是中间值）
         internal static PageSlide Slider;
         internal static ClipRefresher Clipper;   // 内容重建后补刷裁剪的渲染前回调
         internal static TMP_FontAsset Font;
         internal static bool Visible;
         internal static string ExportedNote;
+        // 全图鉴统一字号（所有页面/按钮/顶栏各比 1.5.x/1.6.0 初版大一号；改这里即全部同步生效）
+        internal const int FontSizeTitle = 31;        // 顶栏「LMax 图鉴」（原 30）
+        internal const int FontSizeButton = 19;       // 顶栏按钮（原 18）
+        internal const int FontSizePageLabel = 19;    // 页码（原 18）
+        internal const int FontSizeBody = 19;         // 行正文 / 普通文本行（原 18）
+        internal const int FontSizeEvolution = 18;    // 武器进化行（原 17）
+        internal const int FontSizeEntrySub = 18;     // 词条行右侧计数两列（原 17）
+        internal const int FontSizePopupTitle = 27;   // 放大窗口标题
+        internal const int FontSizePopupDetail = 27;  // 放大窗口详情正文（相对普通行 19 明显大一档）
+        internal const int FontSizePopupImageTitle = 23; // 图像放大窗口标题
+        // 双击弹出的独立放大窗口（详情/图像共用同一扇窗体；再按模式切换内部内容）
+        internal static GameObject PopupGo;
+        internal static RectTransform PopupPanel;
+        internal static RectTransform PopupInner;
+        internal static RectTransform PopupSep;
+        internal static float PopupPanelW, PopupPanelMaxH;
+        internal static CanvasGroup PopupGroup;
+        internal static PopupAnim PopupAnimator;
+        internal static RectTransform PopupBody;
+        internal static float PopupBodyW, PopupBodyH;
+        internal static GameObject PopupDetailRoot;
+        internal static RectTransform PopupDetailVp;
+        internal static ScrollRect PopupDetailScroll;
+        internal static RectTransform PopupDetailContent;
+        internal static TMP_Text PopupDetailText;
+        internal static GameObject PopupImageRoot;
+        internal static Image PopupImage;
+        internal static RectTransform PopupImageRt;
+        internal static TMP_Text PopupTitleText;
+        internal static bool PopupShowing;   // 逻辑上是否处于放大窗口打开状态（关闭动画中也可能为 false）
+        // 后台增量预热调度：标题/菜单待机时每帧只铺一行，避免整页同步构建阻塞主线程
+        static UnityEngine.Coroutine PrewarmCo;
+        static CodexPage PrewarmPartial;   // 正在增量构建中的页；用户中途打开图鉴时要清掉这半页
+        static bool PrewarmDirty;          // 调度器运行期间又收到缓存刷新请求
+        // 一页的增量构建计划：Steps 里每个 Action 只建一行（一帧只执行一个），Finish 收尾写内容高度
+        sealed class PrewarmPlan
+        {
+            internal readonly List<System.Action> Steps = new List<System.Action>();
+            internal System.Action Finish;
+        }
+        // 武器页单把武器的跨步骤状态（基础行执行后才知道分支树的竖线起点）
+        sealed class WeaponPlanState
+        {
+            internal float BranchTop;
+            internal int EvoCount;
+        }
+        // 怪物图鉴图标缓存：嵌入资源 → Sprite，整局只加载一次（24 张像素小图，占内存极小）
+        static readonly Dictionary<string, Sprite> MonsterIcons = new Dictionary<string, Sprite>();
         // 横向翻页动画：把各页的 x 从 From 平滑（easeOutCubic）滑到 To
         internal sealed class PageSlide : MonoBehaviour
         {
@@ -688,6 +748,10 @@ namespace LMaxCodex
                 Visible = !Visible;
                 if (Visible)
                 {
+                    // 关掉可能残留的放大窗口（正常关闭时已收起，这里兜底归零状态）
+                    ClosePopup(true);
+                    // 先停掉后台增量预热并丢掉半成品页，下面按需同步补齐当前页（已完整缓存的页照常复用）
+                    StopPrewarmForOpen();
                     // 恢复显示：预热时 CanvasGroup 被压成透明/屏蔽输入，这里全部恢复
                     if (CanvasGroup != null)
                     {
@@ -706,11 +770,73 @@ namespace LMaxCodex
                 }
                 else
                 {
+                    ClosePopup(true);
                     if (Slider != null) Slider.Playing = false;
                     CanvasGo.SetActive(false);
+                    // 图鉴关掉后继续把上次被中断的其余页面分帧预热完
+                    KickPrewarm();
                 }
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] codex toggle failed: " + e); }
+        }
+
+        // 菜单入口按页直达：主菜单/暂停菜单里「升级图鉴」与「怪物图鉴」是两个并列入口，
+        // 不能复用 Toggle 的“记住上次页码”语义，否则点升级图鉴可能又回到上次看的怪物页。
+        internal static void OpenUpgradeCodex() { OpenCodexPage(0); }
+        internal static void OpenMonsterCodex() { OpenCodexPage(MonsterPageIndex); }
+
+        static void OpenCodexPage(int idx)
+        {
+            if (CanvasGo == null || Pages == null) Build();
+            idx = Mathf.Clamp(idx, 0, Pages.Length - 1);
+            if (!Visible)
+            {
+                CurrentPage = idx;   // 先定位再走 Toggle，Toggle 内部会按 CurrentPage 确保内容并摆好横向偏移
+                Toggle();
+            }
+            else
+            {
+                SwitchTo(idx);
+            }
+        }
+
+        // 通用菜单按钮克隆：把原版菜单按钮（退出 / 放弃）复制一份，清掉会覆盖文字的组件并挂上新标签/点击事件。
+        // 两类按钮都保留 ButtonExtension（悬停/选中高亮动画挂在上面的持久事件上）；主菜单额外销毁 Unlockable，暂停菜单保持原样。
+        internal static GameObject CloneMenuButton(GameObject src, Transform parent, string name, string label,
+            UnityEngine.Events.UnityAction onClick, bool titleStyle)
+        {
+            var btnGo = UnityEngine.Object.Instantiate(src, parent);
+            btnGo.name = name;
+            var ext = btnGo.GetComponent<ButtonExtension>();
+            if (titleStyle)
+            {
+                // 主菜单按钮的高亮/悬停动画挂在 ButtonExtension 的 onPointerEnter/onPointerExit/onSelect/onDeselect 持久事件上。
+                // 之前把整个组件 Destroy 掉导致克隆按钮没有悬停高亮；现在保留组件，只清空它自带的 onClick 事件（原版「退出」逻辑），
+                // 下面再清空 Button 自身的监听，只保留我们新挂的打开图鉴回调。Unlockable 仍按原逻辑销毁。
+                if (ext != null) ext.onClick = new UnityEngine.Events.UnityEvent();
+                var unlockable = btnGo.GetComponent<Unlockable>();
+                if (unlockable != null) UnityEngine.Object.Destroy(unlockable);
+            }
+            // 克隆体自带的本地化组件下一帧会把标签盖回原文（「退出」/「放弃」），先销毁再写字
+            var localizer = btnGo.GetComponentInChildren<flanne.UI.TextLocalizerUI>(true);
+            if (localizer != null) UnityEngine.Object.Destroy(localizer);
+
+            var btn = btnGo.GetComponent<Button>();
+            if (btn != null)
+            {
+                // 清掉 Button 自身监听（含 ButtonExtension.Awake 注册的 OnClick），只保留我们的回调；
+                // 悬停/选中由 EventSystem 直接调 ButtonExtension.OnPointerEnter/OnSelect，不依赖 btn.onClick。
+                btn.onClick.RemoveAllListeners();
+                btn.onClick.AddListener(onClick);
+            }
+            var tmp = btnGo.GetComponentInChildren<TMP_Text>(true);
+            if (tmp != null) tmp.text = label;
+            else
+            {
+                var legacy = btnGo.GetComponentInChildren<UnityEngine.UI.Text>(true);
+                if (legacy != null) legacy.text = label;
+            }
+            return btnGo;
         }
 
         static void Build()
@@ -744,8 +870,8 @@ namespace LMaxCodex
             slide.from = new Vector2(slide.to.x, -(sh + 12f));
 
             // 标题 + 关闭 + 导出（顶栏）
-            var title = MakeText("title", win.transform, Font, 30, new Rect(12, 4, 420, 42), TextAlignmentOptions.Left);
-            title.text = "<b>升级图鉴</b>  <size=60%><color=#a8a29a>F1 开关 · 滚轮滚动 · ← → 翻页</color></size>";
+            var title = MakeText("title", win.transform, Font, FontSizeTitle, new Rect(12, 2, 440, 44), TextAlignmentOptions.Left);
+            title.text = "<b>LMax 图鉴</b>  <size=60%><color=#a8a29a>F1 开关 · 滚轮 · ← → 翻页</color></size>";
             var closeBtn = MakeButton("close", win.transform, new Rect(W - 100, 6, 88, 36), "关闭", font: Font);
             closeBtn.onClick.AddListener(Toggle);
             var exportBtn = MakeButton("export", win.transform, new Rect(W - 212, 6, 104, 36), "导出MD", font: Font);
@@ -755,8 +881,8 @@ namespace LMaxCodex
             float midX = W * 0.5f;
             var prevBtn = MakeButton("prevPage", win.transform, new Rect(midX - 170, 6, 104, 36), "◀ 上一页", font: Font);
             prevBtn.onClick.AddListener(PrevPage);
-            PageLabel = MakeText("pageLabel", win.transform, Font, 18, new Rect(midX - 56, 6, 112, 36), TextAlignmentOptions.Center);
-            PageLabel.text = "1 / 4";
+            PageLabel = MakeText("pageLabel", win.transform, Font, FontSizePageLabel, new Rect(midX - 56, 4, 112, 38), TextAlignmentOptions.Center);
+            PageLabel.text = "1 / 5";
             var nextBtn = MakeButton("nextPage", win.transform, new Rect(midX + 66, 6, 104, 36), "下一页 ▶", font: Font);
             nextBtn.onClick.AddListener(NextPage);
 
@@ -765,7 +891,7 @@ namespace LMaxCodex
             // 渲染前补刷裁剪的回调器（同样挂在 Canvas 上，随窗口开关启停）
             Clipper = CanvasGo.AddComponent<ClipRefresher>();
 
-            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排四页，超出部分裁掉。
+            // 翻页裁剪区：顶 52 起、底留 12；里面横向并排五页，超出部分裁掉。
             // 注意：只在这里挂唯一一个 RectMask2D（整棵翻页区共用这一个裁剪器）；
             // 之前在每页 viewport 上还各挂了一个 RectMask2D（嵌套裁剪），翻页时文字被内层 mask 认领，
             // 外层 pagesClip 的 mask 裁不到它们，导致相邻页文字会先露在窗体左右两侧再滑进来。
@@ -773,13 +899,243 @@ namespace LMaxCodex
             var clip = NewRect("pagesClip", win.transform, new Rect(8, 52, PageW, H - 64));
             clip.gameObject.AddComponent<RectMask2D>();
             PagesClip = clip;
-            Pages = new CodexPage[4];
+            Pages = new CodexPage[5];   // 第 5 页（索引 4）= 怪物图鉴
             for (int i = 0; i < Pages.Length; i++) Pages[i] = BuildPage(i, H - 64f);
             CurrentPage = 0;
             ApplyPageOffset(0f);
 
+            // 独立放大窗口：挂在 CanvasGo 最末（同级最后渲染，压过窗体与所有页面），初始隐藏。
+            // 双击条目/图标时由行/图标上的点击组件调用 ShowDetailPopup / ShowImagePopup 打开。
+            BuildPopup(sw, sh);
+
             // 准星补绘层不在这里建：它挂在独立的常驻 Canvas 上（见 EnsureCursorLayer），
             // 否则图鉴一关（比如按 ESC 开暂停菜单时）副本就跟着 CanvasGo 失活，准星会掉回暂停菜单下面。
+        }
+
+        // ============ 双击条目/图像：独立放大窗口 ============
+        // 窗体只建一次，挂在 CanvasGo 最末；详情模式显示可滚动的大号富文本，图像模式把 sprite 等比放大居中。
+        static void BuildPopup(float sw, float sh)
+        {
+            // 放大窗口整体放大一档：宽 80% 屏宽（上限 1500px）、高 88% 屏高（上限 950px）
+            float pw = Mathf.Min(sw * 0.80f, 1500f);
+            float ph = Mathf.Min(sh * 0.88f, 950f);
+            PopupPanelW = pw;
+            PopupPanelMaxH = ph;
+            var root = NewRect("codexPopup", CanvasGo.transform, new Rect(0, 0, sw, sh));
+            PopupGo = root.gameObject;
+            PopupGroup = root.gameObject.AddComponent<CanvasGroup>();
+            PopupGroup.alpha = 0f;
+            PopupGroup.interactable = true;
+            PopupGroup.blocksRaycasts = true;
+
+            // 全屏点击遮罩：点窗体外部也可关闭（挡住底下页面滚轮/点击）
+            var blocker = NewRect("blocker", root, new Rect(0, 0, sw, sh));
+            var blockerImg = blocker.gameObject.AddComponent<Image>();
+            blockerImg.color = new Color(0f, 0f, 0f, 0.58f);
+            blockerImg.raycastTarget = true;
+            blocker.gameObject.AddComponent<PopupDimClick>();
+
+            // 居中面板：pivot 改中心，开合缩放动画围绕中心缩放
+            var panel = NewRect("panel", root, new Rect(0, 0, pw, ph));
+            panel.pivot = new Vector2(0.5f, 0.5f);
+            panel.anchoredPosition = new Vector2(sw * 0.5f, -sh * 0.5f);
+            PopupPanel = panel;
+            var panelImg = panel.gameObject.AddComponent<Image>();
+            panelImg.color = new Color(0.62f, 0.52f, 0.40f, 0.95f);   // 外圈暖棕金边
+            panelImg.raycastTarget = true;
+
+            float iw = pw - 4f, ih = ph - 4f;
+            var inner = NewRect("inner", panel, new Rect(2f, 2f, iw, ih));
+            PopupInner = inner;
+            var innerImg = inner.gameObject.AddComponent<Image>();
+            innerImg.color = new Color(0.09f, 0.075f, 0.06f, 0.99f);
+            innerImg.raycastTarget = true;
+
+            // 标题栏
+            PopupTitleText = MakeText("popupTitle", inner, Font, FontSizePopupTitle, new Rect(18f, 5f, iw - 140f, 42f), TextAlignmentOptions.Left);
+            PopupTitleText.color = new Color(0.96f, 0.84f, 0.68f, 1f);
+            PopupTitleText.overflowMode = TextOverflowModes.Ellipsis;
+            PopupTitleText.text = "详情";
+            var closeBtn = MakeButton("popupClose", inner, new Rect(iw - 100f, 8f, 88f, 34f), "关闭", font: Font);
+            closeBtn.onClick.AddListener(() => ClosePopup());
+            // 标题栏下分隔线
+            var sep = NewRect("sep", inner, new Rect(14f, 50f, iw - 28f, 1f));
+            PopupSep = sep;
+            var sepImg = sep.gameObject.AddComponent<Image>();
+            sepImg.color = new Color(0.62f, 0.52f, 0.40f, 0.38f);
+            sepImg.raycastTarget = false;
+
+            // 内容区
+            float bodyW = iw - 28f, bodyH = ih - 66f;
+            PopupBodyW = bodyW; PopupBodyH = bodyH;
+            PopupBody = NewRect("body", inner, new Rect(14f, 58f, bodyW, bodyH));
+
+            // —— 详情模式：可平滑滚动的大字号文本 ——
+            var detail = NewRect("detail", PopupBody, new Rect(0, 0, bodyW, bodyH));
+            PopupDetailRoot = detail.gameObject;
+            var detailVp = NewRect("viewport", detail, new Rect(0, 0, bodyW, bodyH));
+            PopupDetailVp = detailVp;
+            var detailVpImg = detailVp.gameObject.AddComponent<Image>();
+            detailVpImg.color = new Color(0f, 0f, 0f, 0f);
+            detailVpImg.raycastTarget = true;
+            detailVp.gameObject.AddComponent<RectMask2D>();
+            PopupDetailContent = NewRect("content", detailVp, new Rect(0, 0, bodyW - 18f, 0f));
+            PopupDetailText = MakeText("text", PopupDetailContent, Font, FontSizePopupDetail, new Rect(4f, 0f, bodyW - 26f, 10f), TextAlignmentOptions.TopLeft);
+            PopupDetailText.color = new Color(0.92f, 0.88f, 0.82f, 1f);
+            PopupDetailText.enableWordWrapping = true;   // 明确开启自动换行（弹窗正文较长，必须按窗宽折行）
+            var detailSr = detail.gameObject.AddComponent<ScrollRect>();
+            detailSr.viewport = detailVp;
+            detailSr.content = PopupDetailContent;
+            detailSr.vertical = true;
+            detailSr.horizontal = false;
+            detailSr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+            detailSr.movementType = ScrollRect.MovementType.Clamped;
+            detailSr.scrollSensitivity = 0f;
+            PopupDetailScroll = detailSr;
+            var detailWheel = detail.gameObject.AddComponent<CodexSmoothScroll>();
+            detailWheel.Scroll = detailSr;
+            detailWheel.PixelStep = 96f;   // 弹窗内每次滚轮平滑滚动约三行大字
+
+            // —— 图像模式：单个 sprite 等比放大居中 ——
+            var imageRoot = NewRect("imageRoot", PopupBody, new Rect(0, 0, bodyW, bodyH));
+            PopupImageRoot = imageRoot.gameObject;
+            PopupImageRt = NewRect("image", imageRoot, new Rect(0, 0, 10f, 10f));
+            PopupImage = PopupImageRt.gameObject.AddComponent<Image>();
+            PopupImage.raycastTarget = false;
+            PopupImage.preserveAspect = true;
+            PopupImage.color = Color.white;
+
+            var anim = root.gameObject.AddComponent<PopupAnim>();
+            anim.Group = PopupGroup;
+            anim.Panel = panel;
+            PopupAnimator = anim;
+
+            PopupImageRoot.SetActive(false);
+            PopupGo.SetActive(false);
+        }
+
+        // 按当前模式调整放大窗尺寸：详情窗随内容高度收缩（短条目不留大片空白），封顶后内部滚动；图像窗用最大高度
+        static void ApplyPopupLayout(float panelH)
+        {
+            if (PopupPanel == null) return;
+            panelH = Mathf.Clamp(panelH, 240f, PopupPanelMaxH);
+            PopupPanel.sizeDelta = new Vector2(PopupPanelW, panelH);
+            float iw = PopupPanelW - 4f, ih = panelH - 4f;
+            if (PopupInner != null) PopupInner.sizeDelta = new Vector2(iw, ih);
+            if (PopupSep != null) PopupSep.sizeDelta = new Vector2(iw - 28f, 1f);
+            float bodyW = iw - 28f, bodyH = ih - 66f;
+            PopupBodyW = bodyW;
+            PopupBodyH = bodyH;
+            if (PopupBody != null) PopupBody.sizeDelta = new Vector2(bodyW, bodyH);
+            if (PopupDetailRoot != null) ((RectTransform)PopupDetailRoot.transform).sizeDelta = new Vector2(bodyW, bodyH);
+            if (PopupDetailVp != null) PopupDetailVp.sizeDelta = new Vector2(bodyW, bodyH);
+            if (PopupImageRoot != null) ((RectTransform)PopupImageRoot.transform).sizeDelta = new Vector2(bodyW, bodyH);
+        }
+
+        // 双击条目：打开详情放大窗
+        internal static void ShowDetailPopup(string title, string body)
+        {
+            if (PopupGo == null) return;
+            PopupShowing = true;
+            PopupGo.SetActive(true);
+            if (PopupAnimator != null) PopupAnimator.PlayShow();
+            PopupDetailRoot.SetActive(true);
+            PopupImageRoot.SetActive(false);
+
+            PopupTitleText.fontSize = FontSizePopupTitle;
+            PopupTitleText.text = string.IsNullOrEmpty(title) ? "详情" : title;
+            PopupDetailText.fontSize = FontSizePopupDetail;
+            PopupDetailText.text = body ?? "";
+
+            // 先按固定窗宽预排一次拿到真实换行高度，再决定面板高度（宽度不随高度变化）
+            float textW = PopupPanelW - 32f - 26f;
+            PopupDetailText.rectTransform.sizeDelta = new Vector2(textW, 10f);
+            PopupDetailText.ForceMeshUpdate();
+            float prefH = PopupDetailText.preferredHeight;
+            // 短条目也保证 340px 窗口高度，避免宽窗被压成太扁的一条
+            ApplyPopupLayout(Mathf.Max(340f, prefH + 110f));
+            textW = PopupBodyW - 26f;
+            PopupDetailText.rectTransform.sizeDelta = new Vector2(textW, prefH + 8f);
+            PopupDetailContent.sizeDelta = new Vector2(PopupBodyW - 18f, Mathf.Max(PopupBodyH, prefH + 16f));
+            PopupDetailContent.anchoredPosition = new Vector2(0f, 0f);
+            if (PopupDetailScroll != null)
+            {
+                PopupDetailScroll.velocity = Vector2.zero;
+                PopupDetailScroll.verticalNormalizedPosition = 1f;
+                var wheel = PopupDetailScroll.GetComponent<CodexSmoothScroll>();
+                if (wheel != null) wheel.ResetState();
+            }
+        }
+
+        // 双击图像：打开图像放大窗（等比缩放，保持像素风 Point 过滤）
+        internal static void ShowImagePopup(Sprite sprite, string title)
+        {
+            if (PopupGo == null || sprite == null) return;
+            PopupShowing = true;
+            PopupGo.SetActive(true);
+            if (PopupAnimator != null) PopupAnimator.PlayShow();
+            PopupDetailRoot.SetActive(false);
+            PopupImageRoot.SetActive(true);
+            ApplyPopupLayout(PopupPanelMaxH);
+
+            PopupTitleText.fontSize = FontSizePopupImageTitle;
+            PopupTitleText.text = string.IsNullOrEmpty(title) ? "图像" : title;
+            PopupImage.sprite = sprite;
+            PopupImage.color = Color.white;
+            PopupImage.preserveAspect = true;
+
+            float ar = sprite.rect.width / Mathf.Max(1f, sprite.rect.height);
+            float maxW = PopupBodyW - 40f, maxH = PopupBodyH - 22f;
+            float w = maxW, h = w / ar;
+            if (h > maxH) { h = maxH; w = h * ar; }
+            PopupImageRt.sizeDelta = new Vector2(w, h);
+            PopupImageRt.anchoredPosition = new Vector2((PopupBodyW - w) * 0.5f, -(PopupBodyH - h) * 0.5f);
+        }
+
+        // 关闭放大窗：默认播淡出缩放动画；immediate=true 时立即收起（关闭整个图鉴/切换状态时兜底）
+        internal static void ClosePopup() { ClosePopup(false); }
+
+        internal static void ClosePopup(bool immediate)
+        {
+            if (PopupGo == null) { PopupShowing = false; return; }
+            bool wasOpen = PopupShowing || PopupGo.activeSelf;
+            PopupShowing = false;
+            if (PopupDetailScroll != null)
+            {
+                PopupDetailScroll.velocity = Vector2.zero;
+                var wheel = PopupDetailScroll.GetComponent<CodexSmoothScroll>();
+                if (wheel != null) wheel.ResetState();
+            }
+            if (!wasOpen) return;
+            if (immediate || PopupAnimator == null)
+            {
+                if (PopupAnimator != null) PopupAnimator.StopImmediate();
+                PopupGo.SetActive(false);
+            }
+            else
+            {
+                PopupAnimator.PlayHide();
+            }
+        }
+
+        // 给可双击的行挂交互：整行透明 Image 接双击开详情，图标自身接双击开图像（图标的点击优先于行）
+        static void AddRowInteractions(RectTransform rowRt, Image iconImg, Sprite icon, string title, string body)
+        {
+            var bg = rowRt.gameObject.AddComponent<Image>();
+            bg.color = new Color(0.95f, 0.88f, 0.74f, 0f);
+            bg.raycastTarget = true;
+            var hover = rowRt.gameObject.AddComponent<CodexRowHover>();
+            hover.Background = bg;
+            var click = rowRt.gameObject.AddComponent<CodexRowClick>();
+            click.DetailTitle = title;
+            click.DetailBody = body;
+            if (icon != null && iconImg != null)
+            {
+                iconImg.raycastTarget = true;
+                var ic = iconImg.gameObject.AddComponent<CodexIconClick>();
+                ic.Icon = icon;
+                ic.IconName = title;
+            }
         }
 
         // 常驻准星层：独立 Overlay Canvas + DontDestroyOnLoad，不随图鉴开关启停。
@@ -823,7 +1179,11 @@ namespace LMaxCodex
             sr.vertical = true;
             sr.horizontal = false;
             sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
-            sr.scrollSensitivity = 120f; // 滚轮一格 ≈ 两行（原来的 28 一格只挪半行，太钝）
+            sr.movementType = ScrollRect.MovementType.Clamped;
+            sr.scrollSensitivity = 0f; // 滚轮完全交给 CodexSmoothScroll 接管（固定距离 + 平滑动画）
+            var wheel = root.gameObject.AddComponent<CodexSmoothScroll>();
+            wheel.Scroll = sr;
+            wheel.PixelStep = 120f;     // 页面内滚轮每次固定滚动 120px（约 4~5 行 19 号字），不按条目顶部吸附
             return new CodexPage { Root = root, Scroll = sr, Content = content, RowW = PageW - 8f };
         }
 
@@ -912,23 +1272,65 @@ namespace LMaxCodex
             CanvasGo.SetActive(false);
         }
 
-        // 在后台（图鉴关闭时）预热某一页；已经在缓存里的页面调用它只会做一次版本比较，几乎零开销
+        // 在后台（图鉴关闭时）预热某一页：
+        // 第 2 页「本局技能」要即时反映刚拿到的技能且每次只追加/重铺少量行，保持同步；
+        // 第 1/3/4/5 页是重页面（整页几十到上百行），图鉴关闭时交给增量调度器每帧一行慢慢铺，不阻塞当前菜单。
         internal static void PrewarmPageHidden(int idx)
         {
             try
             {
                 if (CanvasGo == null || Pages == null || idx < 0 || idx >= Pages.Length) return;
-                bool activated = BeginHiddenWork();
-                try
+                if (idx == 1)
                 {
+                    bool activated = BeginHiddenWork();
+                    try
+                    {
+                        EnsurePage(idx);
+                        UpdatePageRowStats(Pages[idx]);
+                        // 用户正开着图鉴且这一页刚追加/重铺了 TMP：补刷几帧裁剪，避免新文字短暂越过翻页裁剪区
+                        if (Visible && Clipper != null) Clipper.Kick(ClipKickFrames);
+                    }
+                    finally { EndHiddenWork(activated); }
+                    return;
+                }
+                if (Visible)
+                {
+                    // 图鉴正开着：必须立刻显示一致的内容，直接同步补齐当前页
                     EnsurePage(idx);
                     UpdatePageRowStats(Pages[idx]);
-                    // 用户正开着图鉴且这一页刚追加/重铺了 TMP：补刷几帧裁剪，避免新文字短暂越过翻页裁剪区
-                    if (Visible && Clipper != null) Clipper.Kick(ClipKickFrames);
+                    if (Clipper != null) Clipper.Kick(ClipKickFrames);
+                    return;
                 }
-                finally { EndHiddenWork(activated); }
+                KickPrewarm();
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] prewarm page " + idx + " failed: " + e); }
+        }
+
+        // 启动/唤醒后台增量预热调度器（已有调度器时只标脏，由它重新扫描失效页）
+        static void KickPrewarm()
+        {
+            if (CanvasGo == null || Pages == null) return;
+            PrewarmDirty = true;
+            if (PrewarmCo != null) return;
+            if (CodexPlugin.Instance == null) return;
+            PrewarmCo = CodexPlugin.Instance.StartCoroutine(PrewarmAllRoutine());
+        }
+
+        // 打开图鉴前调用：停掉正在跑的增量预热，清掉只铺了一半的页，防止调度器在用户看图时继续往隐藏页塞行。
+        // 已完整铺好并打上版本号的页不受影响，直接复用。
+        static void StopPrewarmForOpen()
+        {
+            PrewarmDirty = false;
+            if (PrewarmCo != null && CodexPlugin.Instance != null)
+            {
+                CodexPlugin.Instance.StopCoroutine(PrewarmCo);
+            }
+            PrewarmCo = null;
+            if (PrewarmPartial != null)
+            {
+                ClearPage(PrewarmPartial);
+                PrewarmPartial = null;
+            }
         }
 
         // 确保某一页内容与当前数据版本一致（缓存复用 / 失效重铺）
@@ -962,7 +1364,7 @@ namespace LMaxCodex
                 page.StaticVersion = ver;
                 page.HasContent = true;
             }
-            else
+            else if (idx == 3)
             {
                 // 第 4 页：全部武器的进化路线（静态，武器缓存变化才重铺）
                 if (CodexData.AllWeapons == null || CodexData.AllWeapons.Count == 0) CodexData.CacheWeapons();
@@ -974,9 +1376,21 @@ namespace LMaxCodex
                 page.StaticVersion = ver;
                 page.HasContent = true;
             }
+            else
+            {
+                // 第 5 页：怪物图鉴（静态，怪物数据缓存变化才重铺；数据在标题菜单待机时已扫描缓存）
+                if (!CodexMonsters.Cached) CodexMonsters.Cache();
+                int ver = CodexData.MonstersVersion;
+                if (page.HasContent && page.StaticVersion == ver) return;
+                ClearPage(page);
+                float y = FillMonstersPage(page, 8f);
+                SetPageContentHeight(page, y);
+                page.StaticVersion = ver;
+                page.HasContent = true;
+            }
         }
 
-        // 标题主菜单按钮注入完成后调用：建立常驻 Canvas 并逐帧预热各页（把构建耗时挪到玩家看菜单时，打开图鉴瞬间无感）
+        // 标题主菜单按钮注入完成后调用：建立常驻 Canvas 并启动分帧预热（把构建耗时挪到玩家看菜单时，打开图鉴瞬间无感）
         internal static void OnTitleMenuReady()
         {
             try
@@ -984,19 +1398,311 @@ namespace LMaxCodex
                 if (CanvasGo == null) Build();
                 CodexData.CacheCharacters();
                 CodexData.CacheWeapons();
-                if (CodexPlugin.Instance != null) CodexPlugin.Instance.StartCoroutine(PrewarmAllRoutine());
+                CodexMonsters.Cache(force: true);   // 标题界面一次性扫全部 AIComponent / MapData，预热第 5 页时直接可用
+                if (CodexPlugin.Instance != null) StartPrewarm();
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] title prewarm setup failed: " + e); }
         }
 
-        // 每帧只预铺一页，避免同一帧连续构建多页造成掉帧
+        // 从头启动后台增量预热（先停掉旧调度器，避免标题菜单多次进入时叠加多个协程）
+        static void StartPrewarm()
+        {
+            StopPrewarmForOpen();
+            KickPrewarm();
+        }
+
+        // 该静态页是否需要（重）铺：版本比较，返回版本号；第 2 页技能页不走这里
+        static bool StaticPageNeedsBuild(int idx, CodexPage page, out int ver)
+        {
+            ver = -1;
+            switch (idx)
+            {
+                case 0:
+                    // 导出提示不在隐藏页里消耗，留给玩家真正打开图鉴时同步显示
+                    if (ExportedNote != null) return false;
+                    ver = CodexData.PoolVersion;
+                    return !page.HasContent || page.StaticVersion != ver;
+                case 2:
+                    ver = CodexData.CharactersVersion;
+                    return !page.HasContent || page.StaticVersion != ver;
+                case 3:
+                    if (CodexData.AllWeapons == null || CodexData.AllWeapons.Count == 0) CodexData.CacheWeapons();
+                    ver = CodexData.WeaponsVersion;
+                    return !page.HasContent || page.StaticVersion != ver;
+                case 4:
+                    if (!CodexMonsters.Cached) CodexMonsters.Cache();
+                    ver = CodexData.MonstersVersion;
+                    return !page.HasContent || page.StaticVersion != ver;
+                default:
+                    return false;
+            }
+        }
+
+        // 后台增量预热调度器：每帧只执行一行构建（一页几十行被摊到几十帧），打开图鉴/切菜单不再整页卡死主线程。
+        // Canvas 在整段预热期间保持「激活 + 全透明 + 屏蔽输入」：
+        // 1) TMP 的 preferredHeight 需要组件已 OnEnable 才能算出正确行高（关闭 Canvas 时行高偏小会导致文字重叠）；
+        // 2) 不能每行开关 Canvas，每次激活都会让已有页面的 TMP/Canvas 重新 OnEnable 重建。
+        // 页与页之间空一帧；运行中若又收到缓存刷新请求（PrewarmDirty），本轮扫完会再扫一遍失效页。
+        // 用户打开图鉴时由 StopPrewarmForOpen 中断并清掉未完成的半页，剩余页面在关闭图鉴后继续。
         static System.Collections.IEnumerator PrewarmAllRoutine()
         {
-            for (int i = 0; i < Pages.Length; i++)
+            // 触发预热的这一帧通常还叠着菜单按钮注入/缓存扫描，先让这一帧画完，下一帧再开始铺行
+            yield return null;
+            bool activated = BeginHiddenWork();
+            try
             {
-                PrewarmPageHidden(i);
-                yield return null;
+                while (true)
+                {
+                    PrewarmDirty = false;
+                    bool didWork = false;
+                    for (int i = 0; i < Pages.Length; i++)
+                    {
+                        if (Visible) { PrewarmCo = null; yield break; }
+                        if (i == 1) continue;   // 技能页由 PrewarmPageHidden(1) 按获得技能增量维护
+                        var page = Pages[i];
+                        int ver;
+                        if (!StaticPageNeedsBuild(i, page, out ver)) continue;
+                        didWork = true;
+                        ClearPage(page);
+                        PrewarmPartial = page;
+                        PrewarmPlan plan;
+                        try { plan = BuildPrewarmPlan(i, page); }
+                        catch (Exception e)
+                        {
+                            Debug.LogWarning("[LMaxCodex] prewarm plan page " + i + " failed: " + e);
+                            ClearPage(page);
+                            PrewarmPartial = null;
+                            continue;
+                        }
+                        if (plan == null) { ClearPage(page); PrewarmPartial = null; continue; }
+                        bool failed = false;
+                        // 注意用 Count 实时判断：第 1 页的 Collect/条目遍历在第一个步骤里才执行，它会往 Steps 末尾追加行步骤
+                        for (int s = 0; s < plan.Steps.Count; s++)
+                        {
+                            if (Visible) { PrewarmCo = null; yield break; }
+                            try { plan.Steps[s](); }
+                            catch (Exception e)
+                            {
+                                failed = true;
+                                Debug.LogWarning("[LMaxCodex] prewarm step page " + i + " step " + s + " failed: " + e);
+                            }
+                            if (failed) break;
+                            yield return null;   // 一行一帧：单帧只承担一行的 TMP 排版成本
+                        }
+                        if (failed)
+                        {
+                            ClearPage(page);
+                            PrewarmPartial = null;
+                            continue;
+                        }
+                        plan.Finish();
+                        page.StaticVersion = ver;
+                        page.HasContent = true;
+                        PrewarmPartial = null;
+                        yield return null;   // 页与页之间空一帧
+                    }
+                    if (!didWork || !PrewarmDirty) break;
+                }
             }
+            finally
+            {
+                // 仍处于隐藏态才关掉 Canvas；如果用户已打开图鉴（Visible），Canvas 要留给 Toggle 正常显示
+                EndHiddenWork(activated);
+                PrewarmCo = null;
+            }
+        }
+
+        // 为指定页生成增量构建计划：每个 Step 只调用一次原有的单行构建函数，Finish 写内容高度。
+        // 同步 Fill*Page 保持原样用于「用户打开图鉴时立刻补齐」；这里只负责把同样的行拆成可一帧一步的小块。
+        static PrewarmPlan BuildPrewarmPlan(int idx, CodexPage page)
+        {
+            switch (idx)
+            {
+                case 0: return PlanCodexPage(page);
+                case 2: return PlanExclusivePage(page);
+                case 3: return PlanWeaponsPage(page);
+                case 4: return PlanMonstersPage(page);
+                default: return null;
+            }
+        }
+
+        // 第 1 页增量计划：标题/说明行逐行铺；条目列表的 Collect 与条目遍历放到第一个步骤里执行（避免计划阶段同步扫描）
+        static PrewarmPlan PlanCodexPage(CodexPage page)
+        {
+            var plan = new PrewarmPlan();
+            float y = 8f;
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=140%><b>升 级 图 鉴</b></size>", y, 4f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」「武器进化路线」「怪物图鉴」（← → 或顶栏按钮）</color></size>", y, 8f); });
+            if (!CodexData.PoolCached)
+                plan.Steps.Add(() => { y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全）</color>", y, 8f); });
+            plan.Steps.Add(() =>
+            {
+                var entries = CodexData.Collect();
+                string lastSource = null;
+                if (entries != null)
+                {
+                    for (int k = 0; k < entries.Count; k++)
+                    {
+                        var e = entries[k];
+                        if (e == null || e.Powerup == null) continue;
+                        if (e.Source != lastSource)
+                        {
+                            string src = e.Source;
+                            lastSource = e.Source;
+                            plan.Steps.Add(() => { y = AddTextRow(page, $"<color=#f5d6c1><b>◆ {src}</b></color>", y, 12f); });
+                        }
+                        var pu = e.Powerup;
+                        plan.Steps.Add(() => { y = AddEntryRow(page, pu, y); });
+                    }
+                }
+                if (entries == null || entries.Count == 0)
+                    plan.Steps.Add(() => { y = AddTextRow(page, "<color=#fd5161>未采集到词条（本场景无数据源）</color>", y, 8f); });
+            });
+            plan.Finish = () => SetPageContentHeight(page, y);
+            return plan;
+        }
+
+        // 第 3 页增量计划：角色特性行 + 专属词条行，一行一步
+        static PrewarmPlan PlanExclusivePage(CodexPage page)
+        {
+            var plan = new PrewarmPlan();
+            float y = 8f;
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=140%><b>角 色 专 属</b></size>", y, 4f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 3 页 · 角色特性 + 专属词条</size>", y, 8f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=65%><color=#a8a29a>每个角色：特性描述 + 该角色的专属词条（全部角色专属统一在此页列出）；右侧同样显示本局选择次数、可叠层词条的叠层数与计数</color></size>", y, 8f); });
+
+            var characters = CodexData.AllCharacters;
+            if (characters == null || characters.Count == 0)
+            {
+                plan.Steps.Add(() => { y = AddTextRow(page, "<color=#f5d6c1>还没采到角色数据：在标题界面进过一次选人界面（或打开过一次图鉴）后会自动补全</color>", y, 8f); });
+                plan.Finish = () => SetPageContentHeight(page, y);
+                return plan;
+            }
+
+            for (int i = 0; i < characters.Count; i++)
+            {
+                var ch = characters[i];
+                if (ch == null) continue;
+                string chName = ch.nameString;
+                string desc = FixSymbols(ch.description ?? "");
+                plan.Steps.Add(() =>
+                {
+                    y = AddTextRow(page, $"<color=#f5d6c1><b>◆ {chName}</b></color>　<size=80%><color=#e6dccb>特性：{desc}</color></size>", y, 8f);
+                });
+                var pool = ch.exclusivePowerups != null ? ch.exclusivePowerups.powerupPool : null;
+                if (pool == null || pool.Count == 0)
+                {
+                    plan.Steps.Add(() => { y = AddTextRow(page, "<size=80%><color=#7a746c>（无专属词条）</color></size>", y, 12f); });
+                    continue;
+                }
+                for (int j = 0; j < pool.Count; j++)
+                {
+                    var p = pool[j];
+                    if (p == null) continue;
+                    plan.Steps.Add(() => { y = AddEntryRow(page, p, y); });
+                }
+            }
+            plan.Finish = () => SetPageContentHeight(page, y);
+            return plan;
+        }
+
+        // 第 4 页增量计划：基础武器行 + 每条进化分支行 + 分支树竖线，一行一步
+        static PrewarmPlan PlanWeaponsPage(CodexPage page)
+        {
+            var plan = new PrewarmPlan();
+            float y = 8f;
+            var weapons = CodexData.AllWeapons;
+            int evoTotal = 0;
+            if (weapons != null)
+            {
+                for (int i = 0; i < weapons.Count; i++)
+                {
+                    var g = weapons[i];
+                    if (g == null || g.gunEvolutions == null) continue;
+                    for (int j = 0; j < g.gunEvolutions.Count; j++)
+                        if (g.gunEvolutions[j] != null) evoTotal++;
+                }
+            }
+            int weaponCount = weapons != null ? weapons.Count : 0;
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=140%><b>武 器 进 化 路 线</b></size>", y, 4f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 4 页 · 全部武器与进化分支</size>", y, 8f); });
+            if (weapons == null || weapons.Count == 0)
+            {
+                plan.Steps.Add(() => { y = AddTextRow(page, "<color=#f5d6c1>还没采到武器数据：在标题界面进过一次选枪界面（或打开过一次图鉴）后会自动补全</color>", y, 8f); });
+                plan.Finish = () => SetPageContentHeight(page, y);
+                return plan;
+            }
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=72%><color=#a8a29a>共 {weaponCount} 把武器 · {evoTotal} 条进化路线｜武器升到 20 级时从该武器的进化分支里三选一；缩进行就是它的进化选项</color></size>", y, 10f); });
+            for (int i = 0; i < weapons.Count; i++)
+            {
+                var gun = weapons[i];
+                if (gun == null) continue;
+                var st = new WeaponPlanState();
+                plan.Steps.Add(() => { y = AddWeaponBaseRow(page, gun, y); st.BranchTop = y; });
+                var evos = gun.gunEvolutions;
+                int evoCount = 0;
+                if (evos != null)
+                {
+                    for (int j = 0; j < evos.Count; j++)
+                    {
+                        var ev = evos[j];
+                        if (ev == null) continue;
+                        evoCount++;
+                        plan.Steps.Add(() => { y = AddEvolutionRow(page, gun, ev, y); st.EvoCount++; });
+                    }
+                }
+                if (evoCount == 0)
+                {
+                    plan.Steps.Add(() => { y = AddTextRow(page, "　　<size=80%><color=#7a746c>（暂无进化路线）</color></size>", y, 8f); });
+                }
+                else
+                {
+                    plan.Steps.Add(() => { AddBranchLine(page, st.BranchTop - 2f, y + 2f); });
+                }
+                plan.Steps.Add(() => { y += 10f; });
+            }
+            plan.Finish = () => SetPageContentHeight(page, y);
+            return plan;
+        }
+
+        // 第 5 页增量计划：头注 + 分组标题 + 每条怪物行，一行一步
+        static PrewarmPlan PlanMonstersPage(CodexPage page)
+        {
+            var plan = new PrewarmPlan();
+            float y = 8f;
+            var monsters = CodexMonsters.All;
+            plan.Steps.Add(() => { y = AddTextRow(page, "<size=140%><b>怪 物 图 鉴</b></size>", y, 4f); });
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 5 页 · 原版 + 模组敌对单位（自动发现）</size>", y, 8f); });
+            if (monsters == null || monsters.Count == 0)
+            {
+                plan.Steps.Add(() => { y = AddTextRow(page, "<color=#fd5161>未采集到怪物数据（标题菜单预热失败，可在标题界面重新打开图鉴重试）</color>", y, 8f); });
+                plan.Finish = () => SetPageContentHeight(page, y);
+                return plan;
+            }
+            plan.Steps.Add(() =>
+            {
+                y = AddTextRow(page,
+                    "<size=65%><color=#a8a29a>名字＝代码内注册名 ＋ 自取中文名 ｜ 地图写法＝地图名 ＋ 模式分钟数（森林10＝森林 10 分钟，森林20＝森林 20 分钟，南瓜田20＝南瓜田 20 分钟，神殿20＝神殿 20 分钟，森林·无尽＝无尽模式）｜ Boss 刷新时间如 15:00＝第 15 分钟刷新 ｜ 数值取自运行时 prefab 与地图出怪表：普通波/精英波显示「实战生命」范围，召唤物与隐藏事件显示 prefab 基础生命 ｜ 无尽模式每轮循环会乘算成长倍率，表内为各波次基础值 ｜ 自动扫描同时带 AIComponent + Health 的 prefab（含森林之树）；未登记中文名的模组怪物只显示注册名 ｜ 出没＝原版 MapData 聚合 ＋ 模组通过入口协议追加的来源</color></size>",
+                    y, 8f);
+            });
+            plan.Steps.Add(() => { y = AddTextRow(page, $"<size=72%><color=#a8a29a>共 {monsters.Count} 种 · 按 普通敌人 → 精英敌人 → Boss → 召唤物 → 隐藏事件 → 其他 排列</color></size>", y, 10f); });
+            string lastGroup = null;
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                var m = monsters[i];
+                if (m == null || m.Def == null) continue;
+                if (lastGroup != m.Def.Group)
+                {
+                    lastGroup = m.Def.Group;
+                    string grp = lastGroup;
+                    plan.Steps.Add(() => { y = AddTextRow(page, $"<color=#f5d6c1><b>◆◆ {grp}</b></color>", y, 6f); });
+                }
+                var mm = m;
+                plan.Steps.Add(() => { y = AddMonsterRow(page, mm, y); });
+            }
+            plan.Finish = () => SetPageContentHeight(page, y);
+            return plan;
         }
 
         // 第 1 页：逐条目铺行，每行＝图标（Powerup.icon 直取）＋名称/前置/描述
@@ -1009,7 +1715,7 @@ namespace LMaxCodex
             }
             y = AddTextRow(page, $"<size=140%><b>升 级 图 鉴</b></size>", y, 4f);
             y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 运行时实采</size>", y, 8f);
-            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」「武器进化路线」（← → 或顶栏按钮）</color></size>", y, 8f);
+            y = AddTextRow(page, "<size=65%><color=#a8a29a>右侧两列（局内实时）：选择次数＝这一局选了几次 ｜ 叠层＝可叠层词条（业力/圣恩这类带计数器的）本局叠层数 + 距下次触发的计数（如 433/500）　　右侧翻页可看「本局技能」「角色专属」「武器进化路线」「怪物图鉴」（← → 或顶栏按钮）</color></size>", y, 8f);
             if (!CodexData.PoolCached)
                 y = AddTextRow(page, "<color=#f5d6c1>（通用池与恶魔池在你本会话第一次进局后自动补全）</color>", y, 8f);
 
@@ -1220,11 +1926,12 @@ namespace LMaxCodex
             if (!string.IsNullOrEmpty(desc)) body += $"\n<size=80%><color=#d8d0c4>{desc}</color></size>";
 
             float tw = rowW - 54f - 6f;
-            var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(54, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            var txt = MakeText("txt", rowRt.transform, Font, FontSizeBody, new Rect(54, 2, tw, 10), TextAlignmentOptions.TopLeft);
             txt.text = body;
             float h = Mathf.Max(54f, txt.preferredHeight + 12f);
             rowRt.sizeDelta = new Vector2(rowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+            AddRowInteractions(rowRt, img, gun.icon, name, body);   // 双击行看详情、双击图标单独放大图像
             return y + h + 4f;
         }
 
@@ -1264,11 +1971,12 @@ namespace LMaxCodex
             string body = title + (string.IsNullOrEmpty(desc) ? "" : $"\n<size=85%>{desc}</size>");
 
             float tw = rowW - 40f - 6f;
-            var txt = MakeText("txt", rowRt.transform, Font, 17, new Rect(40, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            var txt = MakeText("txt", rowRt.transform, Font, FontSizeEvolution, new Rect(40, 2, tw, 10), TextAlignmentOptions.TopLeft);
             txt.text = body;
             float h = Mathf.Max(40f, txt.preferredHeight + 10f);
             rowRt.sizeDelta = new Vector2(rowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+            AddRowInteractions(rowRt, img, icon, evoName, body);   // 双击行看详情、双击图标单独放大图像
             return y + h + 4f;
         }
 
@@ -1282,6 +1990,133 @@ namespace LMaxCodex
             lineImg.raycastTarget = false;
         }
 
+        // 第 5 页：怪物图鉴。全部数据由 CodexMonsters 从运行时 prefab + MapData 聚合，UI 只负责排版。
+        // 每行：左侧原版精灵图标（嵌入 PNG），右侧「注册名 · 中文名 [分组] / 数值 / 出没 / 介绍」。
+        static float FillMonstersPage(CodexPage page, float y)
+        {
+            var monsters = CodexMonsters.All;
+            y = AddTextRow(page, $"<size=140%><b>怪 物 图 鉴</b></size>", y, 4f);
+            y = AddTextRow(page, $"<size=90%>LMax Codex · {DateTime.Now:yyyy-MM-dd HH:mm} · 第 5 页 · 原版 + 模组敌对单位（自动发现）</size>", y, 8f);
+            if (monsters == null || monsters.Count == 0)
+                return AddTextRow(page, "<color=#fd5161>未采集到怪物数据（标题菜单预热失败，可在标题界面重新打开图鉴重试）</color>", y, 8f);
+
+            y = AddTextRow(page,
+                "<size=65%><color=#a8a29a>名字＝代码内注册名 ＋ 自取中文名 ｜ 地图写法＝地图名 ＋ 模式分钟数（森林10＝森林 10 分钟，森林20＝森林 20 分钟，南瓜田20＝南瓜田 20 分钟，神殿20＝神殿 20 分钟，森林·无尽＝无尽模式）｜ Boss 刷新时间如 15:00＝第 15 分钟刷新 ｜ 数值取自运行时 prefab 与地图出怪表：普通波/精英波显示「实战生命」范围，召唤物与隐藏事件显示 prefab 基础生命 ｜ 无尽模式每轮循环会乘算成长倍率，表内为各波次基础值 ｜ 自动扫描同时带 AIComponent + Health 的 prefab（含森林之树）；未登记中文名的模组怪物只显示注册名 ｜ 出没＝原版 MapData 聚合 ＋ 模组通过入口协议追加的来源</color></size>",
+                y, 8f);
+            y = AddTextRow(page,
+                $"<size=72%><color=#a8a29a>共 {monsters.Count} 种 · 按 普通敌人 → 精英敌人 → Boss → 召唤物 → 隐藏事件 → 其他 排列</color></size>",
+                y, 10f);
+
+            string lastGroup = null;
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                var m = monsters[i];
+                if (m == null || m.Def == null) continue;
+                if (lastGroup != m.Def.Group)
+                {
+                    lastGroup = m.Def.Group;
+                    y = AddTextRow(page, $"<color=#f5d6c1><b>◆◆ {lastGroup}</b></color>", y, 6f);
+                }
+                y = AddMonsterRow(page, m, y);
+            }
+            return y;
+        }
+
+        // 单个怪物条目行：图标固定 58×58 槽，正文自动撑高；不同字段用不同色区分，便于扫读
+        static float AddMonsterRow(CodexPage page, MonsterInfo m, float y)
+        {
+            var def = m.Def;
+            float rowW = page.RowW;
+            var rowRt = NewRect("monster", page.Content.transform, new Rect(2, y, rowW, 10));
+            var iconRt = NewRect("icon", rowRt.transform, new Rect(4, 4, 58, 58));
+            var img = iconRt.gameObject.AddComponent<Image>();
+            img.raycastTarget = false;
+            var sp = LoadMonsterIcon(def.Key);
+            if (sp == null) sp = m.RuntimeIcon;   // 动态发现的模组怪物没有嵌入 PNG 时，用 prefab 上的 SpriteRenderer 兜底
+            if (sp != null)
+            {
+                img.sprite = sp;
+                img.preserveAspect = true;
+                img.color = Color.white;
+            }
+            else img.color = new Color(1f, 1f, 1f, 0.06f);
+
+            var sb = new StringBuilder();
+            sb.Append("<color=#f5d6c1><b>◆ ").Append(def.Key).Append("</b></color>");
+            if (!string.IsNullOrEmpty(def.Name) && def.Name != def.Key)
+                sb.Append("  <color=#e6dccb>").Append(def.Name).Append("</color>");
+            sb.Append("  <size=70%><color=#9fe6a8>[").Append(def.Group).Append("]</color></size>");
+            if (!string.IsNullOrEmpty(m.StatsLine))
+                sb.Append("\n<size=72%><color=#a8a29a>").Append(m.StatsLine).Append("</color></size>");
+            if (!string.IsNullOrEmpty(m.SpawnLine))
+                sb.Append("\n<size=72%><color=#e5c07b>").Append(m.SpawnLine).Append("</color></size>");
+            if (!string.IsNullOrEmpty(def.Desc))
+                sb.Append("\n<size=80%><color=#d8d0c4>").Append(def.Desc).Append("</color></size>");
+
+            float tw = rowW - 70f - 6f;
+            var txt = MakeText("txt", rowRt.transform, Font, FontSizeBody, new Rect(70, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            string rich = FixSymbols(sb.ToString());
+            txt.text = rich;
+            float h = Mathf.Max(66f, txt.preferredHeight + 12f);
+            rowRt.sizeDelta = new Vector2(rowW, h);
+            txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
+            string rowTitle = (string.IsNullOrEmpty(def.Name) || def.Name == def.Key) ? def.Key : def.Key + " · " + def.Name;
+            AddRowInteractions(rowRt, img, sp, rowTitle, rich);   // 双击行看详情、双击图标单独放大图像
+            return y + h + 8f;
+        }
+
+        // 从嵌入资源读取怪物图标：优先固定逻辑名，找不到再按后缀兜底，避免构建工具改动资源名前缀时整页丢图。
+        // 纹理用 Point 过滤保持像素风；Sprite 只创建一次并缓存，不做多份实例。
+        static Sprite LoadMonsterIcon(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
+            Sprite cached;
+            if (MonsterIcons.TryGetValue(key, out cached)) return cached;
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                Stream stream = asm.GetManifestResourceStream("LMaxCodex.MonsterIcons." + key + ".png");
+                if (stream == null)
+                {
+                    string suffix = "." + key + ".png";
+                    foreach (var res in asm.GetManifestResourceNames())
+                    {
+                        if (res.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            stream = asm.GetManifestResourceStream(res);
+                            break;
+                        }
+                    }
+                }
+                if (stream == null) return null;
+                byte[] bytes;
+                using (var ms = new MemoryStream())
+                {
+                    stream.CopyTo(ms);
+                    bytes = ms.ToArray();
+                }
+                stream.Dispose();
+                var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                tex.name = "MonsterIcon_" + key;
+                tex.filterMode = FilterMode.Point;
+                tex.wrapMode = TextureWrapMode.Clamp;
+                if (!tex.LoadImage(bytes, false))
+                {
+                    UnityEngine.Object.Destroy(tex);
+                    return null;
+                }
+                var sprite = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 32f);
+                sprite.name = "MonsterIcon_" + key;
+                MonsterIcons[key] = sprite;
+                return sprite;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMaxCodex] load monster icon failed: " + key + " — " + e.Message);
+                return null;
+            }
+        }
+
         static float AddTextRow(CodexPage page, string rich, float y, float gapAfter = 6f)
         {
             TMP_Text _;
@@ -1292,7 +2127,7 @@ namespace LMaxCodex
         static float AddTextRow(CodexPage page, string rich, float y, float gapAfter, out TMP_Text txt)
         {
             float rowW = page.RowW;
-            txt = MakeText("row", page.Content.transform, Font, 18, new Rect(4, y, rowW - 8, 10), TextAlignmentOptions.TopLeft);
+            txt = MakeText("row", page.Content.transform, Font, FontSizeBody, new Rect(4, y, rowW - 8, 10), TextAlignmentOptions.TopLeft);
             txt.text = rich;
             float h = Mathf.Max(24f, txt.preferredHeight + 6f);
             txt.rectTransform.sizeDelta = new Vector2(rowW - 8, h);
@@ -1316,20 +2151,24 @@ namespace LMaxCodex
             float xA = xB - colGap - colAW;
             float tw = xA - 8f - 50f;
 
-            var txt = MakeText("txt", rowRt.transform, Font, 18, new Rect(50, 2, tw, 10), TextAlignmentOptions.TopLeft);
-            txt.text = FixSymbols(CodexData.EntryText(p));
+            string entryName = "";
+            try { entryName = FixSymbols(p.nameString ?? p.name); } catch { entryName = p.name; }
+            string entryRich = FixSymbols(CodexData.EntryText(p));
+            var txt = MakeText("txt", rowRt.transform, Font, FontSizeBody, new Rect(50, 2, tw, 10), TextAlignmentOptions.TopLeft);
+            txt.text = entryRich;
             float h = Mathf.Max(50f, txt.preferredHeight + 12f);
             rowRt.sizeDelta = new Vector2(rowW, h);
             txt.rectTransform.sizeDelta = new Vector2(tw, h - 4f);
 
             // 动态计数的两列先建空文本，页面整体构建完后由 UpdatePageRowStats 统一填一次；
             // 行视图缓存 key / 静态阈值 / 文本引用，之后开图鉴只改这两列文字，不重建整行
-            var ta = MakeText("picks", rowRt.transform, Font, 17, new Rect(xA, 4, colAW, 24), TextAlignmentOptions.TopRight);
+            var ta = MakeText("picks", rowRt.transform, Font, FontSizeEntrySub, new Rect(xA, 4, colAW, 24), TextAlignmentOptions.TopRight);
             string key = CodexStats.KeyOf(p);
             string counter = CodexStats.FindCounter(p);   // 池里资产上的计数永远是 0，只用来判定「带计数器的可叠层词条」+ 阈值
             TMP_Text tb = null;
             if (counter != null)
-                tb = MakeText("stacks", rowRt.transform, Font, 17, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
+                tb = MakeText("stacks", rowRt.transform, Font, FontSizeEntrySub, new Rect(xB, 4, colBW, 24), TextAlignmentOptions.TopRight);
+            AddRowInteractions(rowRt, img, p.icon, entryName, entryRich);   // 双击行看详情、双击图标单独放大图像
 
             page.Rows.Add(new CodexRowView
             {
@@ -1489,9 +2328,238 @@ namespace LMaxCodex
             var btn = rt.gameObject.AddComponent<Button>();
             var labelRt = NewRect("label", rt, new Rect(0, 0, rect.width, rect.height));
             var tmp = labelRt.gameObject.AddComponent<TextMeshProUGUI>();
-            tmp.font = font; tmp.fontSize = 18; tmp.alignment = TextAlignmentOptions.Center;
+            tmp.font = font; tmp.fontSize = FontSizeButton; tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = new Color(0.95f, 0.9f, 0.8f); tmp.text = label;
             return btn;
+        }
+    }
+
+    // ============ 图鉴交互组件 ============
+
+    // 平滑滚动：页面与弹窗内滚轮都按固定像素距离平滑滚动。
+    // 所有位移都用 unscaledDeltaTime 缓动，不受暂停/慢动作影响；拖拽时取消缓动，不抢 ScrollRect 的拖拽。
+    internal sealed class CodexSmoothScroll : MonoBehaviour, IScrollHandler, IBeginDragHandler
+    {
+        public ScrollRect Scroll;
+        public float PixelStep = 96f;
+
+        bool animating;
+        float fromOffset, toOffset, animT, animDur;
+
+        // 关闭弹窗/重置内容时调用：清掉未完成的滚动动画
+        public void ResetState()
+        {
+            animating = false;
+            if (Scroll != null && Scroll.content != null)
+            {
+                var p = Scroll.content.anchoredPosition;
+                p.y = Mathf.Clamp(p.y, 0f, MaxOffset());
+                Scroll.content.anchoredPosition = p;
+                Scroll.velocity = Vector2.zero;
+            }
+        }
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            animating = false;
+        }
+
+        public void OnScroll(PointerEventData eventData)
+        {
+            if (Scroll == null || Scroll.content == null || Scroll.viewport == null) return;
+            float dy = eventData.scrollDelta.y;
+            if (Mathf.Abs(dy) < 0.0001f) return;
+            // 每次滚轮事件直接走一步：Unity 新 Input System 上报的单格 delta 很小（约 0.1），
+            // 若再按阈值累计会导致玩家滚好几下才动一次，所以不再累计，只看方向。
+            int dir = dy > 0f ? -1 : 1;   // 滚轮向上 = 往页首（偏移减小），向下 = 往页尾（偏移增大）
+            Step(dir);
+            Scroll.velocity = Vector2.zero;
+        }
+
+        void Step(int dir)
+        {
+            float max = MaxOffset();
+            if (max <= 0.5f) { animating = false; return; }
+            float actual = Mathf.Clamp(Scroll.content.anchoredPosition.y, 0f, max);
+            float cur = animating ? toOffset : actual;
+            toOffset = Mathf.Clamp(cur + dir * PixelStep, 0f, max);
+            fromOffset = actual;
+            if (Mathf.Abs(toOffset - fromOffset) < 0.25f) { animating = false; return; }
+            animT = 0f;
+            // 短距离一格约 0.12~0.16s，快速连滚时略延长但不超过 0.30s
+            animDur = Mathf.Clamp(0.12f + Mathf.Abs(toOffset - fromOffset) / 2400f, 0.12f, 0.30f);
+            animating = true;
+        }
+
+        void Update()
+        {
+            if (!animating || Scroll == null || Scroll.content == null) return;
+            animT += Time.unscaledDeltaTime;
+            float k = animDur > 0f ? Mathf.Clamp01(animT / animDur) : 1f;
+            float e = 1f - Mathf.Pow(1f - k, 3f);   // easeOutCubic
+            float off = Mathf.Lerp(fromOffset, toOffset, e);
+            ApplyOffset(off);
+            if (k >= 1f)
+            {
+                animating = false;
+                ApplyOffset(toOffset);
+            }
+        }
+
+        void ApplyOffset(float y)
+        {
+            if (Scroll == null || Scroll.content == null) return;
+            var p = Scroll.content.anchoredPosition;
+            p.y = y;
+            Scroll.content.anchoredPosition = p;
+            Scroll.velocity = Vector2.zero;
+        }
+
+        float MaxOffset()
+        {
+            if (Scroll == null || Scroll.content == null || Scroll.viewport == null) return 0f;
+            return Mathf.Max(0f, Scroll.content.rect.height - Scroll.viewport.rect.height);
+        }
+    }
+
+    // 放大窗口开合动画：CanvasGroup 淡入淡出 + 面板轻微缩放（全部 unscaled）
+    internal sealed class PopupAnim : MonoBehaviour
+    {
+        public CanvasGroup Group;
+        public RectTransform Panel;
+        float t, dur;
+        bool playing, closing;
+        float fromA, toA, fromS, toS;
+
+        public void PlayShow()
+        {
+            if (Group == null || Panel == null) return;
+            Group.alpha = 0f;
+            Group.interactable = true;
+            Group.blocksRaycasts = true;
+            Panel.localScale = new Vector3(0.94f, 0.94f, 1f);
+            fromA = 0f; toA = 1f;
+            fromS = 0.94f; toS = 1f;
+            t = 0f; dur = 0.18f;
+            playing = true; closing = false;
+        }
+
+        public void PlayHide()
+        {
+            if (Group == null || Panel == null || !gameObject.activeSelf)
+            {
+                if (gameObject.activeSelf) gameObject.SetActive(false);
+                return;
+            }
+            if (!playing && Group.alpha <= 0.001f)
+            {
+                gameObject.SetActive(false);
+                return;
+            }
+            fromA = Group.alpha; toA = 0f;
+            fromS = Panel.localScale.x; toS = 0.96f;
+            t = 0f; dur = 0.12f;
+            playing = true; closing = true;
+            Group.interactable = false;
+            Group.blocksRaycasts = false;
+        }
+
+        public void StopImmediate()
+        {
+            playing = false;
+            closing = false;
+            if (Group != null)
+            {
+                Group.alpha = 0f;
+                Group.interactable = true;
+                Group.blocksRaycasts = true;
+            }
+            if (Panel != null) Panel.localScale = Vector3.one;
+        }
+
+        void Update()
+        {
+            if (!playing || Group == null || Panel == null) return;
+            t += Time.unscaledDeltaTime;
+            float k = dur > 0f ? Mathf.Clamp01(t / dur) : 1f;
+            if (!closing)
+            {
+                float e = 1f - Mathf.Pow(1f - k, 3f);
+                Group.alpha = Mathf.Lerp(fromA, toA, e);
+                float s = Mathf.Lerp(fromS, toS, e);
+                Panel.localScale = new Vector3(s, s, 1f);
+                if (k >= 1f) { playing = false; Group.alpha = 1f; Panel.localScale = Vector3.one; }
+            }
+            else
+            {
+                float e = k * k;
+                Group.alpha = Mathf.Lerp(fromA, toA, e);
+                float s = Mathf.Lerp(fromS, toS, e);
+                Panel.localScale = new Vector3(s, s, 1f);
+                if (k >= 1f) { playing = false; gameObject.SetActive(false); }
+            }
+        }
+    }
+
+    // 点击放大窗外部遮罩关闭（面板自身有 raycastTarget 的 Image，内部点击不会落到遮罩上）
+    internal sealed class PopupDimClick : MonoBehaviour, IPointerClickHandler
+    {
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.button == PointerEventData.InputButton.Left) CodexUI.ClosePopup();
+        }
+    }
+
+    // 行悬停淡入淡出高亮，提示该行可双击放大
+    internal sealed class CodexRowHover : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+    {
+        public Image Background;
+        float level, target;
+        bool dirty;
+
+        public void OnPointerEnter(PointerEventData eventData) { target = 1f; dirty = true; }
+        public void OnPointerExit(PointerEventData eventData) { target = 0f; dirty = true; }
+        void OnDisable() { level = 0f; target = 0f; dirty = false; Apply(); }
+
+        void Update()
+        {
+            if (!dirty) return;
+            level = Mathf.MoveTowards(level, target, Time.unscaledDeltaTime * 7f);
+            Apply();
+            if (Mathf.Abs(level - target) < 0.0001f) { level = target; dirty = false; }
+        }
+
+        void Apply()
+        {
+            if (Background != null) Background.color = new Color(0.95f, 0.88f, 0.74f, level * 0.075f);
+        }
+    }
+
+    // 双击条目行 → 打开单个放大详情窗口
+    internal sealed class CodexRowClick : MonoBehaviour, IPointerClickHandler
+    {
+        public string DetailTitle = "";
+        public string DetailBody = "";
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.button != PointerEventData.InputButton.Left || eventData.clickCount != 2) return;
+            if (CodexUI.PopupShowing) return;
+            CodexUI.ShowDetailPopup(DetailTitle, DetailBody);
+        }
+    }
+
+    // 双击图标 → 单独放大图像（图标自身有 IPointerClickHandler，事件不会冒泡到行上）
+    internal sealed class CodexIconClick : MonoBehaviour, IPointerClickHandler
+    {
+        public Sprite Icon;
+        public string IconName = "";
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.button != PointerEventData.InputButton.Left || eventData.clickCount != 2) return;
+            if (CodexUI.PopupShowing) return;
+            CodexUI.ShowImagePopup(Icon, IconName);
         }
     }
 
@@ -1608,37 +2676,30 @@ namespace LMaxCodex
                 var entries = (List<ButtonExtension>)AccessTools.Field(typeof(MenuBase), "entries").GetValue(mainMenu);
                 if (entries == null || entries.Count == 0) yield break;
 
-                if (mainMenu.transform.Find("LMaxCodexButton") != null) yield break; // 已注入
+                var src = entries[entries.Count - 1];   // 以最后一个原版条目（退出）为模板克隆
+                var parent = src.transform.parent;
+                bool hasUpgrade = parent.Find("LMaxCodexButton") != null;
+                bool hasMonster = parent.Find("LMaxMonsterCodexButton") != null;
+                if (hasUpgrade && hasMonster) yield break; // 两个并列入口都已注入
 
-                var src = entries[entries.Count - 1];
-                var btnGo = UnityEngine.Object.Instantiate(src.gameObject, src.transform.parent);
-                btnGo.name = "LMaxCodexButton";
-                UnityEngine.Object.Destroy(btnGo.GetComponent<ButtonExtension>());
-                // 克隆体自带的本地化组件下一帧会把标签盖回「退出」，先销毁再写字
-                var localizer = btnGo.GetComponentInChildren<flanne.UI.TextLocalizerUI>(true);
-                if (localizer != null) UnityEngine.Object.Destroy(localizer);
-                var unlockable = btnGo.GetComponent<Unlockable>();
-                if (unlockable != null) UnityEngine.Object.Destroy(unlockable);
-
-                // 无布局组时手动下移一行，避免和真退出按钮重叠吃点击
-                var rt = btnGo.GetComponent<RectTransform>();
-                if (rt != null && src.transform.parent.GetComponent<LayoutGroup>() == null)
-                    rt.anchoredPosition -= new Vector2(0, rt.rect.height + 12f);
-
-                var btn = btnGo.GetComponent<Button>();
-                if (btn != null)
+                // 主菜单没有布局组时，克隆体只会在原位置叠住「退出」；按行号手动往下挪出位置。
+                // 升级图鉴占第 1 行，怪物图鉴占第 2 行；有 LayoutGroup 时由布局组自动竖向排开。
+                bool manualLayout = parent.GetComponent<LayoutGroup>() == null;
+                if (!hasUpgrade)
                 {
-                    btn.onClick.RemoveAllListeners();
-                    btn.onClick.AddListener(CodexUI.Toggle);
+                    var btnGo = CodexUI.CloneMenuButton(src.gameObject, parent, "LMaxCodexButton", "升级图鉴", CodexUI.OpenUpgradeCodex, true);
+                    var rt = btnGo.GetComponent<RectTransform>();
+                    if (rt != null && manualLayout)
+                        rt.anchoredPosition -= new Vector2(0, rt.rect.height + 12f);
                 }
-                var tmp = btnGo.GetComponentInChildren<TMP_Text>(true);
-                if (tmp != null) tmp.text = "升级图鉴";
-                else
+                if (!hasMonster)
                 {
-                    var legacy = btnGo.GetComponentInChildren<UnityEngine.UI.Text>(true);
-                    if (legacy != null) legacy.text = "升级图鉴";
+                    var btnGo = CodexUI.CloneMenuButton(src.gameObject, parent, "LMaxMonsterCodexButton", "怪物图鉴", CodexUI.OpenMonsterCodex, true);
+                    var rt = btnGo.GetComponent<RectTransform>();
+                    if (rt != null && manualLayout)
+                        rt.anchoredPosition -= new Vector2(0, (rt.rect.height + 12f) * 2f);
                 }
-                Debug.Log("[LMaxCodex] title codex button injected");
+                Debug.Log("[LMaxCodex] title codex buttons injected (升级图鉴 + 怪物图鉴)");
                 // 建立常驻图鉴 Canvas 并逐帧隐藏预热全部页面：把首次构建开销挪到菜单待机时，按 F1/点按钮不再卡一下
                 CodexUI.OnTitleMenuReady();
             }
@@ -1662,41 +2723,40 @@ namespace LMaxCodex
                 var pc = giveup.GetComponentInParent<Canvas>();
                 if (pc == null || pc.rootCanvas == null) return;
                 var proot = pc.rootCanvas.transform;
-                if (proot.Find("LMaxCodexButton") != null) return;
+                bool hasUpgrade = proot.Find("LMaxCodexButton") != null;
+                bool hasMonster = proot.Find("LMaxMonsterCodexButton") != null;
+                if (hasUpgrade && hasMonster) return;
 
-                var btnGo = UnityEngine.Object.Instantiate(giveup.gameObject, giveup.transform.parent);
-                btnGo.name = "LMaxCodexButton";
-                // 销毁本地化组件再写字，否则下一帧标签被盖回「放弃」
-                var localizer = btnGo.GetComponentInChildren<flanne.UI.TextLocalizerUI>(true);
-                if (localizer != null) UnityEngine.Object.Destroy(localizer);
-
-                // 放弃=面板末行，塞面板内必出框；改挂暂停屏根canvas底部居中当独立胶囊
-                var btn = btnGo.GetComponent<Button>();
-                if (btn != null)
+                // 放弃=面板末行，塞面板内必出框；所以两个图鉴入口都改挂暂停屏根 canvas 底部，左右并排成两颗独立胶囊。
+                // 宽度直接取原版「放弃」按钮的 RectTransform，不写死像素；取不到时退回 200 宽度兜底。
+                var giveupRt = giveup.GetComponent<RectTransform>();
+                float w = giveupRt != null ? giveupRt.rect.width : 0f;
+                if (w <= 1f) w = 200f;
+                float half = (w + 8f) * 0.5f;   // 两个按钮之间留 8px 间隙
+                if (!hasUpgrade)
                 {
-                    btn.onClick.RemoveAllListeners();
-                    btn.onClick.AddListener(CodexUI.Toggle);
+                    var btnGo = CodexUI.CloneMenuButton(giveup.gameObject, proot, "LMaxCodexButton", "升级图鉴", CodexUI.OpenUpgradeCodex, false);
+                    PlacePauseButton(btnGo, -half);
                 }
-                var tmp = btnGo.GetComponentInChildren<TMP_Text>(true);
-                if (tmp != null) tmp.text = "升级图鉴";
-                else
+                if (!hasMonster)
                 {
-                    var legacy = btnGo.GetComponentInChildren<UnityEngine.UI.Text>(true);
-                    if (legacy != null) legacy.text = "升级图鉴";
+                    var btnGo = CodexUI.CloneMenuButton(giveup.gameObject, proot, "LMaxMonsterCodexButton", "怪物图鉴", CodexUI.OpenMonsterCodex, false);
+                    PlacePauseButton(btnGo, half);
                 }
-
-                btnGo.transform.SetParent(proot, false);
-                var crt = btnGo.GetComponent<RectTransform>();
-                if (crt != null)
-                {
-                    crt.anchorMin = new Vector2(0.5f, 0f);
-                    crt.anchorMax = new Vector2(0.5f, 0f);
-                    crt.pivot = new Vector2(0.5f, 0f);
-                    crt.anchoredPosition = new Vector2(0f, 36f);
-                }
-                Debug.Log("[LMaxCodex] pause codex button injected");
+                Debug.Log("[LMaxCodex] pause codex buttons injected (升级图鉴 + 怪物图鉴)");
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] pause button failed: " + e); }
+        }
+
+        // 把克隆出来的胶囊按钮挂到底部居中锚点，x 为相对屏幕中线的偏移
+        static void PlacePauseButton(GameObject btnGo, float x)
+        {
+            var crt = btnGo.GetComponent<RectTransform>();
+            if (crt == null) return;
+            crt.anchorMin = new Vector2(0.5f, 0f);
+            crt.anchorMax = new Vector2(0.5f, 0f);
+            crt.pivot = new Vector2(0.5f, 0f);
+            crt.anchoredPosition = new Vector2(x, 36f);
         }
     }
 
@@ -1715,11 +2775,19 @@ namespace LMaxCodex
                 if (giveup == null) return;
                 var pc = giveup.GetComponentInParent<Canvas>();
                 if (pc == null || pc.rootCanvas == null) return;
-                var t = pc.rootCanvas.transform.Find("LMaxCodexButton");
+                var proot = pc.rootCanvas.transform;
+                // 两个并列入口都要撤掉（升级图鉴 + 怪物图鉴）；漏掉任意一个都会在退出暂停后残留
+                var t = proot.Find("LMaxCodexButton");
                 if (t != null)
                 {
                     t.gameObject.SetActive(false);
                     UnityEngine.Object.Destroy(t.gameObject);
+                }
+                var t2 = proot.Find("LMaxMonsterCodexButton");
+                if (t2 != null)
+                {
+                    t2.gameObject.SetActive(false);
+                    UnityEngine.Object.Destroy(t2.gameObject);
                 }
             }
             catch (Exception e) { Debug.LogWarning("[LMaxCodex] pause cleanup failed: " + e); }

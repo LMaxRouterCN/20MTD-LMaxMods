@@ -2,4 +2,9 @@
   <PropertyGroup>
     <AssemblyName>LMaxCodex</AssemblyName>
   </PropertyGroup>
+  <!-- 怪物图鉴图标：从游戏原版 Sprite 离线抽取的 PNG，作为嵌入资源打进 DLL；
+       LogicalName 固定为 LMaxCodex.MonsterIcons.<怪物注册名>.png，运行时由 LoadMonsterIcon 读取 -->
+  <ItemGroup>
+    <EmbeddedResource Include="MonsterIcons\*.png" LogicalName="LMaxCodex.MonsterIcons.%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
