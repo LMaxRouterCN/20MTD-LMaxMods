@@ -2,4 +2,13 @@
   <PropertyGroup>
     <AssemblyName>LMaxOptimizationsAndFixes</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- 共享常量源（Tuning + 子弹大小曲线纯公式）：源码级共享编译进本 DLL，不引用平衡调整模组程序集 -->
+    <Compile Include="..\Shared\LMaxTuning.cs" Link="Shared\LMaxTuning.cs" />
+    <!-- 1.2.0 BurnOnWalk.Update 优化需要显式引用 ParticleSystem 类型（Unity 把粒子模块拆到了独立程序集） -->
+    <Reference Include="UnityEngine.ParticleSystemModule">
+      <HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.ParticleSystemModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
 </Project>

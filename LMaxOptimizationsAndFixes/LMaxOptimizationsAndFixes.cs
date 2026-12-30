@@ -13,7 +13,9 @@ using UnityEngine.UI;
 namespace LMaxOptimizationsAndFixes
 {
     /// <summary>
-    /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复。
+    /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复 + 选枪/选人界面描述溢出修复（含左下角操作提示）
+    /// + 原版性能优化 + 升级/武器/角色/符文描述修正（从 LMaxBalance 挪入，不改玩法行为，见 DescriptionPatches.cs / DescriptionCatalog.cs）
+    /// + 子弹大小曲线描述修正（不改变玩法，玩法曲线在 LMaxBalance）。
     ///
     /// 虚无附魔光效：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
     /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
@@ -50,7 +52,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.1.2";
+        public const string PluginVersion = "1.5.0";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -63,6 +65,45 @@ namespace LMaxOptimizationsAndFixes
 
         /// <summary>选完升级后等菜单收起动画的延迟（秒），延迟结束才开始渐恢复；原版这里硬等 1 秒会让人感觉卡一下。</summary>
         internal static ConfigEntry<float> LevelUpResumeDelay;
+
+        /// <summary>选枪/选人界面描述框：鼠标悬停或按住 Ctrl 时显示深绿外扩边框，并把描述范围向下展开的总高度倍数（默认 3 倍，即 40 → 120；1 = 关闭展开）。</summary>
+        internal static ConfigEntry<float> DescriptionHoverHeightMultiplier;
+
+        /// <summary>选枪/选人界面描述框滚轮一格滚动的画布单位数（悬停滚轮与 Ctrl+滚轮共用）。</summary>
+        internal static ConfigEntry<float> DescriptionScrollWheelStep;
+
+        /// <summary>按 Alt 弹出的描述大窗口字体比原描述字号大多少号（原版描述字号 9，默认 +1 → 10）。</summary>
+        internal static ConfigEntry<float> DescriptionLargeWindowFontSizeBonus;
+
+        /// <summary>AIController 群聚邻居物理查询每隔多少个物理帧刷新一次（1 = 关闭错峰缓存，走原版每帧查询）。</summary>
+        internal static ConfigEntry<int> FlockNeighborRefreshFrames;
+
+        /// <summary>原版静态爆炸改 Trigger 后，玩家被炸到时的径向击退初速度（世界单位/秒；0 = 不手写击退）。</summary>
+        internal static ConfigEntry<float> ExplosionPlayerKnockbackSpeed;
+
+        /// <summary>BurnOnWalk / ThunderGenerator 等物理范围查询复用的 Collider2D 缓冲大小。</summary>
+        internal static ConfigEntry<int> OverlapBufferSize;
+
+        /// <summary>音效池启动时预创建的 AudioSource 数量（之后按需自动增长）。</summary>
+        internal static ConfigEntry<int> SoundPoolInitialSize;
+
+        /// <summary>屏幕外敌人 Animator 剔除：true = 敌人 AIComponent.Start 时把 Animator.cullingMode 设为 CullCompletely。</summary>
+        internal static ConfigEntry<bool> EnemyAnimatorOffscreenCulling;
+
+        /// <summary>高速弹体扫掠防穿透：true = 在 MovePosition 前对非 AI 实心移动体做形状扫掠并夹到最早接触点。</summary>
+        internal static ConfigEntry<bool> ProjectileSweptCollision;
+
+        /// <summary>扫掠夹点到接触点后额外嵌入目标碰撞体的 skin 厚度（世界单位，必须略大于 0 才能保证产生 OnCollisionEnter2D）。</summary>
+        internal static ConfigEntry<float> ProjectileSweepSkin;
+
+        // 给补丁代码读取的运行时属性：每次读取时做范围钳制，改 cfg 重进游戏即生效
+        internal static int PerfFlockRefreshFrames => Mathf.Clamp(FlockNeighborRefreshFrames != null ? FlockNeighborRefreshFrames.Value : 4, 1, 16);
+        internal static float PerfExplosionPlayerKnockbackSpeed => Mathf.Clamp(ExplosionPlayerKnockbackSpeed != null ? ExplosionPlayerKnockbackSpeed.Value : 30f, 0f, 100f);
+        internal static int PerfOverlapBufferSize => Mathf.Clamp(OverlapBufferSize != null ? OverlapBufferSize.Value : 64, 8, 512);
+        internal static int PerfSoundPoolInitialSize => Mathf.Clamp(SoundPoolInitialSize != null ? SoundPoolInitialSize.Value : 16, 0, 128);
+        internal static bool PerfEnemyAnimatorOffscreenCulling => EnemyAnimatorOffscreenCulling != null && EnemyAnimatorOffscreenCulling.Value;
+        internal static bool PerfProjectileSweptCollision => ProjectileSweptCollision == null || ProjectileSweptCollision.Value;
+        internal static float PerfProjectileSweepSkin => Mathf.Clamp(ProjectileSweepSkin != null ? ProjectileSweepSkin.Value : 0.01f, 0.0001f, 0.1f);
 
         private void Awake()
         {
@@ -90,6 +131,70 @@ namespace LMaxOptimizationsAndFixes
                 0.2f,
                 "选完升级后等待菜单收起动画的延迟（秒），之后才解除暂停并开始渐恢复；原版这里硬等 1 秒");
 
+            // 选枪/选人界面描述溢出修复：默认框高 40，鼠标悬停或按住 Ctrl 时顶部固定、向下展开到 3 倍（120），
+            // 深绿外扩边框在鼠标悬停或按住 Ctrl 时显示，普通收起状态不显示；滚轮一格滚 24 个画布单位（悬停滚轮与 Ctrl+滚轮共用），
+            // 按 Ctrl+滚轮或鼠标悬停滚轮滚动描述，按 Alt 弹出大窗口用原字号 +1 完整显示描述。想恢复原版不展开把倍数填 1 即可。
+            // 配置段落名沿用 GunDescriptionOverflow 保持旧 cfg 兼容，同时作用于选枪和选人两个界面。
+            DescriptionHoverHeightMultiplier = Config.Bind(
+                "GunDescriptionOverflow",
+                "HoverHeightMultiplier",
+                DescriptionOverflowConfig.DefaultHoverHeightMultiplier,
+                "选枪/选人界面鼠标悬停或按住 Ctrl 时描述向下展开到的总高度倍数（默认 3 = 40→120；填 1 关闭展开）");
+            DescriptionScrollWheelStep = Config.Bind(
+                "GunDescriptionOverflow",
+                "ScrollWheelStep",
+                DescriptionOverflowConfig.DefaultScrollWheelStep,
+                "选枪/选人界面描述滚轮一格滚动的画布单位数（默认 24；悬停滚轮与 Ctrl+滚轮共用）");
+            DescriptionLargeWindowFontSizeBonus = Config.Bind(
+                "GunDescriptionOverflow",
+                "LargeWindowFontSizeBonus",
+                DescriptionOverflowConfig.DefaultLargeWindowFontSizeBonus,
+                "按 Alt 弹出的描述大窗口字号比原描述大多少号（原版描述字号 9，默认 +1 即 10）");
+            DescriptionOverflowFactory.Configure(
+                Mathf.Clamp(DescriptionHoverHeightMultiplier.Value, 1f, 6f),
+                Mathf.Clamp(DescriptionScrollWheelStep.Value, 1f, 200f),
+                Mathf.Clamp(DescriptionLargeWindowFontSizeBonus.Value, 0f, 6f));
+
+            // 1.2.0 原版性能优化配置：全部自播种，想回退某一项有对应开关/阈值可调
+            FlockNeighborRefreshFrames = Config.Bind(
+                "Performance",
+                "FlockNeighborRefreshFrames",
+                4,
+                "AIController 群聚邻居物理查询的错峰刷新间隔（物理帧）。1 = 关闭错峰缓存走原版每帧查询；默认 4 表示每个敌人每 4 个物理帧查一次，按 InstanceID 均匀错开");
+            ExplosionPlayerKnockbackSpeed = Config.Bind(
+                "Performance",
+                "ExplosionPlayerKnockbackSpeed",
+                30f,
+                "原版静态爆炸改 Trigger 后玩家被炸到时的径向击退初速度（世界单位/秒，默认 30 同 LMaxWeapons；0 = 不手写击退）");
+            OverlapBufferSize = Config.Bind(
+                "Performance",
+                "OverlapBufferSize",
+                64,
+                "BurnOnWalk / ThunderGenerator 物理范围查询复用的 Collider2D 缓冲大小（默认 64，超过会退回原版 All 分配路径）");
+            SoundPoolInitialSize = Config.Bind(
+                "Performance",
+                "SoundPoolInitialSize",
+                16,
+                "音效池启动时预创建的 AudioSource 数量（默认 16，之后按需自动增长）");
+            EnemyAnimatorOffscreenCulling = Config.Bind(
+                "Performance",
+                "EnemyAnimatorOffscreenCulling",
+                true,
+                "屏幕外敌人 Animator 剔除（默认开启）：敌人 AIComponent.Start 时把 Animator.cullingMode 设为 CullCompletely，屏幕外不再求值动画状态机；关闭 = 恢复原版 Animator 剔除设置");
+            ProjectileSweptCollision = Config.Bind(
+                "Performance",
+                "ProjectileSweptCollision",
+                true,
+                "高速弹体扫掠防穿透（默认开启）：所有走 MoveSystem2D 的非 AI 实心移动体在 MovePosition 前做形状扫掠，夹到最早接触点让 Unity 照常产生 OnCollisionEnter2D；关闭 = 恢复原版离散移动");
+            ProjectileSweepSkin = Config.Bind(
+                "Performance",
+                "ProjectileSweepSkin",
+                0.01f,
+                "扫掠夹点后额外嵌入目标碰撞体的 skin 厚度（世界单位，默认 0.01，钳制范围 0.0001..0.1；必须是正数才能保证物理步产生 OnCollisionEnter2D）");
+
+            // 1.3.0 子弹大小对数递减曲线配置已随玩法曲线挪到 LMaxBalance，
+            // 参数 b 在 Shared/LMaxTuning.cs 的 Tuning.ProjectileSizeCurveB；这里只保留描述修正。
+
             // 光效查找表在进场时一次性预热，避免战斗中第一次进入虚无状态时卡一帧
             EtherealGlintMath.EnsureReady();
 
@@ -105,6 +210,10 @@ namespace LMaxOptimizationsAndFixes
                 Mathf.Clamp(LevelUpSlowDownDuration.Value, 0f, 2f),
                 Mathf.Clamp(LevelUpResumeDuration.Value, 0f, 2f),
                 Mathf.Clamp(LevelUpResumeDelay.Value, 0f, 0.8f));
+
+            // 音效池：常驻驱动组件挂在根对象上，预创建 AudioSource 池并每帧回收播放完毕的池化音源
+            root.AddComponent<SoundEffectPoolDriver>();
+            SoundEffectRuntime.Configure(root.transform, PerfSoundPoolInitialSize);
 
             try
             {
@@ -154,7 +263,42 @@ namespace LMaxOptimizationsAndFixes
                 Logger.LogError("[LMaxOptimizationsAndFixes] 升级慢动作过渡补丁失败: " + e);
             }
 
-            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）+ 升级选择慢动作渐停/渐恢复");
+            // 选枪/选人界面描述溢出修复：单独包一层 try，避免这里异常影响上面已有功能
+            try
+            {
+                var harmony = new Harmony(PluginGuid + ".description");
+                DescriptionOverflowPatches.Install(harmony);
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxOptimizationsAndFixes] 描述溢出修复补丁失败: " + e);
+            }
+
+            // 1.2.0 原版性能优化：敌人查询/AI 群聚错峰、音效池、伤害通知零分配、对象池索引、移动系统活跃注册表、
+            // 零散 GC，以及所有原版静态爆炸/静态击退范围体 Trigger 化 + 手写击退。
+            try
+            {
+                var harmony = new Harmony(PluginGuid + ".performance");
+                PerformancePatches.Install(harmony);
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxOptimizationsAndFixes] 原版性能优化补丁失败: " + e);
+            }
+
+            // 1.4.0 描述修正：从 LMaxBalance 挪来的 Powerup/GunEvolution/CharacterData/RuneData/GunData
+            // 描述 getter 后置（由共享常量源 Tuning 生成），以及子弹大小曲线的升级描述数值修正；全部不改变玩法行为。
+            try
+            {
+                var harmony = new Harmony(PluginGuid + ".descriptions");
+                DescriptionPatches.Install(harmony);
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxOptimizationsAndFixes] 描述修正补丁失败: " + e);
+            }
+
+            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）+ 升级选择慢动作渐停/渐恢复 + 选枪/选人描述溢出修复（悬停或 Ctrl 时深绿外扩边框 / 展开与滚轮 / 左下角操作提示 / Alt 大窗口）+ 原版性能优化（敌人查询 / AI 群聚错峰 / 音效池 / 伤害通知零分配 / 对象池索引 / 移动系统活跃注册表 / 零散 GC / 原版静态爆炸 Trigger 化）+ 高速弹体扫掠防穿透 + 常量同步的升级/武器/角色/符文描述修正 + 子弹大小曲线描述修正");
         }
     }
 

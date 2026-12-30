@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.1.2
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.5.0
 
 ## 功能一：虚无状态附魔光效
 
@@ -57,7 +57,188 @@
 | `LevelUpTimeDilationDriver` | 常驻 `DontDestroyOnLoad` 组件：阶段状态机 `Idle → SlowingDown → PausedBySelection → Resuming`；每帧用 `Time.unscaledDeltaTime` 推进进度并写 `Time.timeScale`，渐停完成后再调原版 `Pause()` 让 `isPaused` 与所有原版检查一致 |
 | `LevelUpTimeDilationPatches` | Harmony 挂点：`PowerupMenuState.Enter` / `GunEvoMenuState.Enter` 前缀打选择标记，`PauseController.Pause()` 前缀拦截升级暂停，`PauseController.UnPause()` 后置接住恢复过程（原版瞬间设回 1 的倍率改为驱动从 0 平滑抬升），`PowerupMenuState.OnConfirm` / `GunEvoMenuState.OnEvoClicked` 后置提前结束原版选完后的 1 秒硬暂停并开始渐恢复 |
 
+## 功能三：选枪/选人界面描述溢出修复
+
+原版选枪界面的武器描述文本框和人物选择界面的人物描述文本框都是固定高度（`overflow = Overflow`），长描述会直接画到框外。现在两套界面共用同一套处理：
+
+- **默认只显示固定区域**：选枪界面显示原来的 480×40，超出部分被矩形遮罩裁掉，不会溢到武器/人物列表或其它界面上；人物选择界面收起高度同样按 40 算，保证原本能显示两行的人物描述完整可见。
+- **鼠标悬停或按住 Ctrl 时显示深绿外扩边框**：描述范围外圈画一圈压暗过的深绿色（`#243D31`，只比面板底色亮一点点）边框；普通收起状态不显示边框。边框整体向视口外侧扩出 2 个画布单位（边框内沿在文字区域外 0.5 单位），不会压住左侧第一个字。
+- **鼠标移到描述区域上，或按住 Ctrl**：视口顶部保持固定，向下展开到 3 倍高度（40 → 120），并铺上原面板同色 `#272030` 的矩形背景，盖住下方被遮住的武器/人物图标，保证文字可读；两者是「或」的关系，鼠标悬停和按住 Ctrl 都会展开并显示边框。
+- **展开后仍显示不全**：描述右侧出现细长的纵向滚动条（4 个画布单位宽，轨道深绿、滑块灰绿），内容给滚动条让出 9 个画布单位宽度并按新宽度重新量高度；支持鼠标滚轮（一格 24 个画布单位）和拖动滚动条。按住 Ctrl 时滚轮不需要把鼠标放在描述框上，在选枪/选人界面任意位置滚动都能滚描述。
+- **鼠标移出描述区域（且没按住 Ctrl）**：收回到 480×40，并重置回顶部、隐藏滚动条和边框。
+- **左下角操作提示**：描述区域左下角固定显示深绿色小字「按住 Ctrl 展开，按 Alt 开关单独窗口」；底部铺一条同面板底色 `#272030` 的不透明提示条，盖住滚到这一带的正文，内容高度也额外预留提示条高度，滚到底时最后一行停在提示条上方。
+- **按 Alt 查看大窗口**：在画布顶层弹出居中大窗口（半透明遮罩 + 深绿面板 `#16241E` + 深绿边框），用比原描述大一号的字体（原 9 → 默认 10）完整显示当前描述；再按一次 Alt 关闭。大窗口打开期间底层描述框保持收起并拦截界面点击，离开当前界面时自动关闭。
+- **可配置**：在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[GunDescriptionOverflow]` 中调整（段落名沿用旧名以兼容已有配置，同时作用于选枪与选人两个界面）：
+  - `HoverHeightMultiplier`：悬停或按住 Ctrl 时展开到的总高度倍数（默认 `3`，即 40 → 120；填 `1` 关闭展开）
+  - `ScrollWheelStep`：滚轮一格滚动的画布单位数（默认 `24`；悬停滚轮与 Ctrl+滚轮共用）
+  - `LargeWindowFontSizeBonus`：Alt 大窗口字体比原描述字号大多少号（默认 `1`，即 9 → 10）
+
+### 怎么实现的
+
+| 模块 | 职责 |
+|---|---|
+| `DescriptionOverflowLayoutMath` | 纯常量/计算：滚动条几何、给滚动条让出的宽度、内容底部余量、是否溢出、取整后的内容高度、边框/大窗口几何与颜色、滚轮原始值与 UI 值到「格数」的归一化 |
+| `DescriptionUiBuilder` | 纯 UI 积木：给任意 RectTransform 内部四边画边框，支持整圈向外扩 `outset`（描述视口与 Alt 大窗口共用，不拦截射线）；创建描述框左下角的提示条 `HintFooter` / `HintText`，复用原描述 TMP 字体、7 号深绿色小字 |
+| `DescriptionOverflowViewport` | 挂在视口上的组件：处理 `IPointerEnterHandler` / `IPointerExitHandler` / `IScrollHandler`，轮询键盘的 Ctrl / Alt 状态，维护展开、边框显隐与滚轮状态，切换视口高度、内容宽高、ScrollRect 启停和滚动条显隐，并重置滚动位置；通过绑定 `<Mouse>/scroll` 的 `InputAction` 捕获 Ctrl+滚轮 |
+| `DescriptionLargeWindow` | 挂在 Canvas 顶层的大窗口组件：全屏半透明遮罩 + 居中深绿面板 + 深绿边框 + 文本区；首次打开时克隆原描述 TMP 继承字体/材质/行距，字号加 `LargeWindowFontSizeBonus`，按文本实测高度自适应面板高度 |
+| `DescriptionOverflowFactory` | 首次 `SetProperties` 后搭建 UI：创建 `DescriptionViewport`（面板同色 Image + 子节点 `ContentClip` 上的 `RectMask2D` + `ScrollRect` + `HintFooter` 提示条 + 默认隐藏的 `DescriptionBorder` 子节点），把原 `Description` TMP 原样移入 `ContentClip` 作为 content，创建右侧 `Scrollbar` 和 Canvas 顶层的 `DescriptionLargeWindow`，保留原 TMP 组件与 `descriptionTMP` 引用不动；按描述组件具体类型缓存 `descriptionTMP` 字段 |
+| `DescriptionOverflowPatches` | Harmony 挂点：同时挂 `GunDescription.SetProperties(GunData)` 与 `CharacterDescription.SetProperties(CharacterData)` 后置，每次换枪/换人刷新内容高度和滚动条状态 |
+
+关键点：
+
+- **不替换原 TMP、不改描述生成逻辑**：只调整 `Description` 的父级和 RectTransform，`GunDescription.descriptionTMP` / `CharacterDescription.descriptionTMP` 仍指向同一对象，所以 `LMaxOptimizationsAndFixes` 生成的描述文本和以后新增的武器/人物都会自动生效。
+- **选枪与选人共用同一套实现**：`GunMenu` 与 `CharacterMenu` 都继承 `flanne.UIExtensions.Panel`，组件直接用父级 `Panel.interactable` 判断当前菜单是否活跃；`EnsureInstalled` 接收通用的 `Component`，按具体类型缓存 `descriptionTMP` 字段，不再为人物页复制一套代码。
+- **不改父级 `VerticalLayoutGroup`**：视口用左上 pivot，竖直布局计算 `anchoredPosition.y = -(pos + height * (1 - pivot.y))`，pivot.y = 1 时 `y = -pos`；展开/收起只改变高度，NameTMP / Stats 的位置保持在原处。视口顶边按原 TMP 的真实高度与 pivot 反推，人物描述从 17 扩成 40 时只向下延伸、不会整体上移。
+- **高度测量不依赖布局重建**：用 `TMP_Text.GetPreferredValues(text, width, 0)` 在指定宽度下直接量换行后的高度，向上取整并留 1 单位底部余量；展开时若给滚动条让位，再按窄 9 单位重算一次换行高度。
+- **边框显隐独立于展开状态**：边框是默认隐藏的独立子节点 `DescriptionBorder`，只有「所属菜单可交互 + 未打开大窗口 + 鼠标悬停或按住 Ctrl」成立时才显示；普通收起状态隐藏，悬停 / Ctrl 切换时不需要重新排版。
+- **收起与展开状态**：收起时 `ScrollRect` 关闭，内容保持顶部对齐；展开且溢出时才启用 `ScrollRect` 并绑定右侧滚动条，避免无滚动条时内容被误滚动。
+- **滚轮单一入口**：`ScrollRect.scrollSensitivity` 固定为 0，指针悬停在描述框上时由视口的 `IScrollHandler` 自己滚、按住 Ctrl 时由全局 `InputAction` 记录格数后在 `Update` 里统一滚，两条路径互斥，不会同一格滚两遍。Input System 不同平台的原始滚动值量级不同（±120 / ±20 / ±1），`RawScrollToNotches` / `UiScrollToNotches` 按量级分段换算成格数。
+- **只在各自的界面生效**：Ctrl / Alt / Ctrl+滚轮 都先检查父级 `Panel.interactable`，标题界面或另一个菜单隐藏时不会误触发；离开当前界面会关闭大窗口、收起视口并隐藏边框。
+- **Alt 大窗口**：建在根 Canvas 的最后一个子节点，带全屏半透明遮罩（`raycastTarget = true`，拦截底层界面的点击/悬停）；面板宽度 `min(640, 画布宽 - 48)`，高度按 `TMP.GetPreferredValues` 实测自适应并夹在 `160..400` 之间，居中显示。克隆的是原描述 TMP，所以字体、材质、富文本标签和以后新增内容都会自动一致。
+
+## 功能四：原版性能优化与静态爆炸 Trigger 化（1.2.0）
+
+这一版针对原版（不含 LMaxWeapons 自己的武器逻辑）做了系统性的运行期减负，所有补丁都独立 try/catch 安装，某一组失败只跳过该组并记录日志，不影响其它组和原版流程。代码拆在 `PerformanceOptimizations.cs` 和 `ExplosionTriggerOptimizations.cs`，配置项在 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 的 `[Performance]` 段落。
+
+### 配置项
+
+| 配置键 | 默认值 | 说明 |
+|---|---:|---|
+| `FlockNeighborRefreshFrames` | `4` | `AIController.GetClosestAI` 群聚邻居查询的错峰周期（帧）；按 `AIComponent.GetInstanceID() % 帧数` 分摊到不同帧，每次查询仍走原版物理检测，只是每个怪最多每 N 帧刷新一次邻居结果 |
+| `ExplosionPlayerKnockbackSpeed` | `30` | 原版静态爆炸转为 Trigger 后，替代原先实心碰撞推挤玩家的手写径向速度；填 `0` 完全不推玩家 |
+| `OverlapBufferSize` | `64` | `BurnOnWalk` / `ThunderGenerator` 的 `OverlapCircleNonAlloc` 复用缓冲初始大小；超过缓冲上限时自动退回 `OverlapCircleAll`，不会漏目标 |
+| `SoundPoolInitialSize` | `16` | 音效池预创建的 `AudioSource` 数量；不够时随用随加，不会因为预建数量限制并发 |
+| `ProjectileSweptCollision` | `true` | 高速弹体扫掠防穿透开关（1.5.0）；关闭后所有移动体恢复原版单步 `MovePosition`，不安装 `MoveSystem2D.FixedUpdate` 替换 |
+| `ProjectileSweepSkin` | `0.01` | 扫掠夹到接触点后向目标内嵌入的皮肤厚度（世界单位，代码钳制在 `0.0001`~`0.1`）；保证 `OnCollisionEnter2D` 稳定触发 |
+
+### 原版性能优化内容
+
+| 模块 | 改了什么 | 为什么 |
+|---|---|---|
+| `EnemyAndAIPatches` | `EnemyFinder.GetClosestEnemy` 直接遍历 `AIController.aiComponents` 找最近敌人；`GetRandomEnemy` 改成单次遍历蓄水池采样；`AIController.FixedUpdate` 维护固定帧计数，`GetClosestAI` 按实例 ID 错峰缓存最近邻居，`ignoreFlock` 或 `maxMoveSpeed <= 0` / 非 Enemy 层直接返回 null；`ThunderOverTime.GetNewTarget` 直接遍历注册表挑合法敌人 | 原版每帧每个 AI 都做一次 `AIController.SharedInstance.enemies` 列表拷贝和全量距离计算，群聚时是 O(N²) 且持续产生 GC；另外顺手修掉原版 `ThunderOverTime.GetNewTarget` 最后从「未过滤数组」取随机元素的越界/选错目标 bug |
+| `SoundEffectRuntime` / `SoundEffectPoolDriver` / `SoundEffectPatches` | 完全接管 `SoundEffectSO.Play`：按 `so.name` 统计同时播放数（上限仍为原版 10 声），从常驻源池借 `AudioSource` 播放，到点回收禁用而不是每次 `new GameObject` + `Destroy`；外部传入的 `AudioSource` 仍按原版 `Destroy(go, 时长)` 处理；音量、SFXVolume、半音和音高随机与原版一致 | 原版每次播放都新建 GameObject / AudioSource、再 `Destroy`，并用 `async Task.Delay` 异步减计数，高频射击/爆炸时 GC 和对象创建开销很大 |
+| `FastModifierNotify` / `DamageNotificationPatches` | `IntExtensions.NotifyModifiers(int,...)` 与 `FloatExtensions.NotifyModifiers(float,...)` 先查 `NotificationCenter._table` 有没有监听者，没有就直接返回原值；有监听者时从可复用 `List<ValueModifier>` 池取 buffer，按 `sortOrder` 排序后应用。`Health.TakeDamage` 逐行复刻原版流程，用静态缓存的 `Tweak{Type}Damage` / `Kill{Type}` 事件名和 `<HP>k__BackingField` 直接写血，不再每次插值字符串和分配 List/通知对象 | 原版这两条路径在每次伤害、每次属性计算时都会分配列表和字符串；事件触发顺序与原版保持一致 |
+| `ObjectPoolPatches` | `ObjectPooler.GetPooledObject` 一次取列表和游标，环扫全部 `count` 个槽位；扩容路径与原版一致。`ObjectPoolItemToPooledObject` 前缀挂载静态爆炸 Trigger 化 | 原版从 `pos + 1` 扫到 `pos + count - 1`，会漏掉游标当前指向的槽位；这里顺便修正并减少重复字典查询 |
+| `MoveSystemPatches` | `MoveSystem2D.Register` 去重；`MoveComponent2D` 失活时从移动表移除，重新激活时由挂在同一物体上的 `MoveComponentActivationWatcher` 补回；原版 `Start` 登记路径保留 | 原版每物理帧遍历所有注册过的 `MoveComponent2D`（包括对象池里失活的子弹）再判断 `activeSelf`；由于原版没有 `OnEnable`，不能简单在失活时删除，否则池化复用后子弹不会再移动，所以用启停观察器保证复用正常 |
+| `MiscGcPatches` | `PersistentHarmBasedOnGunDamage.DealDamage` 复用 `List<Health>` 快照；`SporeFlower.Attack` / `SpraySpores` 复用碰撞缓冲并保持原版数量上限；`BurnOnWalk.Update` 用 `OverlapCircleNonAlloc` 复用缓冲；`ThunderGenerator.GenerateAt` 伤害值提到循环外计算一次并用复用缓冲；`DamagePopupSpawner.OnDamageTaken` 按伤害数字 0..1023 惰性缓存字符串；`PlayerController.UpdateAnimation` 用 `Animator.StringToHash` 预缓存参数哈希 | 原版这些小系统每个怪/每次受击都会 new 数组或做字符串拼接/哈希，属于零散但持续的 GC 来源 |
+
+### 原版静态爆炸 Trigger 化
+
+目标是把原版那些「靠实心碰撞推挤 + `OnCollisionEnter2D`」的静态爆炸体改成无物理求解的 Trigger，击退和触发效果改由桥组件手写，逻辑对齐原版组件：
+
+- **转换流程**：在 `ObjectPooler` 把模板塞进对象池前，`ExplosionTriggerConverter.CreateConvertedTemplateIfNeeded` 检查模板是否为候选静态爆炸：排除投射物（带 `MoveComponent2D`）、AI、玩家、召唤物、敌方区域弹幕、持续伤害区、碰撞通知组件、带 Dynamic 刚体的对象、Enemy 层或 tag 含 Enemy 的对象；必须有启用的非 Trigger 碰撞体；必须含 `HarmfulOnContact` / `FreezeOrHarm` / `Knockback` / `BurnOnCollision` / `TriggerOnHitEffects` 之一；必须有 `TimeToLive` 或 `Knockback`。符合条件的克隆一份作模板，全部 `Collider2D.isTrigger = true`，`Rigidbody2D` 改为 Kinematic 并打开 `useFullKinematicContacts`，挂上桥梁组件，后续对象池实例化都继承这份克隆。
+- **桥组件**：`KnockbackTriggerBridge` 复刻 `Knockback` 的免疫检查、`Passive` 排除、自身移动方向优先和径向速度赋值；`BurnTriggerBridge` 复刻 `BurnOnCollision` 的 `tag.Contains(hitTag)`；`FreezeTriggerBridge` 复刻 `FreezeOrHarm` 的「未冻先冻、已冻改打 `DamageType.None`」；`HitEffectsTriggerBridge` 发送原版 `Projectile.ImpactEvent`；`OriginalExplosionPlayerKnockbackBridge` 替代原版实心碰撞对玩家 Dynamic 刚体的推挤，按配置速度给玩家一次径向初速度。`HarmfulOnContact` 本身已有 `OnTriggerEnter2D`，保留原样直接生效。
+- **范围**：`PF_GrenadeExplosion`、`PF_BombExplosion`、`PF_OverloadExplosion`、`PF_FireExplosion`、`PF_FireExplosionSmall`、`PF_SporeExplosion`、`BigBoomerExplosion`、`PF_Shatter`、`Shockwave`、`PF_LunaBlackHoleDamage`、`WildMagicFireSpreader`、`FreezeOrHarm`、`Knockback*` 系列等符合筛选的模板会在第一次进对象池（场景预配置或运行时 `AddObject`）时自动转换；带 `MoveComponent2D` 的飞行物/火焰波/子弹和敌方攻击体不会被误转。
+- **实机验证**：进入战斗场景时日志确认转换了 `PF_FireExplosion` 和 `PF_FireExplosionSmall`（其余武器相关爆炸在对应武器运行时加入对象池时才转换）；左轮池化子弹在重玩多次后仍能正常发射和移动；M.A.D.M.A.N. 对局可正常进入并运行。
+
+### 兼容性说明
+
+- `ObjectPooler.GetPooledObject` 修正了原版漏扫游标槽位的问题，所以同池里可能更早复用原本要等到下一轮才检查到的对象；对象池语义不变，只是不再跳过当前槽位。
+- 错峰群聚查询默认每 4 帧刷新一次邻居缓存，`FlockNeighborRefreshFrames = 1` 可恢复每帧刷新（仍保留无物理查询的 `ignoreFlock` 提前返回）。
+- 原版静态爆炸改成 Trigger 后，玩家被爆炸推挤不再走 Unity 物理求解，统一由 `ExplosionPlayerKnockbackSpeed` 控制；不想被原版爆炸推开时把它设为 `0`。
+- 所有性能日志走 BepInEx 日志源（`LMax Optimizations and Fixes`），默认配置下也会写入 `LogOutput.log`；启动失败或某个子组补丁安装失败会明确写出「跳过该优化」的告警。
+
+## 功能五：描述修正与子弹大小曲线描述（1.4.0）
+
+本模组不改变原版玩法行为。描述修正从 `LMaxBalance` 挪入本模组（`DescriptionCatalog.cs` / `DescriptionPatches.cs`），负责把审计过的不一致描述改成由共享常量源 `Shared/LMaxTuning.cs` 的 `LMaxShared.Tuning` 拼装生成（覆盖 Powerup / GunEvolution / CharacterData / RuneData / GunData），并修掉原版用 `Mathf.FloorToInt` 显示负百分比少 1% 的问题。两个模组各自把 `Shared/LMaxTuning.cs` 源码链接编译进自己的 DLL，**DLL 之间没有程序集引用**。
+
+子弹大小对数递减曲线本身会改变原版行为，玩法补丁在 `LMaxBalance` 的 `ProjectileSizeCurve.cs`（纯公式 `LMaxShared.ProjectileSizeCurveMath` 放在共享常量源里，参数 `Tuning.ProjectileSizeCurveB` 默认 0.6，不设上限）。本模组只负责把升级选择界面里「子弹大小 +X%」描述按同一条曲线修正为**当前玩家原始 `ProjectileSize` 倍率下的实际边际增益**：
+
+- 初始状态选大口径子弹（原始 +40%）：`f(1.4)/f(1)-1≈+29.7%` → 显示 `+30%`；
+- 已有一层（原始 x=1.4）再选一层：`f(1.8)/f(1.4)-1≈+20.1%` → 显示 `+20%`；
+- 主菜单/图鉴没有玩家时按基础 `x=1` 显示静态等效增益；颜色沿用原版正向 `#f5d6c1` / 负向 `#fd5161`，四舍五入到整数百分比。
+- 代码在 `ProjectileSizeDescriptionCorrection.cs`，`DescriptionPatches` 在替换完 `DescriptionCatalog` 文本后统一调用它；Powerup / GunEvolution 的 getter 后置统一设 `Priority.Last`。
+
+## 功能六：高速弹体扫掠防穿透（1.5.0）
+
+**问题**：子弹飞得太快时会直接穿过敌人，不造成伤害甚至不触发命中特效/爆炸。根因是原版所有飞行物都由 `MoveSystem2D.FixedUpdate` 每物理帧对 Kinematic `Rigidbody2D` 调用一次 `MovePosition` 做离散位移；Kinematic 刚体不参与 Unity 连续碰撞检测（CCD），单帧位移超过目标碰撞体沿运动方向的窗口时，终点不在目标内部，Unity 就不会产生 `OnCollisionEnter2D`。50Hz 物理步下，半径 0.45 的小怪碰撞窗口约 1.15 世界单位，阈值约 57.5 弹速（左轮基础 40，弹速每点 +25%，点两次就到 60）；Boss 窗口约 2.25，阈值约 112.5。
+
+**方案**：不降弹速、不改刚体类型、不手动复制命中逻辑。新增 `SweptMotionSystem.cs`，在 `MoveSystem2D.FixedUpdate` 每次 `MovePosition` 前对「非 AI 的实心移动体」用 `Rigidbody2D.Cast` 按它自己的真实碰撞体形状扫掠，找到最早接触点后把目标夹到「接触点 + 极薄 skin」处，让 Unity 物理步照常产生原版的 `OnCollisionEnter2D` —— 伤害、穿透递减、弹射、`ImpactEvent`、`ProjectileExplodePatch` 爆炸等全部保持原逻辑。
+
+**接触帧处理（1.5.0 实现时必须知道的细节）**：两个 Kinematic 刚体之间启用 `useFullKinematicContacts` 时，`MovePosition` 把子弹嵌入接触点后的碰撞事件要到**下一次物理步**才派发。如果下一帧立刻继续按原速位移，事件执行时 `transform.position` 已经跑出去一大段：高速+爆炸狙时子弹会先跳出 20 单位再触发回调，`SpawnExplosion` 在回调里读到的坐标就是子弹飞出去的位置，爆炸会炸在远处而不是命中点（实测 1000 弹速时爆炸生成在 23.9，目标只吃到直伤 10）。因此扫掠真正夹到接触点时会给该移动体打一个「下一物理步原地停留」标记：停留那一步不调用 `MovePosition`，让 Unity 在正确接触坐标上派发 `OnCollisionEnter2D`；非穿透弹随即失活，穿透弹从下一帧继续穿行，弹射弹也从真实接触点改向。停留只有 1 个物理步（50Hz 下 20ms），拖拽衰减、`vectorLastFrame` 更新与朝向旋转仍照常执行；对象失活回池时同步清理标记，避免复用首帧误停留。
+
+**兼容范围**：
+- 自动覆盖所有满足「走 `MoveSystem2D`、同物体无 `AIComponent`、刚体非 Static、子层级至少有一个启用且非 Trigger 的 `Collider2D`」的移动体：全部原版 `Projectile` 及其子类（`ExplosiveProjectile`、`SpawnOnDisableProjectile`、LMaxWeapons 爆炸狙等，`sharedassets0` 里 33 个 Projectile 归属 prefab + `sharedassets1` 的 4 个中带实心碰撞体的部分）、追猎武器/召唤飞弹/冰锥（`PF_Crow` / `PF_DeerFriend` / `PF_MagicSword` / `SpiritSummon` / `PF_Icicle`）、敌方弹体（`EyeMonsterProjectile` / `PF_CultistProjectile`）等。
+- 不覆盖（保持原版路径）：敌人/Boss 带 `AIComponent` 的行走移动；纯 Trigger 或无碰撞体的飞行物（例如根节点无任何 `Collider2D` 的 `PF_FrostMoth`）；Static 刚体。
+- 物理层过滤按当前 `Physics2D.GetIgnoreLayerCollision` 逐层实时生成并按物理帧戳缓存，不把 Trigger、拾取物、界面层扫进来；不会把不同层的对象错误挡停。
+- 若第三方模组也 Harmony patch `MoveSystem2D.FixedUpdate`，可能与本模组的替换前缀冲突（本仓库其余模组均未 patch 该方法，游戏内现有模组清单已核查）。
+
+**实机验证**（LMaxTestMap，临时探针插件已经移除）：
+- 左轮 1000 弹速单目标伤害 10；1000 弹速穿透 2 串排三目标各掉 10；60 弹速中速对照伤害 10；向上 1000 弹速伤害 10；`bounce=1` 弹速 150 命中后弹出且以真实接触点为起点改向（探针 `bouncedBack` 字段因地图附近有树会朝树弹、条件写死为回弹，属探针断言问题，实际伤害与弹射均正常）；出生点与目标重叠 1000 弹速伤害 10。
+- 爆炸狙击枪 1000 弹速单目标：直伤 10 + 爆炸 10 共 20（HP 24→4），爆炸对象生成在接触点 `(3.9,0)`，不再跑到池位 23.9；直接调用 `SpawnExplosionAt` 的 Trigger 爆炸链路由 4 HP 继续击杀验证正常。
+- `Release` 构建 0 警告 0 错误；`com.lmaxrouter.mtd.optimizationsandfixes.cfg` 已自动写入 `ProjectileSweptCollision = true` 与 `ProjectileSweepSkin = 0.01`。
+
 ## 更新日志
+
+### 1.5.0
+- 新增 `SweptMotionSystem.cs`：高速弹体扫掠防穿透（`Rigidbody2D.Cast` 按真实碰撞体形状夹到接触点，保留原版 `OnCollisionEnter2D` 全部后续逻辑）；接触点后原地停留 1 物理步，保证 `OnCollisionEnter2D` 回调里的 `transform.position` 是真实接触坐标（修复高速爆炸狙爆炸生成在子弹飞出去位置、目标吃不到爆炸伤害的问题）。
+- 修改 `PerformanceOptimizations.cs`：`PerformancePatches.Install` 末尾独立 try/catch 安装 `SweptMotionPatches`；`MoveSystemPatches.MoveStartPostfix` 调用 `SweptMotionSystem.TryRegister`；`MoveOnDisablePostfix` 清理停留标记。
+- 修改 `LMaxOptimizationsAndFixes.cs`：版本号 1.5.0；新配置 `[Performance] ProjectileSweptCollision`（默认 true）、`ProjectileSweepSkin`（默认 0.01，钳制 0.0001~0.1）；启动日志加入高速弹体扫掠防穿透状态。
+- 兼容性：覆盖所有非 AI、非 Static、带实心 Collider2D 的 `MoveComponent2D` 飞行物；AI 行走、纯 Trigger/无碰撞体、Static 刚体保持原版；详见上方「功能六」。
+
+### 1.4.0
+- 按职责边界重构模组拆分（不新增跨模组 DLL 引用）：
+  - 会改变原版行为的子弹大小对数曲线（`Gun.GetProjectileRecipe` 后置 + `Projectile.size` 超过 5 倍绕过上限）连同参数 `Tuning.ProjectileSizeCurveB` 挪到 `LMaxBalance`；不再使用 BepInEx `[ProjectileSizeCurve] CurveB` 配置。
+  - 原 `LMaxBalance` 的描述修正 `DescriptionCatalog.cs` / `DescriptionPatches.cs` 挪入本模组，改为 `DescriptionPatches.Install(harmony)` 手动安装；`Powerup` / `GunEvolution` 描述替换后接着走 `ProjectileSizeDescriptionCorrection`。
+  - 新增 `ProjectileSizeDescriptionCorrection.cs`：只读共享常量源里的曲线公式与当前玩家 `ProjectileSize` 原始倍率，修正升级界面「子弹大小 +X%」显示，不改任何玩法数值。
+  - 新增仓库根 `Shared/LMaxTuning.cs`：`Tuning` 常量 + `ProjectileSizeCurveMath` 纯公式，通过 csproj `<Compile Include>` 源码级同时编译进两个 DLL，两个模组互不引用程序集。
+
+### 1.3.0
+- 新增子弹大小对数递减曲线 `f(x)=ln(1+b*x)/ln(1+b)`（默认 `b=0.6`，不设上限）；`Gun.GetProjectileRecipe` 后置改写 `recipe.size`；`Projectile.size` 超过 5 倍时绕过原版 `Clamp(0,5)` 上限；`Powerup.description` / `GunEvolution.description` 后置按当前玩家原始倍率修正「子弹大小 +X%」为实际边际增益。（1.4.0 起玩法部分挪到 `LMaxBalance`，描述部分留在本模组。）
+- 新增配置 `[ProjectileSizeCurve] CurveB`（默认 `0.6`，0 = 关闭曲线）。（1.4.0 起改为共享常量 `Tuning.ProjectileSizeCurveB`。）
+- 同步修改 `LMaxWeapons`：M.A.D.M.A.N. 移除自己的 5 倍子弹大小上限（保留 0.05 下限），武器描述同步改为「下限 0.05 倍，不设上限」。
+
+### 1.2.0
+- 新增 `PerformanceOptimizations.cs`：敌人查询与 AI 群聚错峰缓存、音效池（`SoundEffectSO` 播放替代）、伤害/属性通知零分配快速路径（`Health.TakeDamage`、`IntExtensions` / `FloatExtensions.NotifyModifiers`）、`ObjectPooler` 槽位索引修正、`MoveSystem2D` 活跃注册表（`MoveComponentActivationWatcher` 适配对象池复用）、零散 GC 优化（`PersistentHarmBasedOnGunDamage` / `SporeFlower` / `BurnOnWalk` / `ThunderGenerator` / `DamagePopupSpawner` / `PlayerController.UpdateAnimation`）。
+- 新增 `ExplosionTriggerOptimizations.cs`：原版静态爆炸预制体自动转为 Trigger + 手写桥组件（击退、燃烧、冻结/伤害、命中特效、玩家击退），不做单预制体试点，覆盖场景对象池和运行时 `AddObject` 两条路径。
+- 新增配置 `[Performance]`：`FlockNeighborRefreshFrames`（默认 4）、`ExplosionPlayerKnockbackSpeed`（默认 30）、`OverlapBufferSize`（默认 64）、`SoundPoolInitialSize`（默认 16）。
+- 修复：`ObjectPooler.GetPooledObject` 原版循环漏检当前游标槽位；`ThunderOverTime.GetNewTarget` 原版最后从过滤前数组取随机元素导致可能选到非法目标。
+- 日志：所有性能补丁日志接入 BepInEx 日志源，安装失败按子组单独告警不拖垮其它优化。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误；实机进入战斗、M.A.D.M.A.N. 与左轮手枪运行验证通过。
+
+### 1.1.9
+- 新增：描述区域左下角固定显示深绿色小字提示「按住 Ctrl 展开，按 Alt 开关单独窗口」，选枪与选人页面共用；提示条带同面板底色不透明底条，内容底部预留提示条高度，滚到底时最后一行停在提示条上方，不会和提示文字叠在一起。
+- 实机验证：人物页（阳菜）与选枪页（M.A.D.M.A.N.）收起 / 展开状态下提示文字均完整显示在左下角，不遮挡上方正文；收起时两行人物描述仍完整显示。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.8
+- 修复：描述区域的深绿外扩边框在鼠标悬停时也显示，仅普通收起状态不显示（鼠标悬停描述区域或按住 Ctrl 均显示边框），选枪与选人页面同步生效。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.7
+- 调整：描述范围的深绿外扩边框改为默认隐藏，只在按住 Ctrl 时显示；鼠标悬停展开时完全不显示边框（仍会正常展开到 3 倍并显示滚动条）。
+- 新增：人物选择界面（`CharacterDescription`）复用选枪描述的全套处理：480×40 裁切视口、悬停 / Ctrl 向下展开 3 倍、Ctrl+滚轮与悬停滚轮滚动、Alt 大窗口、Ctrl 时深绿外扩边框；人物页收起高度按 40 算，保证原版两行描述完整可见，视口顶边按原 TMP 高度与 pivot 反推，不向上偏移。
+- 重构：`GunDescriptionOverflowFix.cs` 重命名为 `DescriptionOverflowFix.cs`，内部类从 `GunDescriptionOverflow*` / `GunDescriptionLargeWindow` / `GunDescriptionUiBuilder` 泛化为 `DescriptionOverflow*` / `DescriptionLargeWindow` / `DescriptionUiBuilder`；工厂统一接收 `Component`，按组件具体类型缓存 `descriptionTMP` 字段，Harmony 同时挂选枪与选人 `SetProperties` 后置；用继承自 `flanne.UIExtensions.Panel` 的菜单 `interactable` 统一判断当前界面是否活跃。
+- 兼容：配置段落名保留 `[GunDescriptionOverflow]`，内部字段名为 `DescriptionHoverHeightMultiplier` / `DescriptionScrollWheelStep` / `DescriptionLargeWindowFontSizeBonus`，旧 cfg 可直接沿用。
+- 实机验证：人物页选阳菜（55 字两行）——收起 480×40 无边框且两行完整显示；悬停 480×120 无边框、文字正常；按住 Ctrl 出现深绿边框；松开 Ctrl 收回 480×40 且边框消失；Alt 大窗口正常显示。选枪页 M.A.D.M.A.N. 长描述同样确认收起 / 悬停无边框、Ctrl 才显示边框、悬停滚动条正常。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.6
+- 调整：描述范围边框再压暗一档，从 `#315C46` 改为 `#243D31`。
+- 调整：Alt 大窗口面板底色从紫色 `#272030` 改为深绿 `#16241E`；描述滚动条轨道改为深绿（`ScrollbarTrackColor`），滑块改为灰绿（`ScrollbarHandleColor`）。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.5
+- 调整：描述范围边框颜色从浅紫改为比背景亮一点点的深绿（`#315C46`）；Alt 大窗口边框共用同一颜色。
+- 修复：描述范围边框整体向视口外侧扩出 2 个画布单位（边框内沿在文字区域外 0.5 单位），不再压住左侧第一个字。
+- 结构调整：把 `RectMask2D` 从 `DescriptionViewport` 根节点移到其子节点 `ContentClip`（铺满视口），原 `Description` TMP 移入 `ContentClip`，`ScrollRect.viewport` 指向 `ContentClip`；视口根节点保留背景/命中/边框，外扩边框不会被裁切。
+- 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.4
+- 新增：描述范围外圈画一圈浅紫色亮边框（收起 / 展开状态都显示）。
+- 新增：按住 Ctrl 与鼠标悬停一样把描述范围向下展开 3 倍；按住 Ctrl 滚动滚轮可在选枪界面任意位置滚动描述（悬停滚轮仍然可用）。
+- 新增：按 Alt 在画布顶层弹出大窗口，用比原描述大一号的字体（默认 9 → 10，可配置 `LargeWindowFontSizeBonus`）完整显示当前描述，再按一下 Alt 关闭；大窗口带半透明遮罩和亮色边框，打开时底层描述框收起，离开选枪界面自动关闭。
+- 修正：`ScrollRect` 不再自行处理滚轮（灵敏度固定为 0），悬停与 Ctrl+滚轮统一由视口组件按「格数 × `ScrollWheelStep`」滚动；补充 `RawScrollToNotches` / `UiScrollToNotches` 兼容不同平台的原始滚动值量级。
+- 实机验证（M.A.D.M.A.N. 598 字长描述）：
+  - 收起：视口 480×40、4 条边框子节点存在；悬停：视口 480×120、内容宽 471 高 145，悬停滚轮一格（`scrollDelta = -6`）内容向下滚 24 单位。
+  - 移出后按住 Ctrl：视口从 480×40 展开到 480×120；合成原始滚轮事件（`raw = -120`）经全局 `InputAction` 滚动 24 单位；松开 Ctrl 收回 480×40。
+  - 第一次按 Alt：`DescriptionLargeWindow` 激活，面板 640×168 居中、字号 10、文本区 596×132、4 条边框 + 0.55 黑色遮罩，598 字完整显示；松开后再按 Alt 窗口关闭。
+  - 构建：`dotnet build LMaxOptimizationsAndFixes\LMaxOptimizationsAndFixes.csproj -c Debug` 0 警告 0 错误。
+
+### 1.1.3
+- 新增：选枪界面武器描述默认限制在 480×40 内裁切显示；鼠标移入时顶部固定、向下展开到 3 倍高度（120）；仍溢出时右侧显示滚动条（支持滚轮和拖动）；移出收回并重置回顶部。
+- 视口背景使用与选枪面板一致的 `#272030` 色块，展开时遮住下方被覆盖的武器图标，避免文字与图标重叠。
+- 实机验证（M.A.D.M.A.N. 598 字长描述）：收起时视口 480×40、内容高 145 被裁切；悬停后视口 480×120、内容宽 471、高 145，滚动条显示（滑块占比 0.83），滚轮一格内容向下滚 24 单位；移出后视口回 480×40、内容回顶部、滚动条隐藏；NameTMP / Stats 坐标全程未动。
 
 ### 1.1.2
 - 慢动作再拉长：`SlowDownDuration` 0.8 → 1.2 秒，`ResumeDuration` 1.0 → 1.8 秒。
