@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LMaxBalance</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 共享常量源（Tuning + 子弹大小曲线纯公式）：源码级共享编译进本 DLL，不引用优化模组程序集 -->
+    <Compile Include="..\Shared\LMaxTuning.cs" Link="Shared\LMaxTuning.cs" />
+  </ItemGroup>
+</Project>
