@@ -768,8 +768,9 @@ namespace LMaxLanCoop
 
         private void OnClickMultiplayerButton()
         {
-            // 再点一次取消多人选中，回到单人三模式
-            SetMultiSelected(!_multiSelected);
+            // 点“多人游戏”直接进入多人模式选择菜单（与原版点击即切菜单一致，不再要求先选再点开始游戏）
+            SetMultiSelected(false);
+            ShowPage2();
         }
 
         private void SetMultiSelected(bool selected)
@@ -777,9 +778,9 @@ namespace LMaxLanCoop
             _multiSelected = selected;
             if (_multiplayerButtonText != null)
             {
-                _multiplayerButtonText.color = selected ? new Color(1f, 0.82f, 0.35f, 1f) : _multiplayerTextBaseColor;
-                // 选中后加对勾，点击反馈一眼可见
-                _multiplayerButtonText.text = selected ? "√ 多人游戏" : "多人游戏";
+                // 按钮只显示纯文字“多人游戏”，不带任何勾号前缀
+                _multiplayerButtonText.color = _multiplayerTextBaseColor;
+                _multiplayerButtonText.text = "多人游戏";
             }
         }
 
@@ -916,7 +917,7 @@ namespace LMaxLanCoop
         {
             if (_page2Go != null) _page2Go.SetActive(false);
             if (_tsc != null && _tsc.modeSelectPanel != null) _tsc.modeSelectPanel.Show();
-            SetMultiSelected(true);
+            SetMultiSelected(false);
         }
 
         // ---------------- 第 3 页：多人地图选择 ----------------
@@ -1083,17 +1084,23 @@ namespace LMaxLanCoop
             root.transform.SetParent(canvasParent, false);
             _lobbyGo = root;
             RectTransform rootRt = root.GetComponent<RectTransform>();
-            rootRt.anchorMin = rootRt.anchorMax = new Vector2(0.5f, 0.5f);
+            // 大厅是占满整个画布的独立界面，不再是一个居中的小窗口
+            rootRt.anchorMin = Vector2.zero;
+            rootRt.anchorMax = Vector2.one;
             rootRt.pivot = new Vector2(0.5f, 0.5f);
-            rootRt.anchoredPosition = Vector2.zero;
-            // 画布参考分辨率约 800x450，大厅面板占 760x420，居中铺满大部分画面且不越界
-            rootRt.sizeDelta = new Vector2(760f, 420f);
+            rootRt.offsetMin = Vector2.zero;
+            rootRt.offsetMax = Vector2.zero;
             _lobbyCanvasGroup = root.GetComponent<CanvasGroup>();
             _lobbyCanvasGroup.alpha = 1f;
             _lobbyCanvasGroup.interactable = true;
             _lobbyCanvasGroup.blocksRaycasts = true;
 
-            // 原版面板底图（沿用主程序美术）
+            // 最底层先铺一层不透明深色底，确保完全盖住标题界面背后的元素
+            RawImage opaqueBase = CreateRawImage(root.transform, "OpaqueBase", new Color(0.145f, 0.137f, 0.184f, 1f));
+            SetStretch(opaqueBase.rectTransform);
+            opaqueBase.raycastTarget = true;
+
+            // 原版面板底图（沿用主程序美术）拉伸铺满整屏作为大厅背景
             GameObject bg = CreatePanelBackground(root.transform, "BG");
             if (bg == null)
             {
@@ -1104,7 +1111,12 @@ namespace LMaxLanCoop
             else
             {
                 Image bgImg = bg.GetComponent<Image>();
-                if (bgImg != null) bgImg.raycastTarget = true;
+                if (bgImg != null)
+                {
+                    bgImg.raycastTarget = true;
+                    // 背景必须不透明，避免露出下面的标题界面
+                    Color c = bgImg.color; c.a = 1f; bgImg.color = c;
+                }
             }
 
             // 标题（左上）
@@ -1133,20 +1145,24 @@ namespace LMaxLanCoop
             }
 
             // 左侧玩家列表滚动区
-            BuildScrollView(root.transform, "PlayerListScroll", new Vector2(18f, -84f), new Vector2(430f, 260f), out _playerScroll, out _playerContent);
+            BuildScrollView(root.transform, "PlayerListScroll", new Vector2(18f, -84f), new Vector2(430f, 300f), out _playerScroll, out _playerContent);
+
+            // 左右两栏之间的细分隔线
+            RawImage columnDivider = CreateRawImage(root.transform, "ColumnDivider", new Color(0.93f, 0.86f, 0.70f, 0.22f));
+            SetAnchored(columnDivider.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(458f, -84f), new Vector2(1.5f, 300f));
 
             // 右侧标题
             TMP_Text roomTitle = CreateText(root.transform, "RoomListTitle", "局域网中的房间", 17f, TextAlignmentOptions.Left, new Color(0.98f, 0.93f, 0.80f, 1f));
             if (roomTitle != null)
             {
-                SetAnchored(roomTitle.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(466f, -56f), new Vector2(276f, 24f));
+                SetAnchored(roomTitle.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(470f, -56f), new Vector2(310f, 24f));
             }
             _roomEmptyText = CreateText(root.transform, "RoomEmpty", "未发现房间（请确认在同一局域网）", 14f, TextAlignmentOptions.Center, new Color(0.85f, 0.80f, 0.70f, 0.8f));
             if (_roomEmptyText != null)
             {
-                SetAnchored(_roomEmptyText.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(466f, -150f), new Vector2(276f, 24f));
+                SetAnchored(_roomEmptyText.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(470f, -160f), new Vector2(310f, 24f));
             }
-            BuildScrollView(root.transform, "RoomListScroll", new Vector2(466f, -84f), new Vector2(276f, 260f), out _roomScroll, out _roomContent);
+            BuildScrollView(root.transform, "RoomListScroll", new Vector2(470f, -84f), new Vector2(310f, 300f), out _roomScroll, out _roomContent);
 
             // 底部：返回（左）、状态（中）、开始游戏（右，仅房主）
             _backButton = CreateButton(root.transform, "BackButton", "返回",
@@ -1335,7 +1351,7 @@ namespace LMaxLanCoop
             ClearPlayerRows();
             _playerListSignature = sig;
 
-            const float rowH = 40f;
+            const float rowH = 62f;
             float width = _playerContent.rect.width;
             if (width <= 1f) width = 430f;
             _playerContent.sizeDelta = new Vector2(0f, Mathf.Max(rowH, players.Count * rowH));
@@ -1356,67 +1372,106 @@ namespace LMaxLanCoop
                 RawImage rowBg = CreateRawImage(row.transform, "RowBg", new Color(1f, 0.95f, 0.82f, 0.08f));
                 SetStretch(rowBg.rectTransform);
 
-                // 名字 + 房主标记
+                // 第一行：名字 + 房主标记，自己的行旁边有改名按钮
                 string nameText = (p.IsHost ? "[主] " : "") + (p.Name ?? "玩家");
-                TMP_Text nameTmp = CreateText(row.transform, "Name", nameText, 13f, TextAlignmentOptions.Left, new Color(0.97f, 0.93f, 0.82f, 1f));
+                TMP_Text nameTmp = CreateText(row.transform, "Name", nameText, 15f, TextAlignmentOptions.Left, new Color(0.97f, 0.93f, 0.82f, 1f));
                 if (nameTmp != null)
                 {
                     nameTmp.enableWordWrapping = false;
                     nameTmp.overflowMode = TextOverflowModes.Ellipsis;
-                    SetAnchored(nameTmp.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(6f, 0f), new Vector2(116f, 24f));
+                    SetAnchored(nameTmp.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(8f, -3f), new Vector2(170f, 22f));
                 }
 
                 // 铅笔（改名）按钮：仅自己可见
                 if (p.PlayerId == CoopSession.LocalPlayerId)
                 {
                     Button renameBtn = CreateButton(row.transform, "RenameButton", "改名",
-                        new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(124f, 0f), new Vector2(38f, 24f),
+                        new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(182f, -2f), new Vector2(44f, 24f),
                         OpenRenameModal, backStyle: true);
                     SetButtonFontSize(renameBtn, 12f);
                 }
 
-                // 头像
+                // 第二行：头像、人物、武器另起一行，不再和名字挤在一起
                 Sprite portrait = CoopSession.FindCharacterPortrait(p.CharName);
                 Image avatar = CreateSpriteImage(row.transform, "Avatar", portrait, Color.white);
-                SetAnchored(avatar.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(168f, 0f), new Vector2(26f, 26f));
+                SetAnchored(avatar.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(8f, -30f), new Vector2(26f, 26f));
                 avatar.enabled = portrait != null;
 
-                TMP_Text charTmp = CreateText(row.transform, "CharName", p.CharName ?? "-", 15f, TextAlignmentOptions.Left, new Color(0.95f, 0.90f, 0.78f, 1f));
+                TMP_Text charTmp = CreateText(row.transform, "CharName", p.CharName ?? "-", 14f, TextAlignmentOptions.Left, new Color(0.95f, 0.90f, 0.78f, 1f));
                 if (charTmp != null)
                 {
-                    SetAnchored(charTmp.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(198f, 0f), new Vector2(74f, 24f));
+                    charTmp.enableWordWrapping = false;
+                    charTmp.overflowMode = TextOverflowModes.Ellipsis;
+                    SetAnchored(charTmp.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -31f), new Vector2(120f, 24f));
                 }
 
-                TMP_Text gunTmp = CreateText(row.transform, "GunName", p.GunName ?? "-", 15f, TextAlignmentOptions.Left, new Color(0.95f, 0.90f, 0.78f, 1f));
+                TMP_Text gunTmp = CreateText(row.transform, "GunName", p.GunName ?? "-", 14f, TextAlignmentOptions.Left, new Color(0.95f, 0.90f, 0.78f, 1f));
                 if (gunTmp != null)
                 {
-                    SetAnchored(gunTmp.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(276f, 0f), new Vector2(96f, 24f));
+                    gunTmp.enableWordWrapping = false;
+                    gunTmp.overflowMode = TextOverflowModes.Ellipsis;
+                    SetAnchored(gunTmp.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(162f, -31f), new Vector2(190f, 24f));
                 }
 
-                // 准备框：默认已准备；点击切换
+                // 准备框：默认已准备显示带框的绿色 ✓；点自己的框可取消/恢复，别人的框只读
                 bool ready = p.Ready;
-                Color boxCol = ready ? new Color(0.55f, 0.95f, 0.60f, 1f) : new Color(0.95f, 0.50f, 0.45f, 1f);
-                Button readyBtn = CreateButton(row.transform, "ReadyButton", ready ? "√" : "",
-                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(378f, 0f), new Vector2(32f, 28f),
-                    null, backStyle: false);
-                if (readyBtn != null)
-                {
-                    // 去掉原版按钮附加脚本（它会按选中态把文字颜色改回暗金色），让准备状态用绿/红清晰可见；
-                    // 保留 Button 和 Graphic（我们自己补的透明点击底图/文字），否则准备框也会点不到
-                    MonoBehaviour[] extra = readyBtn.GetComponents<MonoBehaviour>();
-                    for (int k = 0; k < extra.Length; k++)
-                    {
-                        if (extra[k] == null || extra[k] is Button || extra[k] is Graphic) continue;
-                        DestroyImmediateSafe(extra[k]);
-                    }
-                    TMP_Text rtTmp = readyBtn.GetComponentInChildren<TMP_Text>(true);
-                    if (rtTmp != null) { rtTmp.color = boxCol; rtTmp.fontSize = 14f; }
-                    readyBtn.onClick.RemoveAllListeners();
-                    bool newReady = !ready;
-                    readyBtn.onClick.AddListener(() => OnClickReadyToggle(newReady));
-                }
+                bool ownRow = p.PlayerId == CoopSession.LocalPlayerId;
+                bool newReady = !ready;
+                CreateReadyBox(row.transform, ready, ownRow, ownRow ? (Action)(() => OnClickReadyToggle(newReady)) : null);
             }
             if (_playerScroll != null) _playerScroll.verticalNormalizedPosition = players.Count > 0 ? Mathf.Clamp01(scrollPos) : 1f;
+        }
+
+        // 准备框：有可见边框 + 深色底，已准备时画一个绿色矢量对勾（不依赖字体里有没有 √/✓ 字符）
+        private void CreateReadyBox(Transform parent, bool ready, bool interactive, Action onClick)
+        {
+            GameObject box = new GameObject("ReadyBox", typeof(RectTransform), typeof(Image));
+            box.transform.SetParent(parent, false);
+            RectTransform rt = box.GetComponent<RectTransform>();
+            SetAnchored(rt, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(36f, 32f));
+            Image bg = box.GetComponent<Image>();
+            bg.color = new Color(0.10f, 0.09f, 0.13f, 0.92f);
+            bg.raycastTarget = interactive;
+
+            Color green = new Color(0.55f, 0.95f, 0.60f, 1f);
+            Color borderCol = ready ? green : new Color(0.72f, 0.66f, 0.54f, 0.95f);
+            AddReadyBoxBorder(box.transform, borderCol, 2f);
+
+            if (ready)
+            {
+                // 用两根细条拼出 ✓：短笔向右下、长笔向右上
+                GameObject check = new GameObject("Check", typeof(RectTransform));
+                check.transform.SetParent(box.transform, false);
+                RectTransform crt = check.GetComponent<RectTransform>();
+                SetAnchored(crt, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(36f, 32f));
+                RawImage shortBar = CreateRawImage(check.transform, "ShortBar", green);
+                SetAnchored(shortBar.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-3.5f, -2.5f), new Vector2(2.6f, 10f));
+                shortBar.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+                RawImage longBar = CreateRawImage(check.transform, "LongBar", green);
+                SetAnchored(longBar.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(4.5f, 0.5f), new Vector2(2.6f, 16f));
+                longBar.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -35f);
+            }
+
+            if (interactive)
+            {
+                Button btn = box.AddComponent<Button>();
+                btn.targetGraphic = bg;
+                btn.transition = Selectable.Transition.None;
+                btn.interactable = true;
+                btn.onClick.AddListener(() => onClick?.Invoke());
+            }
+        }
+
+        private void AddReadyBoxBorder(Transform parent, Color color, float t)
+        {
+            RawImage top = CreateRawImage(parent, "BorderTop", color);
+            SetAnchored(top.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, t));
+            RawImage bottom = CreateRawImage(parent, "BorderBottom", color);
+            SetAnchored(bottom.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, t));
+            RawImage left = CreateRawImage(parent, "BorderLeft", color);
+            SetAnchored(left.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(t, 0f));
+            RawImage right = CreateRawImage(parent, "BorderRight", color);
+            SetAnchored(right.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(t, 0f));
         }
 
         private void OnClickReadyToggle(bool ready)
