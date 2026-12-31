@@ -43,6 +43,20 @@ namespace LMaxLanCoop
             return n.Trim();
         }
 
+        // 0.4.6：判断渲染器从自身到 root（不含 root）之间的 GameObject 是否都处于激活状态。
+        // 不能直接用 activeInHierarchy：对象池模板/池中实例的根节点本身就是 inactive 的；
+        // 也不能只看 sr.gameObject.activeSelf：会把挂在 root 自身上的主渲染器误当成隐藏（静态树就是这种结构）。
+        // 这里只排除 root 以下被显式禁用的子物体（例如树上默认关闭的 VisibleInFog 眼睛、隐藏特效子节点）。
+        private static bool IsActiveBelowRoot(Transform t, Transform root)
+        {
+            while (t != null && t != root)
+            {
+                if (!t.gameObject.activeSelf) return false;
+                t = t.parent;
+            }
+            return true;
+        }
+
         public static List<SpriteBlueprint> CaptureBlueprints(Transform root, Func<SpriteRenderer, bool> filter = null)
         {
             var list = new List<SpriteBlueprint>();
@@ -52,6 +66,8 @@ namespace LMaxLanCoop
             {
                 SpriteRenderer sr = renderers[i];
                 if (sr == null || sr.sprite == null) continue;
+                // 0.4.6：跳过默认禁用的子物体渲染器，防止把树上关闭的 VisibleInFog 眼睛复制成常亮精灵。
+                if (!IsActiveBelowRoot(sr.transform, root)) continue;
                 if (filter != null && !filter(sr)) continue;
                 list.Add(CaptureOne(root, sr));
             }
@@ -282,12 +298,14 @@ namespace LMaxLanCoop
                 clone.transform.localScale = Vector3.one;
                 UnityEngine.Object.Destroy(holder);
                 // 已隐藏的 FogReveal 子物体不再计入渲染器与半径估算（其 SpriteRenderer 仍会被 GetComponentsInChildren 找到）
+                // 0.4.6：这里不能用 sr.gameObject.activeSelf 判断，因为 clone 此时已 SetActive(false)，
+                // 挂在 clone 根节点自身的 SpriteRenderer（静态树）会被误判为不可见，导致 renderers=0 克隆失败并退回蓝图。
                 List<SpriteRenderer> visibleRenderers = new List<SpriteRenderer>();
                 SpriteRenderer[] rawRenderers = clone.GetComponentsInChildren<SpriteRenderer>(true);
                 for (int i = 0; i < rawRenderers.Length; i++)
                 {
                     SpriteRenderer sr = rawRenderers[i];
-                    if (sr != null && sr.gameObject.activeSelf) visibleRenderers.Add(sr);
+                    if (sr != null && IsActiveBelowRoot(sr.transform, clone.transform)) visibleRenderers.Add(sr);
                 }
                 renderers = visibleRenderers;
                 animators = new List<Animator>();

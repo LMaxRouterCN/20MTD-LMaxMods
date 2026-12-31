@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.5，联机协议 v7）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.6，联机协议 v7）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -43,6 +43,8 @@
    - **拖尾仍异常（细长线）**：`NetPuppet.ClearTrails` 改为停发 + 当帧 `LateUpdate` 再清一次并恢复发射；此前池复用/瞬移时同一帧 `TrailRenderer.Clear()` 后立刻渲染，旧顶点会被再带出来，新生命第一段时间拖出横跨数格的细长线。
    - **原地留一团火 / 迷雾圆盘**：`FxEvent` 追加实例 id、附着目标（`attachKind=1` 敌方 netId + 偏移），主机识别挂在敌人下的持续特效（如 `PF_BurnFX`）并广播；房客回放时逐帧跟随敌方木偶，主机侧源对象停用/回收时发可靠 `FxStop(26)` 立刻结束（不再默认 2 秒原地熄灭或敌人死后残留）。克隆与特效回放统一隐藏 `FogRevealRed/Blue` 等迷雾圆盘子物体。
    - **房客露娜黑洞等吸引技能无效**：`SkillField` 包尾部追加 Vacuum 吸引场列表（中心/半径/强度/收尾眩晕半径）；主机按原版 `Vacuum.Update` 同公式（`vector += 指向中心 * strength * dt`）逐帧拉拽范围内真实敌人，并在吸引场结束/消失时按 `PF_BlackHoleStun` 碰撞半径把范围内敌人移动向量清零。
+10. 0.4.6 修复：
+   - **房客画面的树长出两只白眼**：原版 `PF_TreeMonster` 根节点自身就是主渲染器，下面挂着一个默认禁用的 `VisibleInFog` 子物体（`BrainMonster_Em` 精灵，画出来就是两只眼睛）。`TryCloneStrippedTemplate` 之前用 `sr.gameObject.activeSelf` 统计可见渲染器，而 clone 此时已 `SetActive(false)`，把挂在根节点上的主渲染器也误判成隐藏，导致静态树克隆失败并退回精灵蓝图；`CaptureBlueprints` 又只检查 `sr.enabled`，把默认禁用的 `VisibleInFog` 眼睛一起复制成常亮 `v1`。现在统一用 `IsActiveBelowRoot` 按 root 以下的 activeSelf 判断：树走完整视觉克隆，主渲染器正确计入，禁用的眼睛子物体不会被复制（原版树本来不显示眼睛，只有启用了该子物体的敌人如脑怪才保留雾中可见眼睛）。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -116,7 +118,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.5）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.6）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -132,7 +134,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
-| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾 |
+| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾；0.4.6 起用 `IsActiveBelowRoot` 排除 root 以下默认禁用的子渲染器，并修复根节点自带渲染器的模板克隆被误判为空而退回蓝图 |
 | `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
