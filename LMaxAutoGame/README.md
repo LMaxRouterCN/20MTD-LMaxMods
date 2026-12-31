@@ -1,8 +1,8 @@
 # LMaxAutoGame / LMax的自动游戏模组
 
-《20 Minutes Till Dawn》的自动托管模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 1.0.0）。
+《20 Minutes Till Dawn》的自动托管模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 1.1.0）。
 
-进入战斗后由模组直接驱动原版玩家状态机：自动走位、避开敌弹与障碍压力、瞄准带提前量并自动开火/换弹；屏幕中间偏下显示「正在托管中」。**不注入虚拟键鼠**，不抢系统鼠标和键盘。
+进入战斗后由模组直接驱动原版玩家状态机：自动走位、避开敌弹与障碍压力、瞄准带提前量并自动开火/换弹、自动确认升级选项；屏幕中间偏下显示「正在托管中」。**不注入虚拟键鼠**，托管期间保持系统鼠标指针可见且不锁定（关闭托管后恢复原版战斗内隐藏鼠标的行为）。
 
 ## 使用方式
 
@@ -13,13 +13,16 @@
    - 关闭时立刻把移动权交还玩家并停止自动开火，同时恢复开启托管前记录的原版自动瞄准（`autoAim`）状态。
 4. 托管开启期间原版空格「自动瞄准」切换会被拦截，避免和 Ctrl+Alt+Space 冲突或误改原版 autoAim。
 
-> 托管不会替你点升级选项：升级弹窗出现时游戏暂停，选完升级后自动继续托管；按 ESC 打开暂停菜单同理。
+> 升级弹窗出现时会自动确认当前默认选项（直接调用原版 `PowerupMenu.OnConfirmClicked()`，不移动系统鼠标）；可在配置中把 `General.AutoSelectUpgrade` 设为 false 改回手动选择。ESC 暂停菜单仍由玩家手动处理。
 
 ## 行为概览
 
 - **走位**：基于「敌方弹幕弹道预测 + 敌人位置预测」的力场求解器，融合远离敌人、绕最近敌人切向走位、横向闪避弹幕、出生点缰绳、安全时捡经验球，再做方向平滑（避免硬拐）。
 - **撤退滞回**：最近敌人贴到 `RetreatStartDistance` 内时停止射击、利用原版 `IdleState` 满移速后撤；拉开到 `ResumeFireDistance` 以上恢复边打边走；连续后撤超过 `MaxRetreatTime` 仍被贴住时允许还击，防止被高速 Boss 贴死。
 - **瞄准与开火**：选最近敌人，按自身武器弹速与目标速度计算提前量；通过原版 `IdleState ↔ ShootingState` 切换开火与停火，弹匣打空后交给原版 `ReloadState` 自动换弹，不在开火状态外残留 `gun.isShooting` 幽灵开火。
+- **自动选升级**：升级菜单弹出后等待原版生成选项并显示面板，直接触发 `PowerupMenu.OnConfirmClicked()` 确认当前默认选项，不注入鼠标/键盘；在联机暂停同步下两端各自确认自己的升级。
+- **联机客户端适配**：通过反射可选接入 `LMaxLanCoop.CoopTargetFeed`（未安装联机模组时零影响），把客户端同步到的敌人木偶作为走位/瞄准/开火目标，使联机客户端上的托管也能正常战斗。
+- **鼠标自由**：托管开启时保持 `Cursor.visible = true` 且 `Cursor.lockState = None`，玩家切到另一个窗口/桌面时系统鼠标仍可见可用；关闭托管后在战斗场景内恢复原版隐藏鼠标。
 - **提示**：IMGUI 直角底框 + 描边 + 右下阴影文字，字号按屏幕高度比例自适应；颜色、位置、文本、字号都可在配置中改。
 
 ## 配置
@@ -29,6 +32,7 @@
 | 节 | 键 | 默认 | 说明 |
 |---|---|---|---|
 | `General` | `DefaultEnabled` | true | 进入新一局战斗时默认开启托管 |
+| `General` | `AutoSelectUpgrade` | true | 托管时自动确认升级菜单默认选项（直接调用原版确认逻辑，不移动系统鼠标） |
 | `Overlay` | `ShowOverlay` | true | 是否显示「正在托管中」提示 |
 | `Overlay` | `Text` | 正在托管中 | 提示文字 |
 | `Overlay` | `VerticalPosition` | 0.58 | 提示中心纵向位置（0=顶部，0.5=正中，1=底部） |
@@ -50,10 +54,10 @@
 
 | 文件 | 说明 |
 |---|---|
-| `AutoGamePlugin.cs` | BepInEx 插件入口（主类 `AutoGamePlugin`，GUID `com.lmaxrouter.mtd.autogame`，版本 1.0.0）；Harmony 仅补一处：`ShootingCursor.OnAutoAimToggle` 前缀拦截 |
+| `AutoGamePlugin.cs` | BepInEx 插件入口（主类 `AutoGamePlugin`，GUID `com.lmaxrouter.mtd.autogame`，版本 1.1.0）；Harmony 仅补一处：`ShootingCursor.OnAutoAimToggle` 前缀拦截 |
 | `AutoGameSettings.cs` | 全部可调参数绑定、自播种与范围钳制（纯数据） |
 | `AutoGameSteering.cs` | 纯数学走位求解器（无 Unity 场景依赖，输出归一化移动方向） |
-| `AutoGameBot.cs` | 托管主控制器：场景/状态绑定、敌人与弹幕感知、走位、瞄准写入、开火状态机切换、热键开关与输入释放 |
+| `AutoGameBot.cs` | 托管主控制器：场景/状态绑定、敌人与弹幕感知、联机目标桥、走位、瞄准写入、开火状态机切换、自动选升级、热键开关与输入释放 |
 | `AutoGameHud.cs` | IMGUI「正在托管中」提示 |
 | `LMaxAutoGame.csproj` | 工程文件（`AssemblyName=LMaxAutoGame`，额外引用 `UnityEngine.IMGUIModule`） |
 
@@ -66,5 +70,6 @@ Copy-Item 'LMaxAutoGame\bin\Release\net462\LMaxAutoGame.dll' 'E:\!GAME\20 Minute
 
 ## 已知限制
 
-- 托管开启时只负责移动、瞄准、开火；升级菜单/暂停菜单仍由玩家手动选择。
+- 自动选升级固定确认当前菜单默认选项（不按流派/优先级挑选）；需要手动选时把 `General.AutoSelectUpgrade` 设为 false。
+- ESC 暂停菜单、枪械进化菜单仍需手动操作。
 - 直接驱动原版输入状态（`PlayerController.moveVec` 与 `ShootingCursor.cursorPosition`），未注入真实键鼠事件；因此不会触发任何外部按键监听类模组或工具。

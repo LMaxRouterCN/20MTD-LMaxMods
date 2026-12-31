@@ -60,6 +60,19 @@ namespace LMaxAutoGame
         private XPPickup _pickupTarget;
         private float _nextPickupScanTime;
 
+        // 自动选升级：记录当前这次升级菜单是否已经确认过，离开 PowerupMenuState 后复位。
+        private bool _autoUpgradeSelected;
+        // 是否由托管临时把系统鼠标指针恢复为可见；关闭托管/离开战斗时按原版状态还原。
+        private bool _cursorShownByAutoGame;
+
+        // 跨模组只读目标桥（可选）：通过反射接入 LMaxLanCoop 客户端同步到的敌人木偶，
+        // 让联机客户端上的自动托管也能看到敌人并开火；未安装联机模组时保持为 null，不影响单机。
+        private delegate int CollectCoopTargetsDelegate(List<Vector3> centers, List<float> radii);
+        private static CollectCoopTargetsDelegate _collectCoopTargets;
+        private static float _nextCoopBridgeResolveTime;
+        private readonly List<Vector3> _coopTargetCenters = new List<Vector3>(64);
+        private readonly List<float> _coopTargetRadii = new List<float>(64);
+
         // 复用的数据缓冲，避免每帧分配
         private readonly List<AutoGameEnemyInfo> _threats = new List<AutoGameEnemyInfo>(64);
         private readonly List<AutoGameProjectileInfo> _projectiles = new List<AutoGameProjectileInfo>(32);
@@ -136,6 +149,8 @@ namespace LMaxAutoGame
             _shootStateEnterFrame = -100;
             _pickupTarget = null;
             _nextPickupScanTime = 0f;
+            _autoUpgradeSelected = false;
+            _cursorShownByAutoGame = false;
             _threats.Clear();
             _projectiles.Clear();
             _shapeCache.Clear();
@@ -191,8 +206,14 @@ namespace LMaxAutoGame
 
                 HandleHotkey();
 
+                // 托管期间把系统鼠标指针保持可见且不锁定：玩家在另一个窗口/桌面上仍能自由移动鼠标。
+                UpdateCursorFreedom();
+
                 if (!_enabled || !alive) return;
                 if (_sc != null) _sc.autoAim = false;
+
+                // 升级菜单出现时游戏会暂停，自动托管需要在这里直接确认升级，否则会一直卡住。
+                HandleAutoSelectUpgrade();
 
                 bool combat = _gc != null && _gc.CurrentState is CombatState && !PauseController.isPaused;
                 if (!combat) return;
@@ -207,6 +228,66 @@ namespace LMaxAutoGame
                 {
                     AutoGamePlugin.Log.LogWarning("[LMaxAutoGame] Update failed: " + e);
                 }
+            }
+        }
+
+        // 托管开启时显示系统鼠标并解除任何锁定；关闭托管后若仍在战斗场景，则还原原版隐藏鼠标的行为。
+        private void UpdateCursorFreedom()
+        {
+            if (_enabled)
+            {
+                if (!Cursor.visible)
+                {
+                    Cursor.visible = true;
+                    _cursorShownByAutoGame = true;
+                }
+                if (Cursor.lockState != CursorLockMode.None)
+                {
+                    Cursor.lockState = CursorLockMode.None;
+                }
+                return;
+            }
+            if (_cursorShownByAutoGame)
+            {
+                _cursorShownByAutoGame = false;
+                // 原版 ShootingCursor.OnEnable 在战斗场景固定 Cursor.visible=false；仅在这里还原战斗内的状态。
+                if (SceneManager.GetActiveScene().name == "Battle") Cursor.visible = false;
+            }
+        }
+
+        // 自动选升级：等待原版 PowerupMenuState 真正把选项生成并显示后，直接触发原版确认事件。
+        // 全程不注入虚拟键鼠、不移动系统鼠标指针，避免托管抢玩家鼠标。
+        private void HandleAutoSelectUpgrade()
+        {
+            if (!AutoGameSettings.AutoSelectUpgrade)
+            {
+                _autoUpgradeSelected = false;
+                return;
+            }
+            GameController gc = _gc;
+            if (gc == null) return;
+            if (!(gc.CurrentState is PowerupMenuState))
+            {
+                _autoUpgradeSelected = false;
+                return;
+            }
+            if (_autoUpgradeSelected) return;
+            // panel.interactable 只有在 PlayLevelUpAnimationCR 调完 Show() 后才为 true，
+            // 此时选项已生成、ConfirmEvent 也已订阅，属于可以安全确认的时机。
+            if (gc.powerupMenuPanel == null || !gc.powerupMenuPanel.interactable) return;
+            if (gc.powerupMenu == null) return;
+            var choice = gc.powerupMenu.toggledData;
+            if (choice == null) return;
+            _autoUpgradeSelected = true; // 先置位，避免异常时每帧重复触发确认
+            try
+            {
+                string choiceName = choice.name;
+                gc.powerupMenu.OnConfirmClicked();
+                AutoGamePlugin.Log.LogInfo("[LMaxAutoGame] 自动选择升级: " + choiceName);
+            }
+            catch (Exception e)
+            {
+                AutoGamePlugin.Log.LogWarning("[LMaxAutoGame] 自动选择升级失败: " + e);
             }
         }
 
@@ -229,6 +310,8 @@ namespace LMaxAutoGame
             _shootStateEnterFrame = -100;
             _pickupTarget = null;
             _nextPickupScanTime = 0f;
+            _autoUpgradeSelected = false;
+            _cursorShownByAutoGame = false;
             _threats.Clear();
             _projectiles.Clear();
             _shapeCache.Clear();
@@ -351,7 +434,8 @@ namespace LMaxAutoGame
                 _aiList = AiComponentsField.GetValue(null) as List<AIComponent>;
             }
             _threats.Clear();
-            AIComponent target = null;
+            bool hasTarget = false;
+            string targetName = null;
             Vector2 targetCenter = Vector2.zero;
             Vector2 targetVelocity = Vector2.zero;
             float nearestSurface = float.PositiveInfinity;
@@ -390,11 +474,18 @@ namespace LMaxAutoGame
                     if (surface < nearestSurface)
                     {
                         nearestSurface = surface;
-                        target = e;
+                        hasTarget = true;
+                        targetName = e.name;
                         targetCenter = center;
                         targetVelocity = vel;
                     }
                 }
+            }
+
+            // 联机客户端本地没有启用的 AI 敌人（敌人是主机发来的木偶），这里通过可选只读桥读取木偶位置。
+            if (AppendCoopTargets(playerPos, ref nearestSurface, ref hasTarget, ref targetName, ref targetCenter, ref targetVelocity))
+            {
+                // 仅表示桥可用；威胁/目标已在方法内写入
             }
 
             // 2) 采集敌方弹幕（EnemyProjectile 层）
@@ -472,7 +563,7 @@ namespace LMaxAutoGame
             WriteMoveVec(pc, _smoothedDir);
 
             // 6) 瞄准：向最近敌人（带提前量）写准星位置
-            if (target != null && _sc != null && _cam != null)
+            if (hasTarget && _sc != null && _cam != null)
             {
                 Vector2 aimPoint = targetCenter;
                 if (AutoGameSettings.EnableTargetLead && pc.gun != null && pc.gun.gunData != null)
@@ -489,9 +580,9 @@ namespace LMaxAutoGame
                 WriteCursor(_sc, new Vector2(screen.x, screen.y));
                 DebugAimWorldPoint = aimPoint;
                 DebugTargetCenter = targetCenter;
-                DebugTargetName = target.name;
+                DebugTargetName = targetName;
             }
-            else if (target == null)
+            else if (!hasTarget)
             {
                 DebugTargetName = null;
             }
@@ -500,7 +591,7 @@ namespace LMaxAutoGame
             bool canShoot = pc.gun != null && pc.gun.gunData != null && pc.ammo != null && !pc.ammo.outOfAmmo
                 && pc.gun.shooters != null && pc.gun.shooters.Count > 0;
             bool retreatAllowShoot = !_retreating || !AutoGameSettings.StopFireWhenRetreating || _retreatTime >= AutoGameSettings.MaxRetreatTime;
-            bool wantShoot = target != null && canShoot && retreatAllowShoot;
+            bool wantShoot = hasTarget && canShoot && retreatAllowShoot;
 
             if (pc.CurrentState is IdleState)
             {
@@ -527,8 +618,85 @@ namespace LMaxAutoGame
             {
                 AutoGamePlugin.Log.LogInfo("[LMaxAutoGame] enemies=" + _threats.Count + " proj=" + _projectiles.Count
                     + " nearest=" + nearestSurface.ToString("F2") + " retreat=" + _retreating
-                    + " target=" + (target != null ? target.name : "null")
+                    + " target=" + (hasTarget ? targetName : "null")
                     + " move=" + _smoothedDir.ToString("F2") + " state=" + (pc.CurrentState != null ? pc.CurrentState.GetType().Name : "null"));
+            }
+        }
+
+        // 追加联机客户端同步到的敌人木偶：只通过反射查找可选的 LMaxLanCoop.CoopTargetFeed，
+        // 不引用 LMaxLanCoop 程序集，未装联机模组时这个桥保持未解析状态即可。
+        private bool AppendCoopTargets(Vector2 playerPos, ref float nearestSurface, ref bool hasTarget,
+            ref string targetName, ref Vector2 targetCenter, ref Vector2 targetVelocity)
+        {
+            EnsureCoopTargetBridge();
+            if (_collectCoopTargets == null) return false;
+            _coopTargetCenters.Clear();
+            _coopTargetRadii.Clear();
+            int count;
+            try
+            {
+                count = _collectCoopTargets(_coopTargetCenters, _coopTargetRadii);
+            }
+            catch (Exception e)
+            {
+                // 联机模组卸载/异常时断开桥，避免每帧报错
+                _collectCoopTargets = null;
+                _nextCoopBridgeResolveTime = Time.unscaledTime + 5f;
+                AutoGamePlugin.Log.LogWarning("[LMaxAutoGame] 联机目标桥调用失败，已暂时断开: " + e.Message);
+                return false;
+            }
+            int n = Mathf.Min(count, Mathf.Min(_coopTargetCenters.Count, _coopTargetRadii.Count));
+            for (int i = 0; i < n; i++)
+            {
+                Vector2 center = _coopTargetCenters[i];
+                float radius = Mathf.Clamp(_coopTargetRadii[i], 0.12f, 8f);
+                Vector2 delta = center - playerPos;
+                float centerDist = delta.magnitude;
+                float surface = centerDist - radius;
+                _threats.Add(new AutoGameEnemyInfo
+                {
+                    Position = center,
+                    Velocity = Vector2.zero,
+                    Radius = radius,
+                    SurfaceDistance = surface,
+                    CenterDistance = centerDist,
+                });
+                if (surface < nearestSurface)
+                {
+                    nearestSurface = surface;
+                    hasTarget = true;
+                    targetName = "CoopEnemy";
+                    targetCenter = center;
+                    targetVelocity = Vector2.zero;
+                }
+            }
+            return count > 0;
+        }
+
+        private static void EnsureCoopTargetBridge()
+        {
+            if (_collectCoopTargets != null) return;
+            if (Time.unscaledTime < _nextCoopBridgeResolveTime) return;
+            _nextCoopBridgeResolveTime = Time.unscaledTime + 2f;
+            try
+            {
+                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < assemblies.Length; i++)
+                {
+                    Type feedType = assemblies[i].GetType("LMaxLanCoop.CoopTargetFeed", false);
+                    if (feedType == null) continue;
+                    MethodInfo method = feedType.GetMethod("CollectClientEnemyTargets",
+                        BindingFlags.Public | BindingFlags.Static);
+                    if (method == null) continue;
+                    _collectCoopTargets = (CollectCoopTargetsDelegate)Delegate.CreateDelegate(
+                        typeof(CollectCoopTargetsDelegate), method);
+                    AutoGamePlugin.Log.LogInfo("[LMaxAutoGame] 已接入 LMaxLanCoop 客户端目标桥");
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                AutoGamePlugin.Log.LogWarning("[LMaxAutoGame] 解析联机目标桥失败: " + e.Message);
             }
         }
 

@@ -9,6 +9,7 @@ namespace LMaxAutoGame
     {
         // ---------- 开关与提示 ----------
         public static bool DefaultEnabled = true;               // 进入新一局战斗时默认是否开启托管
+        public static bool AutoSelectUpgrade = true;            // 托管开启时是否自动确认升级菜单的默认选项
         public static bool ShowOverlay = true;                  // 是否显示「正在托管中」提示
         public static string OverlayText = "正在托管中";        // 提示文字
         public static float OverlayVerticalPosition = 0.58f;    // 提示中心在屏幕纵向的位置（0=顶部，1=底部，0.5=正中）
@@ -57,6 +58,8 @@ namespace LMaxAutoGame
             // 开关与提示
             DefaultEnabled = config.Bind("General", "DefaultEnabled", true,
                 "进入新的一局战斗时默认开启托管；局内可用 Ctrl+Alt+Space 开关。").Value;
+            AutoSelectUpgrade = config.Bind("General", "AutoSelectUpgrade", true,
+                "托管开启时自动确认升级菜单当前选中的默认选项；直接调用原版确认逻辑，不移动系统鼠标。").Value;
             ShowOverlay = config.Bind("Overlay", "ShowOverlay", true,
                 "是否在战斗画面中间偏下显示托管提示。").Value;
             OverlayText = config.Bind("Overlay", "Text", "正在托管中",
