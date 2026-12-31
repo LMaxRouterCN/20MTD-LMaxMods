@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using BepInEx;
@@ -24,21 +23,20 @@ namespace SimpleHealthBars
     // 1.3.0 起不再给每条血条建 2 个 SpriteRenderer，而是按 sortingLayerID / sortingOrder 分组，
     //   把同组所有血条合并进一个 MeshRenderer（每帧重建四边形顶点，顶点色区分黑底槽与红条），
     //   排序层/序号、树遮挡规则、位置、宽度、颜色与旧版完全一致，但 Renderer 数量从 2×敌人数 降到 排序组数。
-    // 1.4.0：联机房客端兼容——LMaxLanCoop 房客侧敌人是快照驱动、没有 AIComponent 的影子木偶，
-    //   原版 aiComponents 列表里没有它们，导致房客看不到敌人血条。这里通过可选反射读取 LMaxLanCoop.CoopSession
-    //   的 _enemyPuppets（不引入编译期依赖，LMaxLanCoop 不存在时完全无影响），让影子木偶与其影子 Health 也走同一套血条绘制。
     [BepInPlugin(GUID, PluginName, Version)]
     public class SimpleHealthBarsPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.lmaxrouter.mtd.simplehealthbars";
         public const string PluginName = "Simple Health Bars";
-        public const string Version = "1.4.0";
+        public const string Version = "1.4.1";
         // 1.2.0：性能优化（行为/画面不变）——
         //   · 缓存 Camera.main；
         //   · 每条血条缓存绑定的敌人、Health、SpriteRenderer，不再每帧重复 GetComponent；
         //   · 只在数值变化时写 Transform/SpriteRenderer 属性（血量、宽度、排序不变就不写）。
         // 1.2.1：屏幕外敌人剔除，不再对远离相机的敌人算 Bounds / 写 Transform；回到屏幕内时自动恢复。
         // 1.3.0：血条渲染改为按排序层/排序序号分组合批的 MeshRenderer，消除每条血条 2 个 SpriteRenderer 的渲染器开销。
+        // 1.4.1：移除 1.4.0 针对 LMaxLanCoop 的反射特判；联机影子敌人现在由 LMaxLanCoop 0.7.1 保留惰性 AIComponent 身份壳
+        //   并注册进原版 AIController.aiComponents，本模组始终只读取原版 AI 列表，不感知任何其它模组。
 
         internal void Awake()
         {
@@ -73,11 +71,6 @@ namespace SimpleHealthBars
         const float FillZOffset = -0.01f;
 
         static readonly FieldInfo AiComponentsField = AccessTools.Field(typeof(AIController), "aiComponents");
-        // 1.4.0：可选反射对接 LMaxLanCoop（房客端影子敌人列表）；解析不到时保持 null，不影响原版敌人血条
-        static FieldInfo s_coopSessionInstanceField;
-        static FieldInfo s_coopEnemyPuppetsField;
-        static PropertyInfo s_coopRoleProperty;
-        float nextCoopResolveAt;
 
         Material barMaterial;
         Texture2D whiteTexture;
@@ -113,27 +106,12 @@ namespace SimpleHealthBars
         }
 
         // 一个敌人的组件缓存（仅绑定信息，不再持有每条血条的 GameObject / SpriteRenderer）
-        // 1.4.0：Owner 从 AIComponent 放宽为 Component，以复用同一套缓存装下 AIComponent 与联机影子木偶 NetPuppet。
         sealed class EnemyCache
         {
-            public Component Owner;
-            public bool IsPuppet;
+            public AIComponent Owner;
             public Transform CachedTransform;
             public Health CachedHealth;
             public SpriteRenderer CachedEnemyRenderer;
-        }
-
-        // 1.4.0：单帧绘制上下文，让原版 AI 敌人与联机影子木偶共用同一个 RenderOwner 逻辑（无每帧委托/闭包分配）
-        struct BarFrame
-        {
-            public float PxPerUnit;
-            public float MinW;
-            public float MaxW;
-            public float BarH;
-            public float Gap;
-            public bool CanCull;
-            public float CullMinX, CullMaxX, CullMinY, CullMaxY;
-            public int Used;
         }
 
         // 一个排序组对应的合批网格与可复用顶点缓冲
@@ -274,51 +252,120 @@ namespace SimpleHealthBars
                     ? AiComponentsField.GetValue(null) as List<AIComponent>
                     : null;
 
-                BarFrame frame = default(BarFrame);
+                int used = 0;
                 if (cam != null && list != null)
                 {
                     // 屏幕像素 → 世界单位（游戏是正交 2D 相机；万一不是就退回一个固定比例）
-                    frame.PxPerUnit = (cam.orthographic && cam.orthographicSize > 0f)
+                    float pxPerUnit = (cam.orthographic && cam.orthographicSize > 0f)
                         ? Screen.height / (2f * cam.orthographicSize)
                         : 100f;
-                    frame.MinW = MinWidthPx / frame.PxPerUnit;
-                    frame.MaxW = MaxWidthPx / frame.PxPerUnit;
-                    frame.BarH = BarHeightPx / frame.PxPerUnit;
-                    frame.Gap = HeadGapPx / frame.PxPerUnit;
+                    float minW = MinWidthPx / pxPerUnit;
+                    float maxW = MaxWidthPx / pxPerUnit;
+                    float barH = BarHeightPx / pxPerUnit;
+                    float gap = HeadGapPx / pxPerUnit;
                     // 1.2.1：屏幕外剔除。相机视野四周留一个很宽的外扩边界（最大血条宽 + 两条高 + 6 世界单位），
                     // 保证“敌人本体刚出画、但头顶血条还在屏幕里”的时候不会被漏画；只有连外扩区域都在屏幕外的敌人才跳过。
-                    frame.CanCull = cam.orthographic && cam.orthographicSize > 0f;
+                    bool canCull = cam.orthographic && cam.orthographicSize > 0f;
                     Vector3 camPos = cam.transform.position;
                     float camHalfH = cam.orthographicSize;
                     float camHalfW = camHalfH * cam.aspect;
-                    float cullMargin = frame.MaxW + frame.BarH * 2f + 6f;
-                    frame.CullMinX = camPos.x - camHalfW - cullMargin;
-                    frame.CullMaxX = camPos.x + camHalfW + cullMargin;
-                    frame.CullMinY = camPos.y - camHalfH - cullMargin;
-                    frame.CullMaxY = camPos.y + camHalfH + cullMargin;
+                    float cullMargin = maxW + barH * 2f + 6f;
+                    float cullMinX = camPos.x - camHalfW - cullMargin;
+                    float cullMaxX = camPos.x + camHalfW + cullMargin;
+                    float cullMinY = camPos.y - camHalfH - cullMargin;
+                    float cullMaxY = camPos.y + camHalfH + cullMargin;
 
                     for (int i = 0; i < list.Count; i++)
                     {
-                        RenderOwner(list[i], false, ref frame);
-                    }
-                }
+                        var ai = list[i];
+                        if (ai == null) continue;
+                        if (!ai.gameObject.activeInHierarchy) continue;
 
-                // 1.4.0：房客端联机影子敌人（NetPuppet 不是 AIComponent、不在 aiComponents 列表里）也画血条。
-                // 只在主相机存在时尝试；用松散反射拿 LMaxLanCoop 的影子木偶字典，缺失/版本不含该字段就自然跳过。
-                if (cam != null)
-                {
-                    IDictionary coopPuppets = TryGetCoopPuppets(ref nextCoopResolveAt);
-                    if (coopPuppets != null)
-                    {
-                        foreach (object value in coopPuppets.Values)
+                        var cache = GetCache(used++);
+                        // 1.2.0 性能优化：同一个缓存槽位连续绑定同一个敌人时，复用已经找到的 Health / SpriteRenderer，
+                        // 不再每帧做 4 次 GetComponent / GetComponentInChildren。列表顺序变化换了敌人时再重新绑定。
+                        if (!ReferenceEquals(cache.Owner, ai))
                         {
-                            Component puppet = value as Component;
-                            if (puppet == null) continue;
-                            RenderOwner(puppet, true, ref frame);
+                            cache.Owner = ai;
+                            cache.CachedTransform = ai.transform;
+                            // 血量：敌人本体上的 Health（没挂就往上找一层）
+                            var boundHealth = ai.GetComponent<Health>();
+                            if (boundHealth == null) boundHealth = ai.GetComponentInParent<Health>();
+                            cache.CachedHealth = boundHealth;
+                            // 头顶位置与精灵宽度：取敌人的 SpriteRenderer 包围盒
+                            var boundSr = ai.GetComponent<SpriteRenderer>();
+                            if (boundSr == null) boundSr = ai.GetComponentInChildren<SpriteRenderer>();
+                            cache.CachedEnemyRenderer = boundSr;
+                        }
+
+                        // SpriteRenderer 随对象池销毁后会变成 Unity 假空，重新找一次兜底
+                        var sr = cache.CachedEnemyRenderer;
+                        if (sr == null)
+                        {
+                            sr = ai.GetComponent<SpriteRenderer>();
+                            if (sr == null) sr = ai.GetComponentInChildren<SpriteRenderer>();
+                            cache.CachedEnemyRenderer = sr;
+                        }
+
+                        // 1.2.1 屏幕外剔除：用敌人根节点位置直接和“相机视野 + 宽外扩边界”比较。
+                        // 只读 Transform.position，不再为屏幕外的敌人算 SpriteRenderer.bounds。
+                        if (canCull && sr != null)
+                        {
+                            Vector3 ep = cache.CachedTransform.position;
+                            if (ep.x < cullMinX || ep.x > cullMaxX || ep.y < cullMinY || ep.y > cullMaxY)
+                            {
+                                continue;
+                            }
+                        }
+
+                        var health = cache.CachedHealth;
+                        if (health == null) continue;
+                        int hp = health.HP;
+                        int max = health.maxHP;
+                        if (hp <= 0 || max <= 0) continue;   // 已死 / 无血量上限的 AI 不画
+
+                        Vector3 head;
+                        float worldWidth;
+                        if (sr != null)
+                        {
+                            Bounds b = sr.bounds;
+                            // 条的中心点 = 精灵顶边再往上 gap + 半个条高
+                            head = new Vector3(b.center.x, b.max.y + gap + barH * 0.5f, b.center.z);
+                            worldWidth = b.size.x;
+                        }
+                        else
+                        {
+                            head = cache.CachedTransform.position + new Vector3(0f, gap + barH * 0.5f, 0f);
+                            worldWidth = pxPerUnit > 0f ? 40f / pxPerUnit : 1f;
+                        }
+
+                        float width = Mathf.Clamp(worldWidth * WidthRatio, minW, maxW);
+
+                        // 1.1.2：血条与所属敌人精灵共用排序层 / 排序序号（底槽与红条同组同序号，
+                        // 不能 +1，否则脑怪藏在树后时红条会高一级重新露在树上）。
+                        int layerId = sr != null ? sr.sortingLayerID : 0;
+                        int order = sr != null ? sr.sortingOrder : FallbackSortingOrder;
+                        var key = new SortKey { LayerId = layerId, Order = order };
+                        if (!groups.TryGetValue(key, out MeshGroup group))
+                        {
+                            group = CreateGroup(key);
+                        }
+                        group.Used = true;
+
+                        float left = head.x - width * 0.5f;
+                        float right = head.x + width * 0.5f;
+                        float bottom = head.y - barH * 0.5f;
+                        float top = head.y + barH * 0.5f;
+                        // 先追加黑底槽，再追加红条；同一网格内按三角形提交顺序先画底槽后画红条
+                        group.AddQuad(left, right, bottom, top, head.z, BgColor);
+                        float ratio = Mathf.Clamp01((float)hp / max);
+                        if (ratio > 0f)
+                        {
+                            // 红条左对齐：左边缘和底槽左边缘重合，宽度 = 整条宽 × 血量比例
+                            group.AddQuad(left, left + width * ratio, bottom, top, head.z + FillZOffset, FillColor);
                         }
                     }
                 }
-                int used = frame.Used;
 
                 // 对象池里没用到的缓存清掉绑定，避免持有已销毁敌人
                 for (int i = used; i < caches.Count; i++)
@@ -346,168 +393,6 @@ namespace SimpleHealthBars
                 }
             }
             catch (Exception e) { Debug.LogWarning("[SimpleHealthBars] LateUpdate failed: " + e); }
-        }
-
-        // 1.4.0：单敌人血条绘制（原版 AI 敌人与联机影子木偶共用同一套缓存/剔除/合批逻辑）
-        void RenderOwner(Component owner, bool puppet, ref BarFrame frame)
-        {
-            if (owner == null) return;
-            if (!owner.gameObject.activeInHierarchy) return;
-
-            EnemyCache cache = GetCache(frame.Used++);
-            // 1.2.0 性能优化：同一个缓存槽位连续绑定同一个敌人时，复用已经找到的 Health / SpriteRenderer，
-            // 不再每帧做 4 次 GetComponent / GetComponentInChildren。列表顺序变化换了敌人时再重新绑定。
-            if (!ReferenceEquals(cache.Owner, owner) || cache.IsPuppet != puppet)
-            {
-                cache.Owner = owner;
-                cache.IsPuppet = puppet;
-                cache.CachedTransform = owner.transform;
-                if (puppet)
-                {
-                    // 1.4.0：影子木偶的 Health 在视觉子物体上（与精灵、影子受击体同物体），这里从子物体找
-                    Health boundHealth = owner.GetComponentInChildren<Health>(true);
-                    cache.CachedHealth = boundHealth;
-                    SpriteRenderer boundSr = boundHealth != null ? boundHealth.GetComponent<SpriteRenderer>() : null;
-                    if (boundSr == null && boundHealth != null) boundSr = boundHealth.GetComponentInChildren<SpriteRenderer>(true);
-                    if (boundSr == null) boundSr = owner.GetComponentInChildren<SpriteRenderer>(true);
-                    cache.CachedEnemyRenderer = boundSr;
-                }
-                else
-                {
-                    // 血量：敌人本体上的 Health（没挂就往上找一层）
-                    var boundHealth = owner.GetComponent<Health>();
-                    if (boundHealth == null) boundHealth = owner.GetComponentInParent<Health>();
-                    cache.CachedHealth = boundHealth;
-                    // 头顶位置与精灵宽度：取敌人的 SpriteRenderer 包围盒
-                    var boundSr = owner.GetComponent<SpriteRenderer>();
-                    if (boundSr == null) boundSr = owner.GetComponentInChildren<SpriteRenderer>();
-                    cache.CachedEnemyRenderer = boundSr;
-                }
-            }
-
-            // SpriteRenderer 随对象池销毁后会变成 Unity 假空，重新找一次兜底
-            var sr = cache.CachedEnemyRenderer;
-            if (sr == null)
-            {
-                if (puppet)
-                {
-                    var h = cache.CachedHealth;
-                    sr = h != null ? h.GetComponent<SpriteRenderer>() : null;
-                    if (sr == null && h != null) sr = h.GetComponentInChildren<SpriteRenderer>(true);
-                    if (sr == null) sr = owner.GetComponentInChildren<SpriteRenderer>(true);
-                }
-                else
-                {
-                    sr = owner.GetComponent<SpriteRenderer>();
-                    if (sr == null) sr = owner.GetComponentInChildren<SpriteRenderer>();
-                }
-                cache.CachedEnemyRenderer = sr;
-            }
-
-            // 1.2.1 屏幕外剔除：用敌人根节点位置直接和“相机视野 + 宽外扩边界”比较。
-            // 只读 Transform.position，不再为屏幕外的敌人算 SpriteRenderer.bounds。
-            if (frame.CanCull && sr != null)
-            {
-                Vector3 ep = cache.CachedTransform.position;
-                if (ep.x < frame.CullMinX || ep.x > frame.CullMaxX || ep.y < frame.CullMinY || ep.y > frame.CullMaxY)
-                {
-                    return;
-                }
-            }
-
-            var health = cache.CachedHealth;
-            if (health == null) return;
-            int hp = health.HP;
-            int max = health.maxHP;
-            if (hp <= 0 || max <= 0) return;   // 已死 / 无血量上限的 AI 不画（影子 Health 的 HP 由主机快照镜像）
-
-            Vector3 head;
-            float worldWidth;
-            if (sr != null)
-            {
-                Bounds b = sr.bounds;
-                // 条的中心点 = 精灵顶边再往上 gap + 半个条高
-                head = new Vector3(b.center.x, b.max.y + frame.Gap + frame.BarH * 0.5f, b.center.z);
-                worldWidth = b.size.x;
-            }
-            else
-            {
-                head = cache.CachedTransform.position + new Vector3(0f, frame.Gap + frame.BarH * 0.5f, 0f);
-                worldWidth = frame.PxPerUnit > 0f ? 40f / frame.PxPerUnit : 1f;
-            }
-
-            float width = Mathf.Clamp(worldWidth * WidthRatio, frame.MinW, frame.MaxW);
-
-            // 1.1.2：血条与所属敌人精灵共用排序层 / 排序序号（底槽与红条同组同序号，
-            // 不能 +1，否则脑怪藏在树后时红条会高一级重新露在树上）。
-            int layerId = sr != null ? sr.sortingLayerID : 0;
-            int order = sr != null ? sr.sortingOrder : FallbackSortingOrder;
-            var key = new SortKey { LayerId = layerId, Order = order };
-            if (!groups.TryGetValue(key, out MeshGroup group))
-            {
-                group = CreateGroup(key);
-            }
-            group.Used = true;
-
-            float left = head.x - width * 0.5f;
-            float right = head.x + width * 0.5f;
-            float bottom = head.y - frame.BarH * 0.5f;
-            float top = head.y + frame.BarH * 0.5f;
-            // 先追加黑底槽，再追加红条；同一网格内按三角形提交顺序先画底槽后画红条
-            group.AddQuad(left, right, bottom, top, head.z, BgColor);
-            float ratio = Mathf.Clamp01((float)hp / max);
-            if (ratio > 0f)
-            {
-                // 红条左对齐：左边缘和底槽左边缘重合，宽度 = 整条宽 × 血量比例
-                group.AddQuad(left, left + width * ratio, bottom, top, head.z + FillZOffset, FillColor);
-            }
-        }
-
-        // 1.4.0：松散反射获取联机房客端影子木偶字典（Dictionary<int, NetPuppet>）。
-        // 只在房客角色时返回；LMaxLanCoop 未安装/版本不含对应字段/解析异常时返回 null，每秒最多重试解析一次。
-        static IDictionary TryGetCoopPuppets(ref float nextResolveAt)
-        {
-            if (s_coopSessionInstanceField == null || s_coopEnemyPuppetsField == null)
-            {
-                if (Time.unscaledTime < nextResolveAt) return null;
-                nextResolveAt = Time.unscaledTime + 1f;
-                try
-                {
-                    Type sessionType = Type.GetType("LMaxLanCoop.CoopSession, LMaxLanCoop", false);
-                    if (sessionType == null) return null;
-                    s_coopSessionInstanceField = sessionType.GetField("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                    s_coopEnemyPuppetsField = sessionType.GetField("_enemyPuppets", BindingFlags.Instance | BindingFlags.NonPublic);
-                    s_coopRoleProperty = sessionType.GetProperty("Role", BindingFlags.Public | BindingFlags.Instance);
-                    if (s_coopSessionInstanceField == null || s_coopEnemyPuppetsField == null)
-                    {
-                        s_coopSessionInstanceField = null;
-                        s_coopEnemyPuppetsField = null;
-                        return null;
-                    }
-                }
-                catch
-                {
-                    s_coopSessionInstanceField = null;
-                    s_coopEnemyPuppetsField = null;
-                    s_coopRoleProperty = null;
-                    return null;
-                }
-            }
-            try
-            {
-                object session = s_coopSessionInstanceField.GetValue(null);
-                if (session == null) return null;
-                if (s_coopRoleProperty != null)
-                {
-                    object role = s_coopRoleProperty.GetValue(session);
-                    if (role == null || role.ToString() != "Client") return null;
-                }
-                return s_coopEnemyPuppetsField.GetValue(session) as IDictionary;
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         // 把一组的顶点/颜色/UV/索引写进 Mesh；手算包围盒避免 RecalculateBounds 再遍历一遍顶点

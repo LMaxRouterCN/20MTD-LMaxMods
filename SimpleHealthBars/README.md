@@ -1,4 +1,4 @@
-# Simple Health Bars（简单血条 · 1.4.0）
+# Simple Health Bars（简单血条 · 1.4.1）
 
 在《20 Minutes Till Dawn》里给每个活着的怪物头顶画一条**红色血条**。
 
@@ -11,14 +11,13 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `SimpleHealthBars.dll` | 模组本体（1.4.0）：`HealthBarLayer`（世界空间按排序层/序号分组的合批 MeshRenderer，每帧重建血条四边形） |
+| `SimpleHealthBars.dll` | 模组本体（1.4.1）：`HealthBarLayer`（世界空间按排序层/序号分组的合批 MeshRenderer，每帧重建血条四边形） |
 | `SimpleHealthBars.cs` | 源码，命名空间 `SimpleHealthBars`，插件 GUID `com.lmaxrouter.mtd.simplehealthbars`，显示名 `Simple Health Bars` |
 | `SimpleHealthBars.csproj` | 工程文件：只写 `<AssemblyName>SimpleHealthBars</AssemblyName>`；公共引用都在仓库根 `Directory.Build.props` |
 
 ## 原理（全部取自原版运行时对象，不碰资产、不改游戏逻辑）
 
 - **敌人清单**：`flanne.AIController` 的静态私有列表 `aiComponents`（`AIComponent.Register / UnRegister` 维护），只画 `activeInHierarchy` 且 `Health.HP > 0` 的（所有带 Health 的 AI 都画，不做 Passive 过滤）
-- **联机影子敌人（1.4.0）**：若装了 `LMaxLanCoop`，房客端通过可选反射读取 `CoopSession._enemyPuppets`（仅 `Role=Client` 时），把没有 `AIComponent` 的影子木偶按其影子 `Health` 与 `SpriteRenderer` 接入同一套血条绘制；未安装联机模组时反射解析失败后每秒最多重试一次，不影响原版敌人
 - **血量**：敌人 GameObject 上的 `flanne.Health`（`HP` / `maxHP`）
 - **头顶位置**：敌人 `SpriteRenderer.bounds` 顶边中点再往上 `4px + 半条高`（按主相机正交尺寸换算成世界单位），血条直接摆在那个世界坐标
 - **血条尺寸**：宽 = 精灵宽 × 0.8，夹在 30~140 屏幕像素换算的世界单位；高 6 屏幕像素
@@ -28,9 +27,9 @@
 - **树能盖住血条（1.1.2）**：血条不再固定 `sortingOrder = 30000`，按所属敌人 `SpriteRenderer` 的 `sortingLayerID / sortingOrder` 同步排序。底槽和红条用同一个排序序号，红条靠 `z = -0.01` 离相机更近来盖住底槽；敌人被树压到低层级时（例如 LMaxMonstersAndSpawning 钻树阶段），血条也一起被树挡住，敌人恢复排序后血条同步恢复
 - **显示时机**：不再按游戏状态隐藏——升级选卡、ESC 暂停等界面出现时血条照常留在下面；切回主菜单 / 场景切换后敌人列表清空，血条自动全部隐藏
 
-## 1.4.0 / 1.3.0 / 1.2.x 改了什么
+## 1.4.1 / 1.3.0 / 1.2.x 改了什么
 
-- **1.4.0**：房客端联机影子敌人血条兼容（可选反射 `LMaxLanCoop.CoopSession._enemyPuppets`，与 AI 血条共用缓存/剔除/合批逻辑；未装 LMaxLanCoop 无影响）
+- **1.4.1**：删除 1.4.0 针对 `LMaxLanCoop` 的反射特判。联机房客端的影子敌人现在由 `LMaxLanCoop` 0.7.1 保留一个惰性 `AIComponent` 身份壳并注册进原版 `AIController.aiComponents`，本模组继续只读原版列表就自然显示影子敌人血条，不感知任何其它模组
 - **1.3.0**：血条渲染改为按排序层/排序序号分组合批的 MeshRenderer（每帧重建四边形顶点，顶点色区分底槽与红条），消除每条血条 2 个 SpriteRenderer 的渲染器开销，画面与排序规则保持不变
 - **1.2.0**：缓存 `Camera.main`、敌人 `Health` / `SpriteRenderer`；只在血量、宽度、排序变化时写 Transform / Renderer 属性
 - **1.2.1**：屏幕外敌人剔除，不再对远离相机的敌人算 Bounds / 写顶点；回到屏幕内自动恢复

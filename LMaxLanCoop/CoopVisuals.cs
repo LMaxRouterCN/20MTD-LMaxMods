@@ -254,6 +254,29 @@ namespace LMaxLanCoop
                 int keptHealthCount = 0;
                 int keptColliderCount = 0;
                 int keptMoveCount = 0;
+                // 0.7.1：为影子敌人保留一个“惰性 AIComponent 身份壳”，并注册进原版 AIController.aiComponents。
+                // 任何读取该列表的模组（SimpleHealthBars 血条、EnemyFinder 索敌、自动瞄准等）都会自然看到影子敌人，
+                // 不再需要针对联机模组做特判。优先选与 Health 同物体的 AIComponent，便于按原版方式 GetComponent<Health>()。
+                AIComponent keptAI = null;
+                MoveComponent2D firstKeptMove = null;
+                if (keepShadowHurtbox)
+                {
+                    AIComponent[] templateAIs = clone.GetComponentsInChildren<AIComponent>(true);
+                    for (int i = 0; i < templateAIs.Length; i++)
+                    {
+                        AIComponent ai = templateAIs[i];
+                        if (ai != null && ai.GetComponent<Health>() != null)
+                        {
+                            keptAI = ai;
+                            break;
+                        }
+                    }
+                    if (keptAI == null)
+                    {
+                        AIComponent rootAI = clone.GetComponent<AIComponent>();
+                        keptAI = rootAI != null ? rootAI : (templateAIs.Length > 0 ? templateAIs[0] : null);
+                    }
+                }
                 // 立即停用并销毁所有 MonoBehaviour（Animator 不是 MonoBehaviour，会保留）
                 // 0.5.0：敌人影子受击体保留 Health 组件（数量通常 1 个，挂在模板根节点碰撞体同一物体上）
                 // 0.6.0：同时保留与 Health 同物体的 MoveComponent2D（停用，不注册 MoveSystem2D），
@@ -272,7 +295,13 @@ namespace LMaxLanCoop
                         // 克隆体此时处于 inactive 层级，停用组件不会触发 OnDisable/OnEnable，也不会注册到 MoveSystem2D；
                         // 只作为可被本地脚本读取的击退目标壳，实际位移仍由主机权威模拟、快照驱动木偶。
                         scripts[i].enabled = false;
+                        if (firstKeptMove == null) firstKeptMove = scripts[i] as MoveComponent2D;
                         keptMoveCount++;
+                        continue;
+                    }
+                    if (keepShadowHurtbox && ReferenceEquals(scripts[i], keptAI))
+                    {
+                        // 0.7.1：保留的 AIComponent 身份壳先不销毁，待 MoveComponent2D 引用与惰性字段配置完成后再决定启用
                         continue;
                     }
                     scripts[i].enabled = false;
@@ -287,6 +316,22 @@ namespace LMaxLanCoop
                         MoveComponent2D mc = keptMoves[i];
                         if (mc == null) continue;
                         if (mc.Rb == null) mc.Rb = mc.GetComponent<Rigidbody2D>();
+                    }
+                }
+                // 0.7.1：配置惰性 AI 身份壳；没有可用 MoveComponent2D 时不能保留（AIController.FixedUpdate 会访问 moveComponent），销毁退回
+                if (keptAI != null)
+                {
+                    MoveComponent2D shellMove = keptAI.GetComponent<MoveComponent2D>();
+                    if (shellMove == null) shellMove = firstKeptMove;
+                    if (shellMove != null)
+                    {
+                        ConfigureShadowAI(keptAI, shellMove);
+                    }
+                    else
+                    {
+                        keptAI.enabled = false;
+                        UnityEngine.Object.Destroy(keptAI);
+                        keptAI = null;
                     }
                 }
                 // 0.5.0：影子受击体只保留与 Health 同物体的模板碰撞体（如 Shoggoth 子物体激光等不带 Health 的攻击碰撞体仍然剥掉），
@@ -453,6 +498,31 @@ namespace LMaxLanCoop
             s_shadowHealthMaxHpField = typeof(Health).GetField("_maxHP", BindingFlags.Instance | BindingFlags.NonPublic);
         }
 
+        // 0.7.1：把模板 AIComponent 配置成惰性身份壳。
+        // AIController.FixedUpdate 仍会遍历 aiComponents，因此所有会驱动移动/转向/特殊技的字段都必须归零或关闭：
+        // - maxMoveSpeed / acceleration = 0：GetClosestAI 直接返回 null，且速度点积永远不小于 0，不会写 vector；
+        // - specialRangeSqr = -1、specialTimer = 0：不会进入 specialSO.Use 分支；
+        // - dontLookAtPlayer = true、rotateTowardsPlayer = false、ignoreFlock = true：不改木偶朝向、不做群体分离；
+        // - moveComponent 指向已停用的 MoveComponent2D：冻结分支写 zero 时被现有 setter 前缀忽略，也不会推动木偶。
+        // AIComponent.Start 会按原版逻辑把它注册到 AIController.aiComponents，OnDestroy 注销，生命周期与原生敌人一致。
+        private static void ConfigureShadowAI(AIComponent ai, MoveComponent2D move)
+        {
+            if (ai == null) return;
+            ai.moveComponent = move;
+            ai.baseMaxMoveSpeed = 0f;
+            ai.maxMoveSpeed = 0f;
+            ai.baseAcceleration = 0f;
+            ai.acceleration = 0f;
+            ai.ignoreFlock = true;
+            ai.rotateTowardsPlayer = false;
+            ai.dontLookAtPlayer = true;
+            ai.specialRangeSqr = -1f;
+            ai.specialCooldown = 0f;
+            ai.specialTimer = 0f;
+            ai.frozen = false;
+            ai.enabled = true;
+        }
+
         // 0.5.0：清空影子 Health 的 UnityEvent 监听，避免模板克隆里残留的、指向已被剥离脚本的回调在激活/受击时触发。
         private static void ClearShadowHealthCallbacks(Health h)
         {
@@ -483,7 +553,9 @@ namespace LMaxLanCoop
             {
                 GameObject tpl = FindPoolTemplate(poolTag);
                 LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " shadowHurtbox=" + hasShadowHurtbox
-                    + " shadowMove=" + (visualRoot != null && visualRoot.GetComponentInChildren<MoveComponent2D>(true) != null) + " template=" + (tpl != null ? tpl.name : "?"));
+                    + " shadowMove=" + (visualRoot != null && visualRoot.GetComponentInChildren<MoveComponent2D>(true) != null)
+                    + " shadowAI=" + (visualRoot != null && visualRoot.GetComponentInChildren<AIComponent>(true) != null)
+                    + " template=" + (tpl != null ? tpl.name : "?"));
             }
             return true;
         }
@@ -641,6 +713,8 @@ namespace LMaxLanCoop
         public bool ShadowBurningFromHost;
         public bool ShadowCursedFromHost;
         public bool ShadowDeathNotified;
+        // 0.7.1：影子敌人的惰性 AIComponent 身份壳（已注册进 AIController.aiComponents，供血条/索敌等原版查询使用）
+        public AIComponent ShadowAI;
         private Quaternion _targetRot;
         private Vector3 _targetScale;
         private bool _initialized;
@@ -650,6 +724,8 @@ namespace LMaxLanCoop
         private int _lastAnimStateHash;
         private GameObject _pendingVisual;
         private int _pendingVisualFrame;
+        private GameObject _visualRoot;
+        private bool _visualActivatedOnce;
 
         // 记录根节点缩放为 1 时精灵的包围半径（由 PuppetPool 创建渲染器后计算一次）。
         public void SetBaseRadius(float radius)
@@ -730,8 +806,14 @@ namespace LMaxLanCoop
 
         // 0.6.0：冻结状态镜像——主机快照里 AIComponent.frozen 为真时冻结木偶所有动画器速度；
         // 解除冻结时恢复速度 1，并允许下一次快照重新对齐动画状态。
+        // 0.7.1：同步写入惰性 AIComponent 壳的 frozen（它已在 AIController.aiComponents 中），避免客户端 FixedUpdate 误入错误分支。
         public void SetFrozen(bool frozen)
         {
+            if (ShadowAI != null)
+            {
+                try { ShadowAI.frozen = frozen; }
+                catch { }
+            }
             if (_animators == null || _animators.Count == 0) return;
             for (int i = 0; i < _animators.Count; i++)
             {
@@ -754,6 +836,9 @@ namespace LMaxLanCoop
             ShadowBurningFromHost = false;
             ShadowCursedFromHost = false;
             ShadowDeathNotified = false;
+            // 0.7.1：视觉根节点回收时会被停用（让惰性 AIComponent 的 activeSelf 变 false，避免原版 GetClosestAIPos 锁定池中旧位置）；
+            // 复用时重新启用视觉并清空上一只敌人的动画状态记忆，确保新敌人按快照重新对齐 Animator。
+            _lastAnimStateHash = 0;
             SetFrozen(false);
         }
 
@@ -767,8 +852,34 @@ namespace LMaxLanCoop
         // 克隆出来的视觉根节点要在脚本真正销毁后的下一帧再启用（Destroy 延迟到帧末）
         public void BeginVisualActivation(GameObject visual)
         {
+            _visualRoot = visual;
             _pendingVisual = visual;
             _pendingVisualFrame = Time.frameCount + 1;
+        }
+
+        // 0.7.1：对象池复用视觉根节点的启用/停用。
+        // 停用视觉根节点（而不是只停用木偶父物体）可让保留的 AIComponent.gameObject.activeSelf 变 false：
+        // 原版 AIController.GetClosestAIPos 只检查 activeSelf，否则池中旧影子敌人会留在瞄准候选里。
+        // 原生 AIComponent 仍留在 aiComponents 列表里，血条与索敌按 activeInHierarchy 自然过滤，复用时无需重复注册。
+        public void DeactivateVisualForPool()
+        {
+            if (_pendingVisual == _visualRoot) _pendingVisual = null;
+            if (_visualRoot != null && _visualRoot.activeSelf) _visualRoot.SetActive(false);
+        }
+
+        public void PrepareReusedVisualForPool()
+        {
+            if (_visualRoot == null) return;
+            if (_visualActivatedOnce)
+            {
+                if (!_visualRoot.activeSelf) _visualRoot.SetActive(true);
+                RestoreShadowHealthAfterActivation();
+            }
+            else
+            {
+                // 首次激活前就被回收复用：仍按原版剥离脚本的“下一帧启用”规则，等 Destroy 帧末真正生效后再激活
+                BeginVisualActivation(_visualRoot);
+            }
         }
 
         // 主机快照驱动动画：状态哈希变化/首次时按主机归一化时间对齐播放，同状态让 Animator 自然循环。
@@ -844,6 +955,7 @@ namespace LMaxLanCoop
                 if (v != null)
                 {
                     v.SetActive(true);
+                    _visualActivatedOnce = true;
                     // 0.6.0：激活瞬间 Health.OnEnable 刚把 HP 重置为 maxHP，立刻恢复快照镜像值
                     RestoreShadowHealthAfterActivation();
                 }
@@ -886,6 +998,8 @@ namespace LMaxLanCoop
             {
                 NetPuppet reused = stack.Pop();
                 reused.gameObject.SetActive(true);
+                // 0.7.1：复用前重新启用视觉根节点（回收时已停用，避免池中影子敌人留在原版瞄准候选/血条中）
+                reused.PrepareReusedVisualForPool();
                 // 0.4.3：池回收再激活时清空拖尾历史，避免与旧轨迹连成一条线
                 reused.ClearTrails();
                 return reused;
@@ -914,11 +1028,15 @@ namespace LMaxLanCoop
                     usedAnimatedClone = true;
                     puppet.SetAnimators(cloneAnimators);
                     // 0.6.0：记住影子 Health 引用，后续快照 HP 镜像与死亡事件回放都直接写它
+                    // 0.7.1：记住保留的惰性 AIComponent 身份壳，冻结状态变化时同步给 AIController 的遍历逻辑
                     if (visualRoot != null)
                     {
                         Health shadowHealth = visualRoot.GetComponent<Health>();
                         if (shadowHealth == null) shadowHealth = visualRoot.GetComponentInChildren<Health>(true);
                         puppet.ShadowHealth = shadowHealth;
+                        AIComponent shadowAI = visualRoot.GetComponent<AIComponent>();
+                        if (shadowAI == null) shadowAI = visualRoot.GetComponentInChildren<AIComponent>(true);
+                        puppet.ShadowAI = shadowAI;
                     }
                     puppet.BeginVisualActivation(visualRoot);
                     for (int i = 0; i < cloneRenderers.Count; i++)
@@ -1021,6 +1139,8 @@ namespace LMaxLanCoop
             puppet.ResetShadowStateForReuse();
             // 回收前清空拖尾，防止下一次激活时从旧位置拉线
             puppet.ClearTrails();
+            // 0.7.1：停用视觉根节点，使惰性 AIComponent 的 activeSelf=false（原版 GetClosestAIPos 只看 activeSelf）
+            puppet.DeactivateVisualForPool();
             puppet.gameObject.SetActive(false);
             string tag = puppet.PoolTag ?? string.Empty;
             if (!_free.TryGetValue(tag, out Stack<NetPuppet> stack))

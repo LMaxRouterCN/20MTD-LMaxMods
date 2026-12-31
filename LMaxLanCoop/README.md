@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.7.0，联机协议 v10）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.7.1，联机协议 v10）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -76,8 +76,14 @@
 16. 0.7.0 扩展（协议 v10，补齐燃烧/诅咒状态镜像、冻结本地通知与房客血条显示）：
     - **燃烧/诅咒状态镜像**：`ShadowStatus(28)` 原 `kind` 字段扩展为 `1=Freeze / 2=Burn / 3=Curse`（载荷仍为 `kind + netId + duration`）。房客端 `BurnSystem.Burn` Postfix 在本地原版燃烧照常启动后上报燃烧持续时间（与 `burnDurationMultiplier.Modify(baseBurnDuration) + 0.1` 同公式）；`CurseSystem.Curse` 仅在 `_cursedTargets` 真正新增目标时上报诅咒持续时间（`CurseSystem.duration`）。主机只记录镜像到期时间，不重复跑伤害（伤害仍由房客现地协程经影子伤害通道结算），主机侧 `IsBurning` / `IsCursed` Harmony 前缀把它与主机真实状态合并，原版/第三方读取状态判断一致。主机侧真实或镜像的燃烧/诅咒状态通过快照 `motionFlags` 的 bit2 / bit3 回到房客，房客 `IsBurning` / `IsCursed` 前缀再与本地状态合并。原版没有敌人“易伤”状态（只有玩家侧 `Vulnerability`），因此无对应镜像项。
     - **冻结本地通知修复**：0.6.0 的 `FreezeSystem.Freeze` 前缀直接跳过原方法，漏掉了客户端本地 `InflictFreezeEvent`；0.7.0 按原版“仅新冻结触发一次”的语义在客户端补发该通知（`_clientShadowFreezeLocalUntil` 跟踪本地冻结到期），`BurnOnFreeze`、`DamageOnFreeze`、`OnFreezeTrigger`、`ElementalShieldRune`、`ElementalBarrageRune` 等词条恢复在房客端触发。
-    - **房客血条显示**：`SimpleHealthBars` 1.4.0 通过可选反射读取 `LMaxLanCoop.CoopSession._enemyPuppets`（不引入编译期依赖，未装联机模组时零影响），把影子木偶与其影子 `Health` 接入同一套血条缓存/剔除/合批绘制，房客端也能看到敌人头顶血条。
+    - **房客血条显示（0.7.1 改为无特判）**：0.7.0 曾由 `SimpleHealthBars` 1.4.0 通过可选反射读取 `LMaxLanCoop.CoopSession._enemyPuppets` 来补房客血条；0.7.1 起该反射特判已删除，改为由联机模组给影子木偶保留惰性 `AIComponent` 身份壳并注册进原版 `AIController.aiComponents`，`SimpleHealthBars` 1.4.1 只读原版列表即可自然画出影子敌人血条。
     - **实测**：双开探针验证房客冻结时 `inflictEvents=1`；燃烧/诅咒分别出现 `intercept Burn/Curse`、主机 `host applied Burn/Curse` 日志、单帧后快照镜像回到房客（`burn mirror=True` / `curse mirror=True`）；`SimpleHealthBars` 侧 `puppetCaches=46 withHealth=45 withSr=45`，影子木偶全部绑定成功；启动无异常。
+
+17. 0.7.1 修正（无特判血条兼容）：
+    - **影子敌人惰性 `AIComponent` 壳**：客户端克隆敌人模板时不再销毁全部 `AIComponent`，而是选一个（优先与 `Health` 同物体）保留为惰性身份壳：`moveComponent` 指向已停用的 `MoveComponent2D`，移动速度/加速度归零，`ignoreFlock=true`、不转向不面向玩家、`specialRangeSqr=-1`、`specialTimer=0`、`frozen` 跟随快照冻结镜像。视觉根节点激活时由原版 `AIComponent.Start` 注册进 `AIController.aiComponents`，销毁时原版 `OnDestroy` 注销（新增 `OnDestroy` 前缀补丁，`AIController.SharedInstance` 已销毁时跳过注销，避免场景切换空引用）。
+    - **对象池生命周期**：木偶回收时停用视觉根节点（`activeSelf=false`）并重置动画状态记忆，复用时重新启用；原版 `AIController.GetClosestAIPos` 只检查 `activeSelf`，停用后不会锁定池中旧位置；`AIController.FixedUpdate`、`EnemyFinder` 与血条模组按 `activeInHierarchy` 自然过滤。
+    - **消除模组特判**：`SimpleHealthBars` 1.4.1 删除 1.4.0 的联机反射读取，继续只读原版 `AIController.aiComponents`，不感知任何其它模组；房客端血条自然显示影子敌人。
+    - **实测**：全 15 模组双开，房客探针 `shadowAI=True registered=True enabled=True activeInHierarchy=True hasHealthOnAI=True move=True maxSpeed=0 specialRangeSqr=-1 specialTimer=0`；`SimpleHealthBars` 缓存 `activePuppets=44 puppetCaches=44 withHealth=44 withSr=44 ownerOnPuppet=44`；`aiList total=83 activeSelfTrue=44 activeInHierarchy=44 inactiveButActiveSelf=0`；冻结本地通知、燃烧/诅咒镜像与击退镜像回归全部通过，双端无异常日志。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -107,7 +113,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - 多人游戏大厅 UI 与对局规则参考原版 `TitleScreen` 美术（字体、按钮、配色、面板框），不同分辨率下按原版 800×450 参考画布自适应。
 - 合成无尽地图（无尽 + 神庙/南瓜乐园）只运行原版无尽循环，不触发 `LMaxMonstersAndSpawning` 的自定义无尽刷怪（该模组只认森林底图）。
 - 复活时的掉级与清空升级覆盖 `_equippedPerks` 词条；枪械进化/玩家根组件类升级是否完全清除仍待实测确认。
-- 房客技能/模组伤害桥 0.7.0 覆盖 `Health.TakeDamage` / `HPChange` / `AutoKill` 三条生命值入口（含 LMaxWeapons 的 M.A.D.M.A.N. 等绕过 `ProjectileFactory` 的本地逻辑），`SkillField` 仅保留 Vacuum 吸引场，`SkillHit` 与技能池化 `Projectile` 转发桥保留；0.6.0 已补上敌人 HP 快照镜像、受击/击杀事件反馈、冻结状态与击退意图同步；0.7.0 已补上燃烧/诅咒状态镜像（主机侧状态只镜像，伤害仍由施加方本地协程结算）和 `SimpleHealthBars` 房客端血条显示。**尚未覆盖**：击退只捕获对影子 `MoveComponent2D.vector` 的写入，直接改刚体或依赖实体 `OnCollisionEnter2D` 的模组不在覆盖范围；既非 `Projectile` 也非 `WeaponSummon` 的独立召唤物尚未做完整同步；燃烧/诅咒的持续伤害时序由施加方本地协程驱动，施加方中途断线时已发出的剩余跳数不会在主机继续结算（主机镜像状态按已上报持续时间自然到期）。
+- 房客技能/模组伤害桥 0.7.0 覆盖 `Health.TakeDamage` / `HPChange` / `AutoKill` 三条生命值入口（含 LMaxWeapons 的 M.A.D.M.A.N. 等绕过 `ProjectileFactory` 的本地逻辑），`SkillField` 仅保留 Vacuum 吸引场，`SkillHit` 与技能池化 `Projectile` 转发桥保留；0.6.0 已补上敌人 HP 快照镜像、受击/击杀事件反馈、冻结状态与击退意图同步；0.7.0 已补上燃烧/诅咒状态镜像（主机侧状态只镜像，伤害仍由施加方本地协程结算）和 `SimpleHealthBars` 房客端血条显示（0.7.1 改为无特判的惰性 AIComponent 壳方案）。**尚未覆盖**：击退只捕获对影子 `MoveComponent2D.vector` 的写入，直接改刚体或依赖实体 `OnCollisionEnter2D` 的模组不在覆盖范围；既非 `Projectile` 也非 `WeaponSummon` 的独立召唤物尚未做完整同步；燃烧/诅咒的持续伤害时序由施加方本地协程驱动，施加方中途断线时已发出的剩余跳数不会在主机继续结算（主机镜像状态按已上报持续时间自然到期）。
 - 影子受击体依赖敌人模板根节点自带 `Health` 与同物体碰撞体；若第三方模组怪物模板缺少其一，会退回旧索敌碰撞体并输出警告（该模板不参与影子伤害上报）。击退同步还要求模板带与 `Health` 同物体的 `MoveComponent2D`，缺失时克隆会输出警告。
 - “房客倒地时隐藏守护/护盾特效”采用递归压制本地玩家根下除身体/枪械/相机/迷雾/拾取范围外的渲染器（不销毁脚本，复活/起身原样恢复）；若后续新增的特殊特效不在玩家根层级内（以独立根对象形式挂在世界），需要额外纳入隐藏名单。
 - 真实跨设备双机（不同电脑、防火墙、局域网发现）与多人（3 人以上）仍需手动实测；目前自动化只验证了单机双开的完整流程。
@@ -153,7 +159,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.7.0）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.7.1）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |

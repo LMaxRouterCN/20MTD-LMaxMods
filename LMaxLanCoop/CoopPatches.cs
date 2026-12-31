@@ -755,6 +755,19 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.7.1：AIComponent.OnDestroy 原版直接调用 AIController.SharedInstance.UnRegister(this)；
+    // 场景切换/退出时 SharedInstance 可能已先销毁，原版敌人和影子敌人都在此有 NRE 风险。这里仅在实例为空时跳过原方法。
+    // 影子敌人 0.7.1 起保留惰性 AIComponent 身份壳并在 Start 中正常注册，销毁时由本补丁保证安全注销（实例存在时仍走原版）。
+    // 注意：原版 AIComponent.OnDestroy 是 private 方法，Harmony 用字符串名定位，不能写 nameof
+    [HarmonyPatch(typeof(AIComponent), "OnDestroy")]
+    internal static class AIComponent_OnDestroy_Guard_Patch
+    {
+        private static bool Prefix()
+        {
+            return AIController.SharedInstance != null;
+        }
+    }
+
     // 0.7.0：房客端 BurnSystem.Burn 对影子木偶施加燃烧后，同步燃烧持续时间意图给主机；
     // 本地原版燃烧协程/特效/伤害不变（伤害仍走影子伤害通道）。
     [HarmonyPatch(typeof(BurnSystem), nameof(BurnSystem.Burn))]
