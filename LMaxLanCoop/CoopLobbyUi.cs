@@ -599,7 +599,7 @@ namespace LMaxLanCoop
             Transform toggleGroupTr = panelGo.transform.Find("ToggleGroup");
             RectTransform groupRt = toggleGroupTr != null ? toggleGroupTr.GetComponent<RectTransform>() : null;
             string[] modeNames = { "StandardMode", "QuickPlayMode", "EndlessMode" };
-            const float toggleW = 150f;
+            const float toggleW = 138f;
             const float toggleH = 70f;
             for (int i = 0; i < modeNames.Length; i++)
             {
@@ -617,8 +617,8 @@ namespace LMaxLanCoop
             }
             if (groupRt != null)
             {
-                // 三个模式整体左移，给右侧“多人游戏”按钮留出更明显的间距
-                groupRt.anchoredPosition = groupRt.anchoredPosition + new Vector2(-90f, 0f);
+                // 三个模式整体左移，给右侧“多人游戏”按钮留出间距；左移量受面板左边界约束，框不能溢出面板
+                groupRt.anchoredPosition = groupRt.anchoredPosition + new Vector2(-75f, 0f);
                 LayoutRebuilder.ForceRebuildLayoutImmediate(groupRt);
             }
             Canvas.ForceUpdateCanvases();
@@ -650,7 +650,7 @@ namespace LMaxLanCoop
                 bMin = new Vector2(-250f, 66f);
                 bMax = new Vector2(250f, 136f);
             }
-            float pad = 14f;
+            float pad = 10f;
             Vector2 fMin = bMin - new Vector2(pad, pad);
             Vector2 fMax = bMax + new Vector2(pad, pad);
 
