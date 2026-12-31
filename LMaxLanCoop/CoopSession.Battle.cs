@@ -14,7 +14,7 @@ using UnityEngine.SceneManagement;
 
 namespace LMaxLanCoop
 {
-    // 联机会话核心（0.4.1 / 协议 v4，partial：战斗世界、快照、独立掉落、倒地救援、重连缓存）
+    // 联机会话核心（0.4.2 / 协议 v5，partial：战斗世界、快照、独立掉落、倒地救援、重连缓存）
     internal sealed partial class CoopSession
     {
         private PlayerController _localPlayer;
@@ -88,6 +88,8 @@ namespace LMaxLanCoop
 
         private void CleanupSessionObjectsBattle()
         {
+            // 0.4.2：先回收预测弹道（归还到还活着的 _bulletPool）并清空速度采样历史，再销毁木偶池
+            ResetPredictionRuntime();
             DestroyClientAvatars();
             ReleaseAllPuppets();
             _enemyPool?.DestroyAll();
@@ -105,6 +107,8 @@ namespace LMaxLanCoop
 
         private void ReleaseAllPuppets()
         {
+            // 预测弹道不在 _bulletPuppets 里，必须单独还给 _bulletPool，防止池销毁后留下孤儿对象
+            ReleaseAllPredictedClientShots();
             foreach (var kv in _enemyPuppets) { if (kv.Value != null) _enemyPool?.Release(kv.Value); }
             _enemyPuppets.Clear();
             foreach (var kv in _bulletPuppets) { if (kv.Value != null) _bulletPool?.Release(kv.Value); }
@@ -116,6 +120,7 @@ namespace LMaxLanCoop
         // 新 Battle 场景载入后：旧木偶已经随场景销毁，必须把对象池里失效的引用清掉再重建
         private void ReleaseAllPuppetsForSceneReset()
         {
+            ResetPredictionRuntime();
             ReleaseAllPuppets();
             _enemyPool?.DestroyAll();
             _bulletPool?.DestroyAll();
@@ -147,6 +152,7 @@ namespace LMaxLanCoop
 
         private void StartHostBattleWorld(float now)
         {
+            ResetPredictionRuntime();
             _localPlayer = PlayerController.Instance;
             PlayerHealth ph = _localPlayer.playerHealth;
             _boundSceneHandle = SceneManager.GetActiveScene().handle;
@@ -824,6 +830,8 @@ namespace LMaxLanCoop
             PlayerHealth ph = _localPlayer.playerHealth;
             GameTimer timer = GameTimer.SharedInstance;
             RefreshPoolCaches();
+            // 0.4.2：速度采样与位置差兜底共用同一时间基准
+            float motionNow = Time.time;
 
             using (MemoryStream ms = new MemoryStream(8192))
             using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
@@ -890,6 +898,7 @@ namespace LMaxLanCoop
                 }
                 w.Write((ushort)Mathf.Min(enemyCount, ushort.MaxValue));
                 int written = 0;
+                int extrapolatableEnemies = 0;
                 if (enemies != null)
                 {
                     for (int i = 0; i < enemies.Count && written < enemyCount && written < ushort.MaxValue; i++)
@@ -922,10 +931,17 @@ namespace LMaxLanCoop
                         }
                         w.Write(stateHash);
                         w.Write(stateTime);
+                        // 0.4.2 / 协议 v5：速度 + 可外推标志（冻结/特殊蓄力中不外推，避免冲刺/蓄力期间预测错位）
+                        Vector3 enemyVel = SampleHostVelocity(ai.gameObject, netId, false, motionNow);
+                        byte enemyFlags = (byte)((!ai.frozen && ai.specialTimer <= 0f) ? 1 : 0);
+                        w.Write(enemyVel.x); w.Write(enemyVel.y);
+                        w.Write(enemyFlags);
+                        if ((enemyFlags & 1) != 0 && enemyVel.sqrMagnitude > 0.01f) extrapolatableEnemies++;
                         written++;
                     }
                 }
                 LastEnemyCount = written;
+                LastExtrapolatableEnemyCount = extrapolatableEnemies;
 
                 // 弹体
                 int bulletCount = 0;
@@ -945,6 +961,7 @@ namespace LMaxLanCoop
                 }
                 w.Write((ushort)Mathf.Min(bulletCount, ushort.MaxValue));
                 int bWritten = 0;
+                int movingBullets = 0;
                 if (op != null)
                 {
                     for (int ti = 0; ti < _projectileTags.Count && bWritten < bulletCount; ti++)
@@ -962,11 +979,20 @@ namespace LMaxLanCoop
                             w.Write(t.position.x); w.Write(t.position.y);
                             w.Write(t.rotation.eulerAngles.z);
                             w.Write(t.localScale.x); w.Write(t.localScale.y);
+                            // 0.4.2 / 协议 v5：弹体速度 + 发起玩家 pid + 客户端开火 shotId（shotId=0 表示主机原生弹体）
+                            Vector3 bulletVel = SampleHostVelocity(go, netId, true, motionNow);
+                            w.Write(bulletVel.x); w.Write(bulletVel.y);
+                            uint shotOwnerPid;
+                            uint shotId = GetHostBulletShotBinding(netId, out shotOwnerPid);
+                            w.Write(shotOwnerPid);
+                            w.Write(shotId);
+                            if (bulletVel.sqrMagnitude > 0.01f) movingBullets++;
                             bWritten++;
                         }
                     }
                 }
                 LastBulletCount = bWritten;
+                LastMovingBulletCount = movingBullets;
 
                 // 地面拾取物
                 int pkCount = _hostPickupList.Count;
@@ -1230,6 +1256,8 @@ namespace LMaxLanCoop
                 float px = r.ReadSingle(), py = r.ReadSingle(), pz = r.ReadSingle();
                 float damageMultiplier = r.ReadSingle();
                 bool isSecondary = r.ReadByte() != 0;
+                // 0.4.2 / 协议 v5：客户端开火请求的 shotId，用于把本地预测弹道与主机权威弹体匹配起来
+                uint shotId = r.ReadUInt32();
 
                 string resolved = ResolveProjectilePoolTag(tag);
                 if (resolved == null)
@@ -1246,7 +1274,12 @@ namespace LMaxLanCoop
                 recipe.owner = m.Avatar.gameObject;
                 if (dir.sqrMagnitude < 0.0001f) dir = Vector2.right;
                 Projectile proj = pf.SpawnProjectile(recipe, dir, new Vector3(px, py, pz), damageMultiplier, isSecondary);
-                if (proj != null) FireRequestsAccepted++;
+                if (proj != null)
+                {
+                    FireRequestsAccepted++;
+                    // 0.4.2：把 (客户端玩家, shotId) 绑定到刚生成的权威弹体，随下一帧快照回传用于接管预测木偶
+                    BindHostClientShot(proj.gameObject, shotId, m.PlayerId);
+                }
                 else FireRequestsRejected++;
             }
         }
@@ -1257,6 +1290,8 @@ namespace LMaxLanCoop
             if (string.IsNullOrEmpty(recipe.objectPoolTag)) return false;
             PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
             if (local == null || recipe.owner != local.gameObject) return false;
+            // 0.4.2：本次开火请求的唯一 shotId（本地预测弹道与主机权威弹体匹配用）
+            uint shotId = AllocateClientShotId();
             using (MemoryStream ms = new MemoryStream())
             using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
             {
@@ -1271,8 +1306,11 @@ namespace LMaxLanCoop
                 w.Write(position.x); w.Write(position.y); w.Write(position.z);
                 w.Write(damageMultiplier);
                 w.Write((byte)(isSecondary ? 1 : 0));
+                w.Write(shotId);
                 SendToHostReliable(MsgType.Fire, ms.ToArray());
             }
+            // 0.4.2：发送成功后立刻渲染本地预测弹道（纯视觉，不改伤害/命中判定）
+            SpawnPredictedClientShot(shotId, recipe, direction, position);
             return true;
         }
 
@@ -1385,6 +1423,8 @@ namespace LMaxLanCoop
                 // 敌人
                 int enemyCount = r.ReadUInt16();
                 _seenIds.Clear();
+                bool enemyExtrapGlobal = LanCoopPlugin.ExtrapolationEnabled && LanCoopPlugin.EnemyExtrapolationMs > 0;
+                float enemyMaxExtrapSeconds = LanCoopPlugin.EnemyExtrapolationMs / 1000f;
                 for (int i = 0; i < enemyCount; i++)
                 {
                     int netId = r.ReadInt32();
@@ -1394,18 +1434,24 @@ namespace LMaxLanCoop
                     float sx = r.ReadSingle(), sy = r.ReadSingle();
                     int animState = r.ReadInt32();
                     float animTime = r.ReadSingle();
+                    // 0.4.2 / 协议 v5：主机速度 + 可外推标志（0=冻结/特殊蓄力，只纠正不外推）
+                    float vx = r.ReadSingle(), vy = r.ReadSingle();
+                    byte motionFlags = r.ReadByte();
+                    Vector3 pos = new Vector3(x, y, 0f);
+                    Vector3 vel = new Vector3(vx, vy, 0f);
+                    bool allowExtrap = enemyExtrapGlobal && (motionFlags & 1) != 0;
                     _seenIds.Add(netId);
                     NetPuppet puppet;
                     if (!_enemyPuppets.TryGetValue(netId, out puppet) || puppet == null)
                     {
                         puppet = _enemyPool.Acquire(tag);
                         _enemyPuppets[netId] = puppet;
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, true);
+                        puppet.SetState(pos, rot, sx, sy, true, vel, allowExtrap, enemyMaxExtrapSeconds);
                         puppet.SetAnimState(animState, animTime, true);
                     }
                     else
                     {
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, false);
+                        puppet.SetState(pos, rot, sx, sy, false, vel, allowExtrap, enemyMaxExtrapSeconds);
                         puppet.SetAnimState(animState, animTime, false);
                     }
                 }
@@ -1424,6 +1470,8 @@ namespace LMaxLanCoop
                 // 弹体
                 int bulletCount = r.ReadUInt16();
                 _seenIds.Clear();
+                bool bulletExtrapGlobal = LanCoopPlugin.ExtrapolationEnabled && LanCoopPlugin.BulletExtrapolationMs > 0;
+                float bulletMaxExtrapSeconds = LanCoopPlugin.BulletExtrapolationMs / 1000f;
                 for (int i = 0; i < bulletCount; i++)
                 {
                     int netId = r.ReadInt32();
@@ -1431,17 +1479,29 @@ namespace LMaxLanCoop
                     float x = r.ReadSingle(), y = r.ReadSingle();
                     float rot = r.ReadSingle();
                     float sx = r.ReadSingle(), sy = r.ReadSingle();
+                    // 0.4.2 / 协议 v5：弹体速度 + 发起玩家 pid + 客户端开火 shotId（shotId=0 表示主机原生弹体）
+                    float vx = r.ReadSingle(), vy = r.ReadSingle();
+                    uint shotOwnerPid = r.ReadUInt32();
+                    uint clientShotId = r.ReadUInt32();
+                    Vector3 pos = new Vector3(x, y, 0f);
+                    Vector3 vel = new Vector3(vx, vy, 0f);
                     _seenIds.Add(netId);
+                    // 只有“本机发起的 shotId”才能接管本地预测木偶，避免同名 shotId 的其他房客弹体误接管
+                    if (clientShotId != 0 && shotOwnerPid == LocalPlayerId
+                        && TryConsumePredictedClientShot(shotOwnerPid, clientShotId, netId, pos, rot, sx, sy, vel, bulletExtrapGlobal, bulletMaxExtrapSeconds))
+                    {
+                        continue;
+                    }
                     NetPuppet puppet;
                     if (!_bulletPuppets.TryGetValue(netId, out puppet) || puppet == null)
                     {
                         puppet = _bulletPool.Acquire(tag);
                         _bulletPuppets[netId] = puppet;
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, true);
+                        puppet.SetState(pos, rot, sx, sy, true, vel, bulletExtrapGlobal, bulletMaxExtrapSeconds);
                     }
                     else
                     {
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, false);
+                        puppet.SetState(pos, rot, sx, sy, false, vel, bulletExtrapGlobal, bulletMaxExtrapSeconds);
                     }
                 }
                 _staleIds.Clear();

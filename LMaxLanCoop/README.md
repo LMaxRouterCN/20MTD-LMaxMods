@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.1，联机协议 v4）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.2，联机协议 v5）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -37,8 +37,9 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 - **大厅与房间发现**：UDP 广播房间发现（协议 v2，带房主实例 ID 去重，同一台电脑回环/局域网双回复合并成一条），局域网房间列表实时刷新；也可在配置里指定 `ConnectAddress` 直连。
 - **移动与朝向**：客户端 20Hz 上报自己的位置/瞄准/最大生命，主机把每个客户端角色做成带受击盒的代理头像；跑步/翻滚/枪械朝向按原版精灵在两端各自播放。
-- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放；客户端用对象池木偶（`NetPuppet`）做指数平滑插值，不执行本地 AI。房客本地不刷怪，客户端跳过原版 `HordeSpawner` / `BossSpawner` / 计时。
+- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放、**速度和可外推标志**；客户端用对象池木偶（`NetPuppet`）在两帧快照间按速度做短外推（默认怪物 120ms、弹体 220ms，冻结/特殊蓄力的怪物不外推），新快照到达后对位置误差做指数平滑纠正；池里没有对应模板时生成一个圆点兜底精灵。房客本地不刷怪，客户端跳过原版 `HordeSpawner` / `BossSpawner` / 计时。
 - **开火**：客户端本地开火被 `ProjectileFactory.SpawnProjectile` 前缀拦截，改为向主机发可靠开火请求；主机用对应的原版子弹池（或按枪数据临时建池）真正生成子弹，伤害/命中/特效全部由主机裁定。全枪型弹体池目录在标题界面预扫描，客户端任意枪都能解析。
+- **延迟优化（0.4.2 / 协议 v5）**：①客户端开火时，除原版本地的 Attack 动画、枪口闪光和枪声外，立即生成一条纯视觉预测弹道（幽灵弹）；开火请求携带 `(发起玩家 pid, shotId)`，主机权威弹体随快照回传同一组标识，本机快照按此接管预测木偶并平滑纠正，不会出现“幽灵弹 + 权威弹”双影，也不会误接管其他房客的弹体（其他玩家的弹体只按普通快照木偶显示）；主机未回匹配弹体时预测弹道在 `LocalFirePredictionTimeoutMs` 后回收。②怪物和弹体在快照间按主机速度外推显示位置，减少 15Hz 快照插值带来的画面延迟；伤害、命中与击杀判定始终只在主机执行，客户端预测不参与任何碰撞/伤害计算。
 - **特效同步（0.4.1）**：`ObjectPooler.GetPooledObject` 后置补丁观察新激活的池对象，筛掉怪物/弹体/拾取物等玩法对象后，把位置、缩放、旋转、TMP 文本（伤害数字/闪避）、翻转与存活时间打包为 `FxEvent` 发给其他玩家；接收端用纯视觉克隆池回放（剥离碰撞、物理、音频和业务脚本，只保留渲染/粒子/`SpriteFX`/`WorldTextPopup`）。主机广播给所有房客，房客本地触发的特效也上报主机回放并转发给其他房客。
 - **伤害与倒地救援**：主机给客户端代理做受击判定（无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth`。血量归零转倒地，队友站到尸体上按 `ReviveSeconds` 充满救援条后复活为 1 血、掉 `DropLevelsOnRevive` 级并清空升级（`CoopUpgradeReset`）。
 - **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。
@@ -70,14 +71,19 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `Network` | `PeerTimeout` | 5 | 主机判定成员掉线/转离线尸体的超时秒数（1～60） |
 | `Network` | `AutoReconnect` | true | 房客掉线后是否在同一局内自动重连 |
 | `Network` | `ReconnectTimeout` | 15 | 客户端自动重连最长尝试窗口（秒，3～120） |
+| `Latency` | `ExtrapolationEnabled` | true | 是否启用快照速度外推（关闭后客户端只平滑追到快照位置） |
+| `Latency` | `EnemyExtrapolationMs` | 120 | 怪物位置最多外推毫秒数（0～400；0=不外推，冻结/特殊蓄力中始终不外推） |
+| `Latency` | `BulletExtrapolationMs` | 220 | 弹体位置最多外推毫秒数（0～400；0=不外推） |
+| `Latency` | `LocalFirePrediction` | true | 客户端开火时是否立即显示本地预测弹道（纯视觉，不改伤害判定） |
+| `Latency` | `LocalFirePredictionTimeoutMs` | 500 | 预测弹道等待主机权威弹体接管的最长毫秒数（100～2000，超时回收） |
 | `Gameplay` | `ReviveSeconds` | 3 | 队友站尸体上充满救援条所需秒数（0.5～30） |
 | `Gameplay` | `ReviveRadius` | 1.4 | 救援判定的最大距离（0.3～10） |
 | `Gameplay` | `PickupRadius` | 1.3 | 主机结算拾取物归属的拾取半径（0.3～10） |
 | `Gameplay` | `PickupScanInterval` | 0.25 | 主机扫描场上拾取物的间隔秒数（0.05～2） |
 | `Gameplay` | `DropLevelsOnRevive` | 5 | 被救起时掉落的等级数（0～99） |
-| `Camera` | `SharedCamera` | true | 联机时镜头跟随所有玩家包围盒并按距离自动拉远 |
-| `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头在玩家外围预留的世界单位边距（0～10） |
-| `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头相对原版 `orthographicSize` 的最大放大倍数（1～4） |
+| `Camera` | `SharedCamera` | false | 已停用：0.4.0 起每个玩家始终使用自己的原版镜头，配置项仅为兼容旧文件保留 |
+| `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头历史实现的世界单位边距（已停用） |
+| `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头历史实现的最大放大倍数（已停用） |
 | `UI` | `ShowHud` | true | 是否显示战斗内联机状态面板与救援条 |
 
 命令行覆盖：`--lmaxmp-port=`、`--lmaxmp-discport=`、`--lmaxmp-ip=`，以及下面“自动化测试”里的隐藏测试参数（正常游玩不用管）。
@@ -86,18 +92,19 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.1）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.2）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
 | `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录 |
 | `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属、房主退出结束、房客退出/重连 |
-| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4） |
+| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v5 沿用） |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收 |
+| `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收 |
 | `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
-| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`、平滑插值组件 `NetPuppet` |
+| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`、带速度外推与纠正衰减的表现组件 `NetPuppet` |
 | `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
@@ -127,5 +134,6 @@ python 'LMaxLanCoop\tools\hidden_desktop_launch.py' 'D:\Documents\game\LMaxLanCo
 - **主机权威**：只有主机推进世界（敌人 AI、弹体、伤害、刷怪、计时、结算、拾取归属）；客户端本地的 `HordeSpawner`/`GameTimer`/`PlayerHealth.CheckCollision` 在会话激活时被跳过，世界由主机快照替换。房客自己的成长（等级/经验/血量/武器/人物）在本地维护，死亡事件由本地通知主机转倒地。
 - **房间发现协议 v2**：客户端向广播端口发查询，房主向来源回复房间信息（房主名/头像/人物/武器/模式/地图/人数/是否在战斗中/房主实例 ID）；客户端以实例 ID 为键合并同一房主经回环与局域网地址的双份回复，并优先保留局域网地址。
 - **大厅 UI 注入**：在 `TitleScreen` 的原版 `ConfirmModePanel` 上克隆/改造出第 2、3 页，并挂大厅根节点；用 Harmony 前缀拦截 `ModeSelectState.OnClickPlay`，多人按钮被选中时改走第 2 页；克隆按钮剥离原版本地化脚本避免文字被覆盖，克隆面板重置缩放/动画避免变形。
-- **快照木偶**：客户端不跑敌人/弹体脚本，只从精灵蓝图建对象池里的表现木偶，收到快照后对位置/旋转做平滑插值；池里没有对应模板时生成一个圆点兜底精灵。
+- **快照木偶**：客户端不跑敌人/弹体脚本，只从精灵蓝图建对象池里的表现木偶，收到快照后按“最近快照位置 + 主机速度 × 经过时间（设上限）”外推位置，并用纠正偏移的指数衰减吸收新快照的误差，避免把预测前进量当成需要追赶的插值偏差；池里没有对应模板时生成一个圆点兜底精灵。
+- **预测弹道**：客户端 `TrySendClientFire` 发送开火请求后立刻用同一个子弹池模板在本机生成一条不参与玩法的 `NetPuppet`（外推上限设为等待超时），主机 `HandleFire` 生成权威弹体时记录 `(发起玩家 pid, shotId)`，快照里每个弹体附带这组绑定；本机客户端只接管 pid 等于自己的匹配弹体（复用自己的预测木偶，`SetState` 以 `snap=false` 做平滑纠正），其他房客的弹体走普通木偶路径。
 - **暂停闸门**：`CoopPause` 用 `LocalPaused / PeerPaused` 合并暂停语义；原版 `Pause(float)` 的顿帧重载通过标记排除在联网同步之外。

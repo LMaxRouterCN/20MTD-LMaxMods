@@ -175,6 +175,15 @@ namespace LMaxLanCoop
             }
             return true;
         }
+
+        // 0.4.2：主机每一次真实的 SpawnProjectile 返回后清掉该池对象 old netId 上的 shotId 绑定；
+        // 若是处理客户端开火（HandleFire），返回到 HandleFire 后会重新绑定新的 shotId，避免对象池复用造成错配。
+        private static void Postfix(Projectile __result)
+        {
+            if (__result == null) return;
+            CoopSession s = CoopSession.Instance;
+            if (s != null) s.OnHostProjectileSpawned(__result.gameObject);
+        }
     }
 
     // 客户端不跑本地刷怪：HordeSpawner.Update 直接跳过。

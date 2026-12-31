@@ -412,7 +412,6 @@ namespace LMaxLanCoop
     {
         public string PoolTag;
         public bool IsBullet;
-        private Vector3 _targetPos;
         private Quaternion _targetRot;
         private Vector3 _targetScale;
         private bool _initialized;
@@ -473,17 +472,44 @@ namespace LMaxLanCoop
             }
         }
 
+        // 位置外推状态（0.4.2）：快照位置 + 主机速度 + 外推上限；纠正量单独衰减，避免把“预测前进”误当成需要追赶的偏差。
+        private Vector3 _snapPos;
+        private Vector3 _snapVelocity;
+        private float _snapTime;
+        private bool _allowExtrapolation;
+        private float _maxExtrapolateSeconds;
+        private Vector3 _correctionOffset;
+
+        // 兼容旧调用：不传速度时等价于“不预测，只平滑追到快照位置”。
         public void SetState(Vector3 pos, float rotationZ, float scaleX, float scaleY, bool snap)
         {
-            _targetPos = pos;
+            SetState(pos, rotationZ, scaleX, scaleY, snap, Vector3.zero, false, 0f);
+        }
+
+        // 0.4.2：带主机速度的状态写入。allowExtrapolation 为 false（冻结/特殊蓄力等关键状态）时只做位置纠正，不外推。
+        public void SetState(Vector3 pos, float rotationZ, float scaleX, float scaleY, bool snap, Vector3 velocity, bool allowExtrapolation, float maxExtrapolateSeconds)
+        {
             _targetRot = Quaternion.Euler(0f, 0f, rotationZ);
             _targetScale = new Vector3(scaleX, scaleY, 1f);
+            _snapPos = pos;
+            _snapVelocity = new Vector3(velocity.x, velocity.y, 0f);
+            _maxExtrapolateSeconds = Mathf.Max(0f, maxExtrapolateSeconds);
+            _allowExtrapolation = allowExtrapolation && _snapVelocity.sqrMagnitude > 0.0001f && _maxExtrapolateSeconds > 0f;
+            _snapTime = Time.time;
             if (!_initialized || snap)
             {
                 _initialized = true;
-                transform.position = _targetPos;
+                _correctionOffset = Vector3.zero;
+                transform.position = _snapPos;
                 transform.rotation = _targetRot;
                 transform.localScale = _targetScale;
+            }
+            else
+            {
+                // 新快照到达：保留“当前画面位置 vs 新快照位置”的差值，随后指数衰减，避免预测线硬跳。
+                // 差值过大说明发生了传送/池对象复用（或严重丢包），截断避免木偶横穿屏幕。
+                _correctionOffset = transform.position - _snapPos;
+                if (_correctionOffset.sqrMagnitude > 36f) _correctionOffset = Vector3.ClampMagnitude(_correctionOffset, 6f);
             }
         }
 
@@ -496,10 +522,21 @@ namespace LMaxLanCoop
                 if (v != null) v.SetActive(true);
             }
             if (!_initialized) return;
-            // 指数平滑，帧率无关；弹体比怪物更紧一些。
+            float dt = Time.deltaTime;
+            // 预测位置 = 最近快照位置 + 速度 × 已流逝时间（时长受外推上限限制，超时停在末尾等下一帧快照纠正）。
+            float age = Mathf.Max(0f, Time.time - _snapTime);
+            float lead = _allowExtrapolation ? Mathf.Min(age, _maxExtrapolateSeconds) : 0f;
+            Vector3 predicted = _snapPos + _snapVelocity * lead;
+            if (_correctionOffset.sqrMagnitude > 0.000001f)
+            {
+                float ck = IsBullet ? 30f : 16f;
+                _correctionOffset = Vector3.Lerp(_correctionOffset, Vector3.zero, 1f - Mathf.Exp(-ck * dt));
+                if (_correctionOffset.sqrMagnitude < 0.000001f) _correctionOffset = Vector3.zero;
+            }
+            transform.position = predicted + _correctionOffset;
+            // 旋转/缩放仍用指数平滑，帧率无关；弹体比怪物更紧一些。
             float k = IsBullet ? 35f : 20f;
-            float t = 1f - Mathf.Exp(-k * Time.deltaTime);
-            transform.position = Vector3.Lerp(transform.position, _targetPos, t);
+            float t = 1f - Mathf.Exp(-k * dt);
             transform.rotation = Quaternion.Slerp(transform.rotation, _targetRot, t);
             transform.localScale = Vector3.Lerp(transform.localScale, _targetScale, t);
         }

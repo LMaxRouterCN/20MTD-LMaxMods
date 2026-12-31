@@ -16,14 +16,14 @@ using UnityEngine.SceneManagement;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机会话核心（0.4.1 / 协议 v4，partial：大厅、连接、网络分发）。
+    /// 联机会话核心（0.4.2 / 协议 v5，partial：大厅、连接、网络分发；v5 快照附带速度/可外推标志与预测弹道 shotId）。
     /// 主机：开局加载 Battle 前先进入多人游戏大厅，充当权威世界；可同时服务任意数量客户端。
     /// 客户端：通过局域网发现房间 → 双击加入 → 在大厅等待房主开始 → 进入战斗后本地只保留自己的角色模拟，
     /// 世界、怪物、掉落与其它玩家均由主机快照驱动。
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 4;
+        public const int ProtocolVersion = 5;
 
         public static CoopSession Instance;
 
@@ -140,6 +140,8 @@ namespace LMaxLanCoop
         // 兼容 0.3.0 HUD 的只读属性（0.4 多人化后只返回主机本地视角）
         public int LastEnemyCount { get; private set; }
         public int LastBulletCount { get; private set; }
+        public int LastExtrapolatableEnemyCount { get; private set; }
+        public int LastMovingBulletCount { get; private set; }
         public int LastSnapshotBytes { get; private set; }
         public int FireRequestsAccepted { get; private set; }
         public int FireRequestsRejected { get; private set; }
@@ -583,6 +585,8 @@ namespace LMaxLanCoop
             _pickupSeenIds.Clear();
             LastEnemyCount = 0;
             LastBulletCount = 0;
+            LastExtrapolatableEnemyCount = 0;
+            LastMovingBulletCount = 0;
             LastSnapshotBytes = 0;
             FireRequestsAccepted = 0;
             FireRequestsRejected = 0;
@@ -1567,6 +1571,8 @@ namespace LMaxLanCoop
             }
             // 0.4.1：宿主/房客统一在 Active 每帧检查本地新激活的池化特效并同步
             UpdateLocalFxWatch(now);
+            // 0.4.2：客户端维护本地预测弹道的超时回收
+            UpdatePredictedClientShots();
         }
 
         // ---------------- 消息分发 ----------------
@@ -2127,6 +2133,8 @@ namespace LMaxLanCoop
                 _lastHostTimeLimit = timeLimit;
             }
             _phase = CoopPhase.Active;
+            // 0.4.2：新一局战斗开始，清空预测弹道/主机速度采样历史
+            ResetPredictionRuntime();
             _lastHostPacketAt = now;
             _nextInputAt = 0f;
             _nextHeartbeatAt = now + 1f;
@@ -2413,6 +2421,8 @@ namespace LMaxLanCoop
             _nextPoolRefreshAt = 0f;
             LastEnemyCount = 0;
             LastBulletCount = 0;
+            LastExtrapolatableEnemyCount = 0;
+            LastMovingBulletCount = 0;
             LastSnapshotBytes = 0;
             FireRequestsAccepted = 0;
             FireRequestsRejected = 0;

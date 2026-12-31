@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机协议的消息类型（0.4.1 / 协议 v4）。
+    /// 联机协议的消息类型（0.4.2 / 协议 v5；v5 快照附带敌人/弹体速度、可外推标志与预测弹道 (pid, shotId)）。
     /// 相比 0.3.0：支持大厅、多远端、独立属性、拾取归属、倒地救援与断线重连。
     /// </summary>
     public enum MsgType : byte

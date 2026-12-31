@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace LMaxLanCoop
 {
-    // 联机会话特效同步（0.4.1 / 协议 v4，partial）：
+    // 联机会话特效同步（0.4.1 引入 / 协议 v5 沿用，FxEvent 自协议 v4，partial）：
     // 主机权威世界产生的池化特效（命中、死亡、爆炸、伤害数字等）广播给房客回放；
     // 房客本地触发的池化特效（开火枪口、本地升级等）也上报给主机回放，并由主机转发给其他房客。
     internal sealed partial class CoopSession

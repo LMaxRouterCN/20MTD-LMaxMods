@@ -20,13 +20,18 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.4.1";
+        public const string PluginVersion = "0.4.2";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
 
         internal static float SnapshotRate = 15f;
         internal static float InputRate = 20f;
+        internal static bool ExtrapolationEnabled = true;       // 0.4.2：客户端按主机速度做快照间短外推
+        internal static int EnemyExtrapolationMs = 120;          // 敌人最多外推毫秒数（0=不外推）
+        internal static int BulletExtrapolationMs = 220;         // 弹体最多外推毫秒数（0=不外推）
+        internal static bool LocalFirePrediction = true;         // 0.4.2：客户端开火本地预测弹道（幽灵弹）
+        internal static int LocalFirePredictionTimeoutMs = 500;  // 预测弹道等待主机权威弹体接管的最长毫秒数
         internal static bool ShowHud = true;
         internal static int ConfiguredPort = 47820;
         internal static string ConfiguredIp = "127.0.0.1";
@@ -95,6 +100,11 @@ namespace LMaxLanCoop
             ConfigEntry<float> pickupRadiusCfg = Config.Bind("Gameplay", "PickupRadius", 1.3f, "主机统一结算拾取物归属的拾取半径。");
             ConfigEntry<float> pickupScanCfg = Config.Bind("Gameplay", "PickupScanInterval", 0.25f, "主机扫描场上拾取物的间隔秒数。");
             ConfigEntry<int> dropLevelsCfg = Config.Bind("Gameplay", "DropLevelsOnRevive", 5, "被队友救起时掉落的等级数（同时清空升级）。");
+            ConfigEntry<bool> extrapCfg = Config.Bind("Latency", "ExtrapolationEnabled", true, "主机快照附带速度，客户端在两帧快照之间按速度预测位置以降低显示延迟；关闭后只做位置平滑。");
+            ConfigEntry<int> enemyExtrapCfg = Config.Bind("Latency", "EnemyExtrapolationMs", 120, "怪物位置最多外推的毫秒数（0=不外推）；冻结/特殊蓄力中的怪物始终不外推。");
+            ConfigEntry<int> bulletExtrapCfg = Config.Bind("Latency", "BulletExtrapolationMs", 220, "弹体位置最多外推的毫秒数（0=不外推）。");
+            ConfigEntry<bool> localFireCfg = Config.Bind("Latency", "LocalFirePrediction", true, "客户端开火时是否立即显示本地预测弹道；主机权威弹体到达后自动接管，不改变伤害判定。");
+            ConfigEntry<int> localFireTimeoutCfg = Config.Bind("Latency", "LocalFirePredictionTimeoutMs", 500, "本地预测弹道等待主机确认的最长毫秒数，超时未匹配则回收。");
 
             ConfiguredPort = portCfg.Value;
             ConfiguredIp = ipCfg.Value;
@@ -115,6 +125,11 @@ namespace LMaxLanCoop
             PickupRadius = Mathf.Clamp(pickupRadiusCfg.Value, 0.3f, 10f);
             PickupScanInterval = Mathf.Clamp(pickupScanCfg.Value, 0.05f, 2f);
             DropLevelsOnRevive = Mathf.Clamp(dropLevelsCfg.Value, 0, 99);
+            ExtrapolationEnabled = extrapCfg.Value;
+            EnemyExtrapolationMs = Mathf.Clamp(enemyExtrapCfg.Value, 0, 400);
+            BulletExtrapolationMs = Mathf.Clamp(bulletExtrapCfg.Value, 0, 400);
+            LocalFirePrediction = localFireCfg.Value;
+            LocalFirePredictionTimeoutMs = Mathf.Clamp(localFireTimeoutCfg.Value, 100, 2000);
 
             // 命令行覆盖（--lmaxmp-port= / --lmaxmp-ip= / --lmaxmp-discport= / --lmaxmp-auto=host|client），不写回配置文件。
             string[] args = Environment.GetCommandLineArgs();
@@ -229,7 +244,9 @@ namespace LMaxLanCoop
             }
 
             Log.LogInfo("[LMaxLanCoop] loaded version=" + PluginVersion + " port=" + ConfiguredPort + " ip=" + ConfiguredIp
-                + " discoveryPort=" + DiscoveryPort + " snapshotRate=" + SnapshotRate + " inputRate=" + InputRate);
+                + " discoveryPort=" + DiscoveryPort + " snapshotRate=" + SnapshotRate + " inputRate=" + InputRate
+                + " extrapolation=" + ExtrapolationEnabled + " enemyMs=" + EnemyExtrapolationMs + " bulletMs=" + BulletExtrapolationMs
+                + " localFirePrediction=" + LocalFirePrediction + " localFireTimeoutMs=" + LocalFirePredictionTimeoutMs);
         }
     }
 
@@ -805,7 +822,9 @@ namespace LMaxLanCoop
                     }
                     LanCoopPlugin.Log.LogInfo("[AutoTest] monitor role=" + s.Role + " phase=" + s.Phase + " scene=" + SceneManager.GetActiveScene().name
                         + " players=" + s.ConnectedLobbyPlayerCount + " canStart=" + s.CanStartLobby + " enemies=" + s.LastEnemyCount + " puppets=" + s.ClientEnemyPuppetCount
-                        + " hostHp=" + s.HostHp + "/" + s.HostMaxHp + " status=" + s.StatusText + battleInfo + titleInfo);
+                        + " hostHp=" + s.HostHp + "/" + s.HostMaxHp + " status=" + s.StatusText + battleInfo + titleInfo
+                        + " motion[enemies=" + s.LastExtrapolatableEnemyCount + "/" + s.LastEnemyCount + " bullets=" + s.LastMovingBulletCount + "/" + s.LastBulletCount
+                        + " predictActive=" + s.PredictedShotsActive + " spawned=" + s.PredictedShotsSpawned + " matched=" + s.PredictedShotsMatched + " expired=" + s.PredictedShotsExpired + "]");
                 }
                 yield return new WaitForSecondsRealtime(1f);
             }
