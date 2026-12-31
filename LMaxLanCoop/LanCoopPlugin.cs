@@ -20,7 +20,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.5.0";
+        public const string PluginVersion = "0.6.0";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -55,6 +55,7 @@ namespace LMaxLanCoop
         // 0.4.3：客户端技能伤害场（HarmfulOnContact）向主机上报的间隔（秒）
         internal static float SkillFieldSendInterval = 0.1f;
         // 0.5.0：影子受击体伤害意图（ShadowDamage）的合并节流发送间隔（秒，可配置，禁止硬编码轮询）
+        // 0.6.0：影子受击体的冻结/击退意图（ShadowStatus/ShadowKnockback）复用同一节流间隔
         internal static float ShadowDamageSendInterval = 0.05f;
         internal static string AutoRole = null;       // "host" / "client" 来自命令行，用于隔离桌面的自动化测试
         internal static int AutoLobbyMode = 0;        // 自动测试房主默认模式：0 标准 / 1 快速 / 2 无尽

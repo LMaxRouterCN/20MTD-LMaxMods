@@ -52,7 +52,7 @@
    ├─ TestMapPlugin.cs / TestMapFactory.cs / TestMonsterCatalog.cs / TestMapSession.cs / TestMapSession.Ui.cs / UiKit.cs / .csproj
    └─ README.md
 └─ LMaxLanCoop/                     # ⑭ LMax的局域网状态同步联机（原版风格多人游戏大厅 + 主机权威合作：局域网房间发现 + 状态快照 + 可靠事件/开火请求 + 倒地救援/重连）
-   ├─ LanCoopPlugin.cs / CoopLobbyUi.cs / LobbyDiscovery.cs / CoopBattleMap.cs / CoopSession.cs / CoopSession.Battle.cs / CoopModels.cs / CoopUpgradeReset.cs
+   ├─ LanCoopPlugin.cs / CoopLobbyUi.cs / LobbyDiscovery.cs / CoopBattleMap.cs / CoopSession.cs / CoopSession.Battle.cs / CoopSession.ShadowDamage.cs / CoopSession.ShadowState.cs / CoopModels.cs / CoopUpgradeReset.cs
    ├─ CoopSharedCamera.cs / CoopPatches.cs / CoopVisuals.cs / CoopProxyAvatar.cs / CoopTargetFeed.cs / NetTransport.cs / .csproj
    ├─ tools/hidden_desktop_launch.py
    └─ README.md
@@ -76,7 +76,7 @@
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
 | `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.1 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
-| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.5.0 |
+| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.6.0 |
 | `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.1.0 |
 
 ## 构建

@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.5.0，联机协议 v8）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.6.0，联机协议 v9）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -66,6 +66,13 @@
     - **技能桥收束**：旧 `SkillField` 的 `HarmfulOnContact` 伤害场上报已停用，避免与影子通道重复计数；`SkillField` 包保留原布局但只继续上报 `Vacuum` 吸引场（主机权威吸引/结束眩晕）；`WeaponSummon` 的 `SkillHit` 与技能池化 `Projectile` 的转发桥保留。本地技能池化 `Projectile` 在登记转发时立即关闭碰撞体，防止转发前那一帧同时命中影子受击体造成双倍伤害。
     - **实测**：全 15 模组标准模式双开，房客 M.A.D.M.A.N. 命中主机真实敌人并经 `ShadowDamage` 精确扣血/击杀（主机日志 `applied ... hp=24->0`）；房客普通爆炸狙击枪仍走原开火请求 `spawned=19 matched=19` 且无重复伤害；无异常/警告。
 
+15. 0.6.0 扩展（协议 v9，补齐影子敌人状态镜像、事件反馈与冻结/击退意图）：
+    - **敌人生命/冻结状态镜像**：主机快照的敌人段在 `motionFlags`（新增 bit1 = `AIComponent.frozen`）后追加 `HP` / `maxHP` / 最近一次伤害类型；房客把影子木偶的 `Health` 静默镜像为主机权威值，不再让木偶只剩满血占位。木偶视觉根节点第一次启用时 `Health.OnEnable` 会把 HP 重置成 maxHP，`NetPuppet` 会在激活后立刻恢复快照刚写入的值。
+    - **命中/死亡事件反馈**：房客快照看到影子 Health 掉血/回血时按原版顺序补发 `TookDamageEvent` / `onHealthChange` / `onHurt` / `onHeal`；主机新增对真实敌人 `Health.TakeDamage` / `HPChange` / `AutoKill` 的 Harmony 跟踪 Postfix（以及影子伤害通道的显式调用），在 HP 从正数跌到 0 时用可靠 `EnemyDeath(30)` 广播 `netId + 死法 + 伤害类型 + 数值`；房客在对应木偶 Health 上补发 `onDeath`、`Health.<Type>DamageKill`、`Health.DeathEvent` 等通知并做死亡防重。依赖真实血量受伤/死亡事件触发的本地被动（如 `OnHPBelowPercentTrigger`、`OnKillTrigger`、`SummonOnEnemyDeath`、`ReloadRateUpOnKill` 等）因此能按原版语义在房客侧工作。
+    - **冻结同步**：房客端 `FreezeSystem.Freeze` 对影子木偶的调用被 Harmony 前缀接管（不再在本地空转），按房客自身 `durationMod` 算出持续时间后经 `ShadowStatus(28)` 发给主机；主机对真实敌人调用 `FreezeSystem.Freeze` 并把目标持续时间校正为客户端请求值（已冻结时只延长不缩短）。主机 `ai.frozen` 经快照 bit1 回到房客，冻结木偶动画器并让 `FreezeSystem.IsFrozen` 对影子木偶返回镜像状态，使 `DamageBoostAgainstFrozen` 等判断与主机一致。
+    - **击退同步**：敌人克隆额外保留与 `Health` 同物体的 `MoveComponent2D`（停用、不注册 `MoveSystem2D`），本地原版 `Knockback`/Trigger 桥等脚本写入 `vector` 时被 `MoveComponent2D.set_vector` 前缀捕获，经 `ShadowKnockback(29)` 发给主机；主机校验 `knockbackImmune` 后写入真实敌人 `MoveComponent2D.vector`，由原版 `MoveSystem2D` 权威推动，房客木偶仍只按快照移动。
+    - **实测**：全 15 模组双开，M.A.D.M.A.N. 伤害/击杀路径正常且主机 `EnemyDeath` 广播被房客正确回放；快照镜像可见主机子弹/燃烧扣血（`lastType=Burn`）；独立探针验证房客 `Freeze` 约 0.12 秒内镜像到主机冻结并在 1.58 秒解冻、无 `knockbackImmune` 的木偶击退请求被主机施加（日志 `host applied Freeze ...` / `host applied Knockback ...`），启动无异常。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -82,7 +89,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - **特效同步（0.4.1）**：`ObjectPooler.GetPooledObject` 后置补丁观察新激活的池对象，筛掉怪物/弹体/拾取物等玩法对象后，把位置、缩放、旋转、TMP 文本（伤害数字/闪避）、翻转与存活时间打包为 `FxEvent` 发给其他玩家；接收端用纯视觉克隆池回放（剥离碰撞、物理、音频和业务脚本，只保留渲染/粒子/`SpriteFX`/`WorldTextPopup`）。主机广播给所有房客，房客本地触发的特效也上报主机回放并转发给其他房客。
 - **伤害与倒地救援**：主机给客户端代理做受击判定（无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth`。血量归零转倒地，队友站到尸体上按 `ReviveSeconds` 充满救援条后复活为 1 血、掉 `DropLevelsOnRevive` 级并清空升级（`CoopUpgradeReset`）。
 - **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。0.4.3 起拾取物被认领后先在本地平滑飞向拾取者，到达后才发奖励并隐藏，保留原版吸附动画。
-- **技能桥与影子受击体（0.4.3 / 协议 v6，0.4.5 / v7，0.5.0 / v8）**：新增可靠消息 `Knockback(23)`、`SkillField(24)`、`SkillHit(25)`、`FxStop(26)`、`ShadowDamage(27)`。0.5.0 起房客敌方木偶保留模板 `Health` + 受击碰撞体（影子受击体）：本地模组武器/爆炸/技能走 `Health.TakeDamage` / `HPChange` / `AutoKill` 时统一拦截，按原版公式（含房客自身词条/Buff）算好数值后合并经 `ShadowDamage` 可靠发给主机，主机按原版语义在真实敌人 `Health` 上精确结算（不按枪名/技能名特判）；`SkillField` 只继续上报 `Vacuum` 吸引场（伤害场已由影子通道统一接管），房客本地生成的技能 `Projectile` 与召唤物走 `ProjectileFactory` 的弹体按主机的弹体池生成并同步（登记转发时立即关闭本地碰撞体防双计），`WeaponSummon` 召唤武器（魔剑、乌鸦等）由房客检测贴近木偶后上报 `SkillHit`，主机按 netId/位置找真实敌人结算伤害与击退。
+- **技能桥与影子受击体（0.4.3 / 协议 v6，0.4.5 / v7，0.5.0 / v8，0.6.0 / v9）**：新增可靠消息 `Knockback(23)`、`SkillField(24)`、`SkillHit(25)`、`FxStop(26)`、`ShadowDamage(27)`、`ShadowStatus(28)`、`ShadowKnockback(29)`、`EnemyDeath(30)`。0.5.0 起房客敌方木偶保留模板 `Health` + 受击碰撞体（影子受击体）：本地模组武器/爆炸/技能走 `Health.TakeDamage` / `HPChange` / `AutoKill` 时统一拦截，按原版公式（含房客自身词条/Buff）算好数值后合并经 `ShadowDamage` 可靠发给主机，主机按原版语义在真实敌人 `Health` 上精确结算（不按枪名/技能名特判）；0.6.0 起快照追加敌人 `HP/maxHP/最近伤害类型/冻结标记`，房客影子 `Health` 镜像主机权威血量并补发受伤/治疗/死亡事件，`FreezeSystem.Freeze` 与影子木偶 `MoveComponent2D.vector` 写入分别转为 `ShadowStatus`/`ShadowKnockback` 意图由主机权威施加；`SkillField` 只继续上报 `Vacuum` 吸引场（伤害场已由影子通道统一接管），房客本地生成的技能 `Projectile` 与召唤物走 `ProjectileFactory` 的弹体按主机的弹体池生成并同步（登记转发时立即关闭本地碰撞体防双计），`WeaponSummon` 召唤武器（魔剑、乌鸦等）由房客检测贴近木偶后上报 `SkillHit`，主机按 netId/位置找真实敌人结算伤害与击退。
 - **每人独立成长**：每个房客的等级、经验、血量、武器、人物由自己的客户端维护，主机只同步对应代理体的血量/位置与拾取结果；0.4.7 起选升级/ESC 只锁本地玩家、不暂停世界，待选升级暂存在本地队列（提示“选择n个升级(F)”，按 F/ESC 打开原版界面一次选一个），20 级枪械进化同样暂存并延后选择。
 - **各自镜头**：0.4.0 起已停用 `CoopSharedCamera` 共享动态镜头，每个玩家各自跟随自己的本地角色视角；`CoopSharedCamera.cs` 仅保留历史实现。
 - **断线重连与房客退出**：房客失联后主机保留其离线尸体等待重连（`PeerTimeout` 秒超时后变灰尸体记录）；房客主动退出/离开战斗立即留下无救援条尸体；同 `playerId` 回来时按保存的上局记录原地恢复状态并重建代理体。
@@ -94,8 +101,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - 多人游戏大厅 UI 与对局规则参考原版 `TitleScreen` 美术（字体、按钮、配色、面板框），不同分辨率下按原版 800×450 参考画布自适应。
 - 合成无尽地图（无尽 + 神庙/南瓜乐园）只运行原版无尽循环，不触发 `LMaxMonstersAndSpawning` 的自定义无尽刷怪（该模组只认森林底图）。
 - 复活时的掉级与清空升级覆盖 `_equippedPerks` 词条；枪械进化/玩家根组件类升级是否完全清除仍待实测确认。
-- 房客技能/模组伤害桥 0.5.0 覆盖 `Health.TakeDamage` / `HPChange` / `AutoKill` 三条生命值入口（含 LMaxWeapons 的 M.A.D.M.A.N. 等绕过 `ProjectileFactory` 的本地逻辑），`SkillField` 仅保留 Vacuum 吸引场，`SkillHit` 与技能池化 `Projectile` 转发桥保留；**不包含**击退、易伤/冻结等非 HP 状态效果，也不触达房客本地木偶上的受击/死亡事件副作用（这些事件只在主机真实敌人上触发）；依赖主机命中/击杀事件触发的被动（如 Spark 的 `ThunderOnHit`、Lilith 的 `SummonOnEnemyDeath`）以及既非 `Projectile` 也非 `WeaponSummon` 的独立召唤物尚未做完整同步，后续如需可继续补事件桥。
-- 影子受击体依赖敌人模板根节点自带 `Health` 与同物体碰撞体；若第三方模组怪物模板缺少其一，会退回旧索敌碰撞体并输出警告（该模板不参与影子伤害上报）。
+- 房客技能/模组伤害桥 0.6.0 覆盖 `Health.TakeDamage` / `HPChange` / `AutoKill` 三条生命值入口（含 LMaxWeapons 的 M.A.D.M.A.N. 等绕过 `ProjectileFactory` 的本地逻辑），`SkillField` 仅保留 Vacuum 吸引场，`SkillHit` 与技能池化 `Projectile` 转发桥保留；0.6.0 已补上敌人 HP 快照镜像、受击/击杀事件反馈、冻结状态与击退意图同步。**尚未覆盖**：燃烧/诅咒/易伤等其它非 HP 状态的独立主机状态同步（燃烧/诅咒伤害本身仍会到主机，但主机真实敌人不会进入对应的 `IsBurning/IsCursed` 状态）；依赖敌人 `AIComponent` 的客户端显示（如 `SimpleHealthBars` 血量条）在木偶上仍不显示；击退只捕获对影子 `MoveComponent2D.vector` 的写入，直接改刚体或依赖实体 `OnCollisionEnter2D` 的模组不在覆盖范围；既非 `Projectile` 也非 `WeaponSummon` 的独立召唤物尚未做完整同步。
+- 影子受击体依赖敌人模板根节点自带 `Health` 与同物体碰撞体；若第三方模组怪物模板缺少其一，会退回旧索敌碰撞体并输出警告（该模板不参与影子伤害上报）。击退同步还要求模板带与 `Health` 同物体的 `MoveComponent2D`，缺失时克隆会输出警告。
 - “房客倒地时隐藏守护/护盾特效”采用递归压制本地玩家根下除身体/枪械/相机/迷雾/拾取范围外的渲染器（不销毁脚本，复活/起身原样恢复）；若后续新增的特殊特效不在玩家根层级内（以独立根对象形式挂在世界），需要额外纳入隐藏名单。
 - 真实跨设备双机（不同电脑、防火墙、局域网发现）与多人（3 人以上）仍需手动实测；目前自动化只验证了单机双开的完整流程。
 - 中途加入/重连恢复到“退出前状态”依赖主机侧保存的成员记录（`HasSavedRecord`）；主机重启或房间重建后记录不再保留。
@@ -128,7 +135,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `Gameplay` | `EnemyKnockbackForce` | 5 | 怪物击中房客时给房客的击退初速度（0.1～30；仅在原版命中无击退来源时兜底） |
 | `Gameplay` | `KnockbackDamping` | 16 | 房客本地击退速度的指数衰减系数（1～60） |
 | `Gameplay` | `SkillFieldSendInterval` | 0.1 | 房客上报 `SkillField`（仅 Vacuum 吸引场）的间隔秒数（0.03～1） |
-| `Gameplay` | `ShadowDamageSendInterval` | 0.05 | 房客影子受击体拦截到的伤害合并后发往主机的节流间隔秒数（0.01～0.5） |
+| `Gameplay` | `ShadowDamageSendInterval` | 0.05 | 房客影子受击体拦截到的伤害/冻结/击退意图合并后发往主机的节流间隔秒数（0.01～0.5） |
 | `Camera` | `SharedCamera` | false | 已停用：0.4.0 起每个玩家始终使用自己的原版镜头，配置项仅为兼容旧文件保留 |
 | `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头历史实现的世界单位边距（已停用） |
 | `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头历史实现的最大放大倍数（已停用） |
@@ -140,7 +147,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.5.0）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.6.0）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -148,6 +155,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属与飞行结算、房主退出结束、房客退出/重连 |
 | `CoopSession.Skills.cs` | 0.4.3 房客技能桥（技能弹体/WeaponSummon 命中、0.4.5 起 Vacuum 吸引场）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集；0.5.0 起停用旧 HarmfulOnContact 伤害场上报，登记转发的本地技能弹体立即关闭碰撞体防双计 |
 | `CoopSession.ShadowDamage.cs` | 0.5.0（协议 v8）影子受击体统一伤害意图通道：拦截客户端 `Health.TakeDamage/HPChange/AutoKill`、按原版公式套用房客词条修正、按目标/类型合并节流发送 `ShadowDamage(27)`、主机侧精确复刻原版扣血与死亡/受击通知 |
+| `CoopSession.ShadowState.cs` | 0.6.0（协议 v9）影子敌人状态镜像与反馈：快照写入/读取敌人 HP/maxHP/最近伤害类型/冻结标记、房客影子 Health 受伤/治疗/死亡事件补发、主机真实敌人受击/死亡 Harmony 跟踪与 `EnemyDeath(30)` 广播、`FreezeSystem` 冻结与 `MoveComponent2D` 击退意图发送及主机权威应用 |
 | `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v7 追加实例/附着信息与 `FxStop`）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象；0.4.5 起附着型持续特效跟随敌方木偶并在源对象停用时发 `FxStop` |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收；0.4.5 起隐藏 `FogRevealRed/Blue` 圆盘子物体，并支持按 `originId+fxId` 停止与逐帧跟随敌方附着目标 |
 | `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收；0.4.3 加入敌人击退速度读取 |
@@ -157,12 +165,12 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
-| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询；0.5.0 起敌人克隆保留模板 `Health` + 受击碰撞体作影子受击体，成功时不再附加旧近似圆）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾；0.4.6 起用 `IsActiveBelowRoot` 排除 root 以下默认禁用的子渲染器，并修复根节点自带渲染器的模板克隆被误判为空而退回蓝图 |
+| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询；0.5.0 起敌人克隆保留模板 `Health` + 受击碰撞体作影子受击体，成功时不再附加旧近似圆；0.6.0 起保留停用的 `MoveComponent2D` 供击退拦截，并缓存影子 Health 与镜像 HP/冻结/死亡标记）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾；0.4.6 起用 `IsActiveBelowRoot` 排除 root 以下默认禁用的子渲染器，并修复根节点自带渲染器的模板克隆被误判为空而退回蓝图 |
 | `CoopBattleMenu.cs` | 0.4.7 非暂停菜单管家：待选升级队列、屏幕中下方“选择n个升级(F)”提示逻辑、按 F/ESC 复用原版升级/枪械进化面板及动画音效、自由鼠标与本地玩家锁、不暂停暂停覆盖层、安全收尾与队列重置 |
-| `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步、0.4.7 升级与 ESC 接管、菜单期间拦截本地开火、0.5.0 影子 `Health.TakeDamage/HPChange/AutoKill` 拦截等） |
+| `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步、0.4.7 升级与 ESC 接管、菜单期间拦截本地开火、0.5.0 影子 `Health.TakeDamage/HPChange/AutoKill` 拦截、0.6.0 主机受击/死亡跟踪与 `FreezeSystem`/`MoveComponent2D.set_vector` 影子状态补丁等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
-| `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧、多远端；协议 v8 消息枚举含 `ShadowDamage(27)` |
+| `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧、多远端；协议 v9 消息枚举含 `ShadowDamage(27)`、`ShadowStatus(28)`、`ShadowKnockback(29)`、`EnemyDeath(30)` |
 | `tools/hidden_desktop_launch.py` | Windows 隐藏桌面启动器：用于在独立不可见桌面上自动双开测试，不占用当前桌面 |
 
 ## 构建与安装

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using flanne;
 using flanne.Pickups;
 using UnityEngine;
@@ -252,8 +253,11 @@ namespace LMaxLanCoop
                 clone.name = "Visual";
                 int keptHealthCount = 0;
                 int keptColliderCount = 0;
+                int keptMoveCount = 0;
                 // 立即停用并销毁所有 MonoBehaviour（Animator 不是 MonoBehaviour，会保留）
                 // 0.5.0：敌人影子受击体保留 Health 组件（数量通常 1 个，挂在模板根节点碰撞体同一物体上）
+                // 0.6.0：同时保留与 Health 同物体的 MoveComponent2D（停用，不注册 MoveSystem2D），
+                // 这样本地击退逻辑的 GetComponent<MoveComponent2D>() 能拿到目标，再经 Harmony setter 前缀把击退意图发给主机。
                 MonoBehaviour[] scripts = clone.GetComponentsInChildren<MonoBehaviour>(true);
                 for (int i = 0; i < scripts.Length; i++)
                 {
@@ -263,8 +267,27 @@ namespace LMaxLanCoop
                         keptHealthCount++;
                         continue;
                     }
+                    if (keepShadowHurtbox && scripts[i] is MoveComponent2D && scripts[i].gameObject.GetComponent<Health>() != null)
+                    {
+                        // 克隆体此时处于 inactive 层级，停用组件不会触发 OnDisable/OnEnable，也不会注册到 MoveSystem2D；
+                        // 只作为可被本地脚本读取的击退目标壳，实际位移仍由主机权威模拟、快照驱动木偶。
+                        scripts[i].enabled = false;
+                        keptMoveCount++;
+                        continue;
+                    }
                     scripts[i].enabled = false;
                     UnityEngine.Object.Destroy(scripts[i]);
+                }
+                // 0.6.0：确保保留的 MoveComponent2D 指向克隆体自己的刚体（克隆重映射在个别预制体上可能为空）
+                if (keepShadowHurtbox && keptMoveCount > 0)
+                {
+                    MoveComponent2D[] keptMoves = clone.GetComponentsInChildren<MoveComponent2D>(true);
+                    for (int i = 0; i < keptMoves.Length; i++)
+                    {
+                        MoveComponent2D mc = keptMoves[i];
+                        if (mc == null) continue;
+                        if (mc.Rb == null) mc.Rb = mc.GetComponent<Rigidbody2D>();
+                    }
                 }
                 // 0.5.0：影子受击体只保留与 Health 同物体的模板碰撞体（如 Shoggoth 子物体激光等不带 Health 的攻击碰撞体仍然剥掉），
                 // 并全部改为 Trigger，避免房客本地角色/物件被木偶实体碰撞挡住；层与 tag 沿用模板原值（Enemy / EnemyChampion）。
@@ -321,6 +344,10 @@ namespace LMaxLanCoop
                 {
                     LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 敌怪模板缺少与 Health 同物体的碰撞体，退回旧索敌碰撞体（不参与影子伤害上报） tag=" + poolTag);
                 }
+                if (keepShadowHurtbox && keptHealthCount > 0 && keptMoveCount == 0)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 敌怪模板缺少与 Health 同物体的 MoveComponent2D，击退意图无法生效 tag=" + poolTag);
+                }
                 // 0.4.9：保留 FogRevealRed/Blue（第 8 层 FogOfWar），让克隆的火焰波/燃烧特效/敌人在房客迷雾遮罩里产生与主机一致的圆形光照揭示
                 // 必须在仍在 inactive 容器里时先 SetActive(false)，再挂到 active 的木偶根节点，
                 // 否则重挂瞬间 clone 会激活并触发即将销毁脚本的 Awake/OnEnable。
@@ -375,6 +402,57 @@ namespace LMaxLanCoop
             }
         }
 
+        // 0.6.0：房客影子 Health 的静默写值工具（只写字段/私有 setter，不触发任何事件）；
+        // 用于快照镜像主机敌人的 HP/maxHP，以及木偶视觉激活时抵消 Health.OnEnable 把 HP 重置回 maxHP。
+        private static PropertyInfo s_shadowHealthHpProperty;
+        private static MethodInfo s_shadowHealthHpSetMethod;
+        private static FieldInfo s_shadowHealthMaxHpField;
+        private static bool s_shadowHealthReflectionSearched;
+
+        internal static bool SetShadowHealthHp(Health h, int hp)
+        {
+            if (h == null) return false;
+            EnsureShadowHealthReflection();
+            if (s_shadowHealthHpSetMethod == null) return false;
+            try
+            {
+                s_shadowHealthHpSetMethod.Invoke(h, new object[] { hp });
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static void SetShadowHealthMaxHp(Health h, int maxHp)
+        {
+            if (h == null || maxHp <= 0) return;
+            EnsureShadowHealthReflection();
+            if (s_shadowHealthMaxHpField == null) return;
+            try
+            {
+                if (h.maxHP != maxHp) s_shadowHealthMaxHpField.SetValue(h, maxHp);
+            }
+            catch { }
+        }
+
+        internal static void SetShadowHealthValues(Health h, int hp, int maxHp)
+        {
+            if (h == null) return;
+            SetShadowHealthMaxHp(h, maxHp);
+            SetShadowHealthHp(h, hp);
+        }
+
+        private static void EnsureShadowHealthReflection()
+        {
+            if (s_shadowHealthReflectionSearched) return;
+            s_shadowHealthReflectionSearched = true;
+            s_shadowHealthHpProperty = typeof(Health).GetProperty("HP", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (s_shadowHealthHpProperty != null) s_shadowHealthHpSetMethod = s_shadowHealthHpProperty.GetSetMethod(true);
+            s_shadowHealthMaxHpField = typeof(Health).GetField("_maxHP", BindingFlags.Instance | BindingFlags.NonPublic);
+        }
+
         // 0.5.0：清空影子 Health 的 UnityEvent 监听，避免模板克隆里残留的、指向已被剥离脚本的回调在激活/受击时触发。
         private static void ClearShadowHealthCallbacks(Health h)
         {
@@ -404,7 +482,8 @@ namespace LMaxLanCoop
             if (s_loggedCloneTags.Add(poolTag))
             {
                 GameObject tpl = FindPoolTemplate(poolTag);
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " shadowHurtbox=" + hasShadowHurtbox + " template=" + (tpl != null ? tpl.name : "?"));
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " shadowHurtbox=" + hasShadowHurtbox
+                    + " shadowMove=" + (visualRoot != null && visualRoot.GetComponentInChildren<MoveComponent2D>(true) != null) + " template=" + (tpl != null ? tpl.name : "?"));
             }
             return true;
         }
@@ -552,6 +631,13 @@ namespace LMaxLanCoop
         // 0.5.0：敌人木偶对应的主机敌方 netId（影子受击体上的 Health 被本地模组逻辑命中时，靠它把伤害意图送回主机）；
         // 0 表示尚未绑定或已回收，弹体/回放木偶始终为 0。
         public int EnemyNetId;
+        // 0.6.0：影子受击体的主机状态镜像（Health 引用、已同步 HP/maxHP、最近伤害类型、冻结状态、死亡通知防重）
+        public Health ShadowHealth;
+        public int ShadowKnownHp = -1;
+        public int ShadowKnownMaxHp;
+        public byte ShadowLastDamageType;
+        public bool ShadowFrozen;
+        public bool ShadowDeathNotified;
         private Quaternion _targetRot;
         private Vector3 _targetScale;
         private bool _initialized;
@@ -639,6 +725,39 @@ namespace LMaxLanCoop
             _lastAnimStateHash = 0;
         }
 
+        // 0.6.0：冻结状态镜像——主机快照里 AIComponent.frozen 为真时冻结木偶所有动画器速度；
+        // 解除冻结时恢复速度 1，并允许下一次快照重新对齐动画状态。
+        public void SetFrozen(bool frozen)
+        {
+            if (_animators == null || _animators.Count == 0) return;
+            for (int i = 0; i < _animators.Count; i++)
+            {
+                Animator a = _animators[i];
+                if (a == null) continue;
+                try { a.speed = frozen ? 0f : 1f; }
+                catch { }
+            }
+        }
+
+        // 0.6.0：池回收时重置影子状态，避免上一只敌人的 HP/冻结/死亡标记泄漏到下一只敌人。
+        public void ResetShadowStateForReuse()
+        {
+            EnemyNetId = 0;
+            ShadowKnownHp = -1;
+            ShadowKnownMaxHp = 0;
+            ShadowLastDamageType = 0;
+            ShadowFrozen = false;
+            ShadowDeathNotified = false;
+            SetFrozen(false);
+        }
+
+        // 0.6.0：视觉根节点启用时 Health.OnEnable 会把 HP 重置为 maxHP，这里立即把快照刚写入的影子 HP 恢复回来。
+        private void RestoreShadowHealthAfterActivation()
+        {
+            if (ShadowHealth == null || ShadowKnownHp < 0) return;
+            CoopVisuals.SetShadowHealthValues(ShadowHealth, ShadowKnownHp, ShadowKnownMaxHp);
+        }
+
         // 克隆出来的视觉根节点要在脚本真正销毁后的下一帧再启用（Destroy 延迟到帧末）
         public void BeginVisualActivation(GameObject visual)
         {
@@ -716,7 +835,12 @@ namespace LMaxLanCoop
             {
                 GameObject v = _pendingVisual;
                 _pendingVisual = null;
-                if (v != null) v.SetActive(true);
+                if (v != null)
+                {
+                    v.SetActive(true);
+                    // 0.6.0：激活瞬间 Health.OnEnable 刚把 HP 重置为 maxHP，立刻恢复快照镜像值
+                    RestoreShadowHealthAfterActivation();
+                }
             }
             if (!_initialized) return;
             float dt = Time.deltaTime;
@@ -783,6 +907,13 @@ namespace LMaxLanCoop
                 {
                     usedAnimatedClone = true;
                     puppet.SetAnimators(cloneAnimators);
+                    // 0.6.0：记住影子 Health 引用，后续快照 HP 镜像与死亡事件回放都直接写它
+                    if (visualRoot != null)
+                    {
+                        Health shadowHealth = visualRoot.GetComponent<Health>();
+                        if (shadowHealth == null) shadowHealth = visualRoot.GetComponentInChildren<Health>(true);
+                        puppet.ShadowHealth = shadowHealth;
+                    }
                     puppet.BeginVisualActivation(visualRoot);
                     for (int i = 0; i < cloneRenderers.Count; i++)
                     {
@@ -880,7 +1011,8 @@ namespace LMaxLanCoop
         {
             if (puppet == null) return;
             // 0.5.0：回收时清掉敌方 netId 绑定，防止池复用前/后残留映射把伤害发到错误的敌人
-            puppet.EnemyNetId = 0;
+            // 0.6.0：同时清掉影子 HP/冻结/死亡标记并恢复动画速度，再由 ResetShadowStateForReuse 统一复位
+            puppet.ResetShadowStateForReuse();
             // 回收前清空拖尾，防止下一次激活时从旧位置拉线
             puppet.ClearTrails();
             puppet.gameObject.SetActive(false);

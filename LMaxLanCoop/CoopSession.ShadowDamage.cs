@@ -18,7 +18,8 @@ namespace LMaxLanCoop
     /// - 拦截时在客户端按原版公式套用房客自己的词条/Buff 修正算出最终数值，按目标+类型合并后经 ShadowDamage 发回主机；
     /// - 主机在自己的真实敌人 Health 上按原版语义精确扣血并派发死亡/击杀/受击通知，木偶自身不扣血、不死亡；
     /// - 这样不需要知道任何具体枪/技能的名字，也不需要让主机替房客重跑本地模组逻辑。
-    /// 已知边界：本阶段只覆盖 Health 的三条伤害入口（TakeDamage/HPChange/AutoKill），不覆盖击退、异常状态与房客本地死亡事件的副作用。
+    /// 0.6.0（协议 v9）：在此基础上由 CoopSession.ShadowState.cs 补充敌人 HP/冻结快照镜像、主机命中/死亡事件反馈与冻结/击退意图；
+    /// 本文件自身仍只负责 Health 三条伤害入口的拦截与主机侧应用。
     /// </summary>
     internal sealed partial class CoopSession
     {
@@ -61,6 +62,8 @@ namespace LMaxLanCoop
             _shadowDamageFlushLogs = 0;
             _shadowDamageApplyLogs = 0;
             _shadowDamageRejectLogs = 0;
+            // 0.6.0：同时清空影子状态镜像/事件反馈/冻结击退意图的运行时缓存
+            ResetShadowStateRuntime();
         }
 
         // 仅当 Health 属于当前客户端世界里仍存活、已绑定主机 netId 的敌方木偶时才拦截；
@@ -296,9 +299,12 @@ namespace LMaxLanCoop
                 {
                     if (h.HP > 0)
                     {
+                        int oldHP = h.HP;
                         h.AutoKill(true);
+                        // 0.6.0：通知房客侧该敌人死亡（若原版 AutoKill 的 Harmony Postfix 已广播，这里会被防重跳过）
+                        OnHostShadowDamageApplied(netId, ai, h, oldHP, ShadowDeathKindAutoKillNotify, DamageType.None, 1);
                         _shadowDamageAppliedEntries++;
-                        LogShadowDamageApplied(netId, kind, DamageType.None, amount, from, -1, h.HP);
+                        LogShadowDamageApplied(netId, kind, DamageType.None, amount, from, oldHP, h.HP);
                     }
                     return true;
                 }
@@ -328,6 +334,8 @@ namespace LMaxLanCoop
                     h.PostNotification(Health.TookDamageEvent, amount);
                     if (h.onHealthChange != null) h.onHealthChange.Invoke(newHP);
                     if (h.onHurt != null) h.onHurt.Invoke(amount);
+                    // 0.6.0：记录最近伤害类型并广播击杀（同时供快照 HP 变化与房客本地击杀事件被动使用）
+                    OnHostShadowDamageApplied(netId, ai, h, oldHP, ShadowDeathKindTakeDamage, dmgType, amount);
                     _shadowDamageAppliedEntries++;
                     LogShadowDamageApplied(netId, kind, dmgType, amount, from, oldHP, newHP);
                     return true;
@@ -362,6 +370,8 @@ namespace LMaxLanCoop
                         if (h.onDeath != null) h.onDeath.Invoke();
                         h.PostNotification(Health.DeathEvent, null);
                     }
+                    // 0.6.0：HPChange 作为无伤害类型来源，记录 None 并按普通死亡广播
+                    OnHostShadowDamageApplied(netId, ai, h, oldHP, ShadowDeathKindHPChange, DamageType.None, Mathf.Abs(amount));
                     _shadowDamageAppliedEntries++;
                     LogShadowDamageApplied(netId, kind, DamageType.None, amount, from, oldHP, newHP);
                     return true;

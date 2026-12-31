@@ -656,6 +656,105 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.6.0（协议 v9）：主机侧真实敌人的受击/死亡跟踪。
+    // 影子拦截补丁只在房客端接管（返回 false 跳过原版）；主机端原版方法照常执行，由这些 Postfix 记录最近伤害类型并广播 EnemyDeath。
+    [HarmonyPatch(typeof(Health), nameof(Health.TakeDamage))]
+    internal static class Health_TakeDamage_HostTrack_Patch
+    {
+        private static void Prefix(Health __instance, out int __state)
+        {
+            __state = __instance != null ? __instance.HP : 0;
+        }
+
+        private static void Postfix(Health __instance, int __state, DamageType damageType)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || __instance == null) return;
+            int amount = Mathf.Max(1, __state - Mathf.Max(0, __instance.HP));
+            // deathKind=0 与 ShadowDeathKindTakeDamage 对应
+            s.OnHostHealthChangedByGame(__instance, 0, damageType, __state, amount);
+        }
+    }
+
+    // 0.6.0：HPChange（原版 HarmfulOnContact 等无类型伤害入口）击杀同样需要广播，房客侧按普通死亡流程补发 DeathEvent。
+    [HarmonyPatch(typeof(Health), nameof(Health.HPChange))]
+    internal static class Health_HPChange_HostTrack_Patch
+    {
+        private static void Prefix(Health __instance, out int __state)
+        {
+            __state = __instance != null ? __instance.HP : 0;
+        }
+
+        private static void Postfix(Health __instance, int __state, int change)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || __instance == null) return;
+            int delta = __state - __instance.HP;
+            int amount = Mathf.Max(1, Mathf.Abs(delta));
+            // deathKind=1 与 ShadowDeathKindHPChange 对应
+            s.OnHostHealthChangedByGame(__instance, 1, DamageType.None, __state, amount);
+        }
+    }
+
+    // 0.6.0：AutoKill 击杀广播；notify 决定房客侧是否补发 DeathEvent，与主机原版语义一致。
+    [HarmonyPatch(typeof(Health), nameof(Health.AutoKill))]
+    internal static class Health_AutoKill_HostTrack_Patch
+    {
+        private static void Prefix(Health __instance, out int __state)
+        {
+            __state = __instance != null ? __instance.HP : 0;
+        }
+
+        private static void Postfix(Health __instance, int __state, bool notify)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || __instance == null) return;
+            // deathKind=2/3 与 ShadowDeathKindAutoKillNotify/Silent 对应
+            s.OnHostHealthChangedByGame(__instance, notify ? (byte)2 : (byte)3, DamageType.None, __state, 1);
+        }
+    }
+
+    // 0.6.0：房客端 FreezeSystem.Freeze 对影子木偶的调用改为上报 ShadowStatus 意图，由主机真实敌人权威冻结。
+    [HarmonyPatch(typeof(FreezeSystem), nameof(FreezeSystem.Freeze))]
+    internal static class FreezeSystem_Freeze_Shadow_Patch
+    {
+        private static bool Prefix(FreezeSystem __instance, GameObject target)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.TryInterceptClientShadowFreeze(target);
+        }
+    }
+
+    // 0.6.0：房客端 FreezeSystem.IsFrozen 对影子木偶直接返回主机快照镜像的冻结状态。
+    [HarmonyPatch(typeof(FreezeSystem), nameof(FreezeSystem.IsFrozen))]
+    internal static class FreezeSystem_IsFrozen_Shadow_Patch
+    {
+        private static bool Prefix(GameObject target, ref bool __result)
+        {
+            CoopSession s = CoopSession.Instance;
+            bool frozen;
+            if (s != null && s.TryGetClientShadowFrozen(target, out frozen))
+            {
+                __result = frozen;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    // 0.6.0：房客端 Knockback 等本地脚本对影子木偶 MoveComponent2D.vector 的写入用属性 setter 前缀捕获，
+    // 转为 ShadowKnockback 意图发给主机；木偶上的 MoveComponent2D 本身已停用，不会推动木偶。
+    [HarmonyPatch(typeof(MoveComponent2D), "set_vector")]
+    internal static class MoveComponent2D_set_vector_Shadow_Patch
+    {
+        private static void Prefix(MoveComponent2D __instance, Vector2 value)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null) s.TryInterceptClientShadowKnockback(__instance, value);
+        }
+    }
+
     internal static class CoopPatches
     {
         private static Harmony s_harmony;

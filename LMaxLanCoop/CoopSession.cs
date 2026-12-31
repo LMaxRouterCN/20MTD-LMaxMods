@@ -23,8 +23,8 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        // 0.5.0（协议 v8）：新增 ShadowDamage(27) 影子受击体伤害意图通道；0.4.9 为协议 v7
-        public const int ProtocolVersion = 8;
+        // 0.6.0（协议 v9）：新增 ShadowStatus(28) / ShadowKnockback(29) / EnemyDeath(30)，快照敌人段追加生命/冻结镜像；0.5.0 为协议 v8
+        public const int ProtocolVersion = 9;
 
         public static CoopSession Instance;
 
@@ -1581,6 +1581,8 @@ namespace LMaxLanCoop
             UpdateClientSkillBridge(now);
             // 0.5.0：把影子受击体拦截到的本地伤害按节流合并后发给主机权威结算
             UpdateClientShadowDamage(now);
+            // 0.6.0：把影子受击体拦截到的冻结/击退意图按节流合并后发给主机权威结算
+            UpdateClientShadowState(now);
         }
 
         // ---------------- 消息分发 ----------------
@@ -1668,6 +1670,15 @@ namespace LMaxLanCoop
                     break;
                 case MsgType.ShadowDamage:
                     if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleShadowDamage(payload, from);
+                    break;
+                case MsgType.ShadowStatus:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleShadowStatus(payload, from);
+                    break;
+                case MsgType.ShadowKnockback:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleShadowKnockback(payload, from);
+                    break;
+                case MsgType.EnemyDeath:
+                    if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleEnemyDeath(payload);
                     break;
             }
         }

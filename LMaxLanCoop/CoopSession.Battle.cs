@@ -997,10 +997,12 @@ namespace LMaxLanCoop
                         w.Write(stateHash);
                         w.Write(stateTime);
                         // 0.4.2 / 协议 v5：速度 + 可外推标志（冻结/特殊蓄力中不外推，避免冲刺/蓄力期间预测错位）
+                        // 0.6.0 / 协议 v9：motionFlags bit1 表示主机冻结标记；随后追加 HP / maxHP / 最近伤害类型
                         Vector3 enemyVel = SampleHostVelocity(ai.gameObject, netId, false, motionNow);
-                        byte enemyFlags = (byte)((!ai.frozen && ai.specialTimer <= 0f) ? 1 : 0);
+                        byte enemyFlags = (byte)(((!ai.frozen && ai.specialTimer <= 0f) ? 1 : 0) | (ai.frozen ? 2 : 0));
                         w.Write(enemyVel.x); w.Write(enemyVel.y);
                         w.Write(enemyFlags);
+                        WriteSnapshotEnemyShadowState(w, ai, netId);
                         if ((enemyFlags & 1) != 0 && enemyVel.sqrMagnitude > 0.01f) extrapolatableEnemies++;
                         written++;
                     }
@@ -1516,6 +1518,11 @@ namespace LMaxLanCoop
                     // 0.4.2 / 协议 v5：主机速度 + 可外推标志（0=冻结/特殊蓄力，只纠正不外推）
                     float vx = r.ReadSingle(), vy = r.ReadSingle();
                     byte motionFlags = r.ReadByte();
+                    // 0.6.0 / 协议 v9：追加读取影子 Health 镜像值与冻结标记（bit1）
+                    int shadowHp = r.ReadInt32();
+                    int shadowMaxHp = r.ReadInt32();
+                    byte shadowLastDamageType = r.ReadByte();
+                    bool shadowFrozen = (motionFlags & 2) != 0;
                     Vector3 pos = new Vector3(x, y, 0f);
                     Vector3 vel = new Vector3(vx, vy, 0f);
                     bool allowExtrap = enemyExtrapGlobal && (motionFlags & 1) != 0;
@@ -1535,6 +1542,8 @@ namespace LMaxLanCoop
                     }
                     // 0.5.0：绑定主机敌方 netId，影子受击体上的 Health 被本地模组逻辑命中时据此上报伤害意图
                     puppet.EnemyNetId = netId;
+                    // 0.6.0：镜像主机敌人的 HP/maxHP/冻结状态，并按 HP 差值补发房客本地受伤/治疗事件
+                    ApplyShadowEnemySnapshot(puppet, shadowHp, shadowMaxHp, shadowLastDamageType, shadowFrozen);
                 }
                 _staleIds.Clear();
                 foreach (var kv in _enemyPuppets) if (!_seenIds.Contains(kv.Key)) _staleIds.Add(kv.Key);
