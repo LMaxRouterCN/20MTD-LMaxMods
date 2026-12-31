@@ -224,21 +224,10 @@ namespace LMaxLanCoop
             return found;
         }
 
-        // 0.4.5：原版模板里的 FogRevealRed / FogRevealBlue 子物体由原版脚本控制显隐（迷雾染色圆盘）。
-        // 木偶克隆与特效回放都会剥掉 FogReveal 脚本，若不处理这些子 SpriteRenderer 会以红/蓝/白圆圈的样子留在画面上。
-        // 统一按名称隐藏，供 CoopVisuals 克隆与 CoopFx 回放共用。
-        public static void HideFogRevealVisuals(GameObject root)
-        {
-            if (root == null) return;
-            Transform[] all = root.GetComponentsInChildren<Transform>(true);
-            for (int i = 0; i < all.Length; i++)
-            {
-                Transform t = all[i];
-                if (t == null || t == root.transform) continue;
-                if (t.name.StartsWith("FogReveal", StringComparison.OrdinalIgnoreCase))
-                    t.gameObject.SetActive(false);
-            }
-        }
+        // 0.4.9：删除 HideFogRevealVisuals。原版模板里的 FogRevealRed/Blue 子物体位于第 8 层 FogOfWar，
+        // 由场景里的 FogOfWarCamera 单独渲染进迷雾遮罩纹理，主相机（cullingMask 不含第 8 层）不会直接画出红/蓝圆盘；
+        // 它们的作用是让火焰、燃烧敌人、火焰波等单位在黑暗迷雾中撑开一圈圆形可见/照明区域。
+        // 0.4.5 误判为多余圆盘而隐藏，导致房客视角里着火的怪物缺少主机的圆形光照叠加；现改为原样保留以对齐主机。
 
         // 0.4.3：敌人与弹体共用“克隆模板并剥掉全部游戏逻辑脚本/碰撞/刚体”的安全视觉克隆实现。
         // 克隆先在 inactive 容器里剥脚本再挂到父节点，避免 Awake/OnEnable 把一次性木偶注册进游戏世界。
@@ -287,8 +276,7 @@ namespace LMaxLanCoop
                     audios[i].enabled = false;
                     UnityEngine.Object.Destroy(audios[i]);
                 }
-                // 0.4.5：隐藏 FogRevealRed/Blue 等由原版脚本控制的迷雾圆盘子物体，避免克隆体上出现多余大圆/白圈
-                HideFogRevealVisuals(clone);
+                // 0.4.9：保留 FogRevealRed/Blue（第 8 层 FogOfWar），让克隆的火焰波/燃烧特效/敌人在房客迷雾遮罩里产生与主机一致的圆形光照揭示
                 // 必须在仍在 inactive 容器里时先 SetActive(false)，再挂到 active 的木偶根节点，
                 // 否则重挂瞬间 clone 会激活并触发即将销毁脚本的 Awake/OnEnable。
                 clone.SetActive(false);
@@ -297,15 +285,19 @@ namespace LMaxLanCoop
                 clone.transform.localRotation = Quaternion.identity;
                 clone.transform.localScale = Vector3.one;
                 UnityEngine.Object.Destroy(holder);
-                // 已隐藏的 FogReveal 子物体不再计入渲染器与半径估算（其 SpriteRenderer 仍会被 GetComponentsInChildren 找到）
                 // 0.4.6：这里不能用 sr.gameObject.activeSelf 判断，因为 clone 此时已 SetActive(false)，
                 // 挂在 clone 根节点自身的 SpriteRenderer（静态树）会被误判为不可见，导致 renderers=0 克隆失败并退回蓝图。
+                // 0.4.9：FogReveal 子物体保留在克隆体上用于迷雾揭示，但下面按 FogOfWar 层过滤，不计入木偶外观渲染器与索敌半径估算。
                 List<SpriteRenderer> visibleRenderers = new List<SpriteRenderer>();
                 SpriteRenderer[] rawRenderers = clone.GetComponentsInChildren<SpriteRenderer>(true);
+                int fogLayer = LayerMask.NameToLayer("FogOfWar");
                 for (int i = 0; i < rawRenderers.Length; i++)
                 {
                     SpriteRenderer sr = rawRenderers[i];
-                    if (sr != null && IsActiveBelowRoot(sr.transform, clone.transform)) visibleRenderers.Add(sr);
+                    if (sr == null) continue;
+                    // 0.4.9：FogReveal 等迷雾遮罩精灵保留在场（保证迷雾光照与主机一致），但不计入木偶外观渲染器与索敌半径估算
+                    if (fogLayer >= 0 && sr.gameObject.layer == fogLayer) continue;
+                    if (IsActiveBelowRoot(sr.transform, clone.transform)) visibleRenderers.Add(sr);
                 }
                 renderers = visibleRenderers;
                 animators = new List<Animator>();

@@ -328,8 +328,9 @@ namespace LMaxLanCoop
                 audios[i].enabled = false;
                 Destroy(audios[i]);
             }
-            // 0.4.5：隐藏 FogRevealRed/Blue 子物体（原版由脚本控制显隐），避免回放时出现红/蓝/白圆盘残影
-            CoopVisuals.HideFogRevealVisuals(root);
+            // 0.4.9：不再隐藏 FogRevealRed/Blue 等子物体。它们位于第 8 层 FogOfWar，由 FogOfWarCamera 渲染进迷雾遮罩，
+            // 是原版给燃烧敌人/火焰波叠加的“圆形照明/揭示”区域（主机上着火的怪物会发光的来源）。
+            // 0.4.5 曾误当成要清理的残影隐藏，导致房客回放的特效失去这层圆形光照，与主机表现不一致。
         }
 
         private void Update()
