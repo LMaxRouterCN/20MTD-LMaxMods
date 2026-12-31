@@ -18,7 +18,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.2.0";
+        public const string PluginVersion = "0.3.0";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -28,7 +28,23 @@ namespace LMaxLanCoop
         internal static bool ShowHud = true;
         internal static int ConfiguredPort = 47820;
         internal static string ConfiguredIp = "127.0.0.1";
+        internal static bool SharedCamera = true;
+        internal static float SharedCameraPadding = 1.8f;
+        internal static float SharedCameraMaxZoom = 1.75f;
+        internal static bool AutoReconnect = true;
+        internal static float ReconnectTimeout = 15f;
         internal static string AutoRole = null; // "host" / "client" 来自命令行，用于隔离桌面的自动化测试
+
+        private float _nextGunCatalogScanAt;
+
+        // 标题界面有 GunMenu 的全量 GunData，趁这时把全枪型弹体目录缓存下来，后续战斗场景解析客户端任意枪弹体都不缺。
+        private void Update()
+        {
+            if (SceneManager.GetActiveScene().name != "TitleScreen") return;
+            if (Time.unscaledTime < _nextGunCatalogScanAt) return;
+            _nextGunCatalogScanAt = Time.unscaledTime + 1f;
+            CoopSession.CaptureGunCatalog();
+        }
 
         private void Awake()
         {
@@ -40,12 +56,22 @@ namespace LMaxLanCoop
             ConfigEntry<float> snapCfg = Config.Bind("Network", "SnapshotRate", 15f, "主机每秒发送的状态快照次数。");
             ConfigEntry<float> inputCfg = Config.Bind("Network", "InputRate", 20f, "客户端每秒上传的输入次数。");
             ConfigEntry<bool> hudCfg = Config.Bind("UI", "ShowHud", true, "是否显示左上角的联机状态面板与按键提示。");
+            ConfigEntry<bool> sharedCamCfg = Config.Bind("Camera", "SharedCamera", true, "联机时让镜头跟随两名玩家的中点并按距离自动拉远；关闭后保持原版单人镜头。");
+            ConfigEntry<float> sharedCamPadCfg = Config.Bind("Camera", "SharedCameraPadding", 1.8f, "共享镜头在两名玩家外围预留的世界单位边距。");
+            ConfigEntry<float> sharedCamZoomCfg = Config.Bind("Camera", "SharedCameraMaxZoom", 1.75f, "共享镜头相对原版 orthographicSize 的最大放大倍数（避免拉得过远）。");
+            ConfigEntry<bool> autoReconnectCfg = Config.Bind("Network", "AutoReconnect", true, "客户端与主机失联后，是否在同一局战斗内自动重试连接直到 ReconnectTimeout 秒。");
+            ConfigEntry<float> reconnectTimeoutCfg = Config.Bind("Network", "ReconnectTimeout", 15f, "客户端自动重连的最长尝试窗口（秒），从检测到断线开始计算。");
 
             ConfiguredPort = portCfg.Value;
             ConfiguredIp = ipCfg.Value;
             SnapshotRate = Mathf.Clamp(snapCfg.Value, 5f, 60f);
             InputRate = Mathf.Clamp(inputCfg.Value, 5f, 60f);
             ShowHud = hudCfg.Value;
+            SharedCamera = sharedCamCfg.Value;
+            SharedCameraPadding = Mathf.Clamp(sharedCamPadCfg.Value, 0f, 10f);
+            SharedCameraMaxZoom = Mathf.Clamp(sharedCamZoomCfg.Value, 1f, 4f);
+            AutoReconnect = autoReconnectCfg.Value;
+            ReconnectTimeout = Mathf.Clamp(reconnectTimeoutCfg.Value, 3f, 120f);
 
             // 命令行覆盖（--lmaxmp-port= / --lmaxmp-ip= / --lmaxmp-auto=host|client），不写回配置文件。
             string[] args = Environment.GetCommandLineArgs();
@@ -69,6 +95,8 @@ namespace LMaxLanCoop
             CoopPatches.Apply();
             CoopSession session = CoopSession.Ensure();
             session.Configure(ConfiguredPort, ConfiguredIp);
+            // 共享镜头组件常驻在会话对象上，内部按会话是否激活与配置开关决定是否接管 Camera.main。
+            if (session.GetComponent<CoopSharedCamera>() == null) session.gameObject.AddComponent<CoopSharedCamera>();
 
             GameObject uiGo = new GameObject("LMaxLanCoopUi");
             DontDestroyOnLoad(uiGo);
@@ -220,6 +248,10 @@ namespace LMaxLanCoop
     {
         public string Role;
         private bool _keepAlive;
+        private bool _reconnectTest;
+        private bool _farTest;
+        private bool _viaMenu;
+        private bool _dropInjected;
         private float _moveSeconds;
         private float _powerupWait;
         private float _movePhase;
@@ -227,7 +259,16 @@ namespace LMaxLanCoop
         private IEnumerator Start()
         {
             _keepAlive = Array.IndexOf(Environment.GetCommandLineArgs(), "--lmaxmp-auto-keepalive") >= 0;
+            _reconnectTest = Array.IndexOf(Environment.GetCommandLineArgs(), "--lmaxmp-auto-reconnect") >= 0;
+            _farTest = Array.IndexOf(Environment.GetCommandLineArgs(), "--lmaxmp-auto-far") >= 0;
+            _viaMenu = Array.IndexOf(Environment.GetCommandLineArgs(), "--lmaxmp-auto-viamenu") >= 0;
             yield return new WaitForSecondsRealtime(1.5f);
+            if (_viaMenu)
+            {
+                // 回归测试用：模拟正常玩家先经过标题界面选枪，再进入战斗，检验全枪型弹体目录是否被完整抓取。
+                SceneManager.LoadScene("TitleScreen", LoadSceneMode.Single);
+                yield return new WaitForSecondsRealtime(2.5f);
+            }
             LanCoopPlugin.Log.LogInfo("[AutoTest] role=" + Role + " loading Battle scene keepAlive=" + _keepAlive);
             SceneManager.LoadScene("Battle", LoadSceneMode.Single);
 
@@ -238,6 +279,18 @@ namespace LMaxLanCoop
                 yield return null;
             }
             yield return new WaitForSecondsRealtime(1.0f);
+
+            Camera testCam = Camera.main;
+            if (testCam != null)
+            {
+                string comps = "";
+                Component[] cs = testCam.GetComponents<Component>();
+                for (int ci = 0; ci < cs.Length; ci++) comps += (ci > 0 ? "," : "") + (cs[ci] != null ? cs[ci].GetType().Name : "null");
+                LanCoopPlugin.Log.LogInfo("[AutoTest] camera name=" + testCam.name + " ortho=" + testCam.orthographic
+                    + " size=" + testCam.orthographicSize + " fieldOfView=" + testCam.fieldOfView
+                    + " parent=" + (testCam.transform.parent != null ? testCam.transform.parent.name + "/" + testCam.transform.parent.parent?.name : "null")
+                    + " comps=" + comps);
+            }
 
             CoopSession session = CoopSession.Instance;
             if (session == null) yield break;
@@ -257,6 +310,7 @@ namespace LMaxLanCoop
                 yield return null;
             }
             LanCoopPlugin.Log.LogInfo("[AutoTest] connect result active=" + session.IsActive + " phase=" + session.Phase + " err=" + session.LastError);
+            if (Role == "host") LanCoopPlugin.Log.LogInfo("[AutoTest] gun pools " + session.DebugVerifyAllGunPools());
 
             float stopAt = Time.realtimeSinceStartup + 30f;
             float nextLog = 0f;
@@ -265,7 +319,9 @@ namespace LMaxLanCoop
             bool injectedClientLevel = false;
             // 主机和客户端走不同方向的路线，便于从代理体坐标验证输入同步确实来自对端。
             Vector3 origin = PlayerController.Instance != null ? PlayerController.Instance.transform.position : Vector3.zero;
-            Vector3 target = Role == "host" ? origin + new Vector3(0f, 3f, 0f) : origin + new Vector3(5f, 0f, 0f);
+            Vector3 target = Role == "host"
+                ? origin + new Vector3(0f, 3f, 0f)
+                : origin + (_farTest ? new Vector3(22f, 0f, 0f) : new Vector3(5f, 0f, 0f));
             int shots = 0;
 
             while (Time.realtimeSinceStartup < stopAt)
@@ -305,6 +361,12 @@ namespace LMaxLanCoop
                     injectedHostLevel = true;
                     LanCoopPlugin.Log.LogInfo("[AutoTest] injecting host level up xp level=" + (xpComp != null ? xpComp.level : -1));
                     if (xpComp != null) xpComp.GainXP(20f);
+                }
+                // 重连测试：第 6 秒模拟客户端断网 7 秒（覆盖主机 6 秒超时回 Listening + 客户端自动重连）。
+                if (_reconnectTest && Role == "client" && session.IsActive && !_dropInjected && elapsed > 6f)
+                {
+                    _dropInjected = true;
+                    session.DebugSimulateClientNetworkDrop(7f);
                 }
                 if (_keepAlive && Role == "host" && session.IsActive && !injectedClientLevel && elapsed > 18f)
                 {
@@ -352,11 +414,15 @@ namespace LMaxLanCoop
                     int xpLevel = -1;
                     PlayerXP xpNow = FindObjectOfType<PlayerXP>();
                     if (xpNow != null) xpLevel = xpNow.level;
+                    Camera camNow = Camera.main;
+                    string camInfo = camNow != null
+                        ? " cam=" + camNow.transform.position.ToString("F1") + " camSize=" + camNow.orthographicSize.ToString("F2")
+                        : " cam=null";
                     LanCoopPlugin.Log.LogInfo("[AutoTest] t=" + (Time.realtimeSinceStartup - stopAt + 30f).ToString("F1")
                         + " role=" + Role + " phase=" + session.Phase + " state=" + state + " ts=" + Time.timeScale.ToString("F1")
                         + " pos=" + pos + " hp=" + hp + " lv=" + xpLevel
                         + " enemies=" + session.LastEnemyCount + " puppetsE=" + session.ClientEnemyPuppetCount + " bullets=" + session.LastBulletCount + " puppetsB=" + session.ClientBulletPuppetCount
-                        + " fireReq=" + session.FireRequestsAccepted + "/" + session.FireRequestsRejected + " shots=" + shots + proxy);
+                        + " fireReq=" + session.FireRequestsAccepted + "/" + session.FireRequestsRejected + " shots=" + shots + proxy + camInfo);
                 }
                 yield return null;
             }

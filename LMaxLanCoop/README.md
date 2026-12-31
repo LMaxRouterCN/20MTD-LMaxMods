@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的 2 人合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.2.0）。
+《20 Minutes Till Dawn》的 2 人合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.3.0）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持局域网直连或直连 IP（UDP）。
 
@@ -11,8 +11,9 @@
 1. 两台电脑都安装本模组（把 `LMaxLanCoop.dll` 放进各自游戏目录的 `BepInEx/plugins/`）。
 2. 两边都进入一局常规战斗。
 3. 主机按 **F8** 建房（开始监听 UDP 端口，默认 `47820`）。
-4. 客户端先确认 `BepInEx/config/com.lmaxrouter.mtd.lancoop.cfg` 里的 `Network.ConnectAddress` 是主机的局域网 IP（或公网直连 IP），然后按 **F9** 加入。
+4. 客户端先确认 `BepInEx/config/com.lmaxrouter.mtd.lancoop.cfg` 里的 `Network.ConnectAddress` 是主机的局域网 IP（或公网直连 IP），然后按 **F9** 加入。**主机开战后再按 F9 属于中途加入**：客户端会继承主机当前对局时间、等级经验与已选词条（按主机 build 补建）。
 5. 左上角会出现深色联机状态面板，显示角色、阶段、对端/延迟/快照计数以及当前快捷键提示。**F10** 随时断开。
+6. 客户端与主机失联（网络抖动/主机短暂超时）时：主机继续本局并回到监听状态等待重连；客户端在 `Network.ReconnectTimeout` 秒内自动重试握手，重连成功后继续同一局。主机按 F10 或离开战斗才会真正结束会话。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -30,14 +31,17 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-ip=192.168.1.10
 - **伤害与死亡**：主机给客户端代理做受击判定（1 秒无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth` 并触发受击反馈。任一玩家死亡或通关时广播 `RunEnded`，双方一起进入结算。
 - **经验与升级**：主机拾取经验球（`XPPickup`）后把经验值可靠转发给客户端，客户端走原版 `PlayerXP.GainXP` 触发自己的升级选择；任一方打开升级弹窗时暂停状态双向同步，两边都选完才恢复。
 - **暂停**：只有菜单级暂停（升级弹窗、暂停菜单等）联网同步；原版 `Pause(float)` 的受击顿帧/变形定格（`Minipause`）仍是本地手感，不同步。
+- **共享动态镜头**：`CoopSharedCamera` 在 `LateUpdate` 把 `CameraRig` 世界锚点移到两名玩家中点，并按间距自适应放大 `orthographicSize`（上限 `Camera.SharedCameraMaxZoom`）；两玩家分开过远时临时停用 `PixelPerfectCamera` 避免它重算尺寸；单人/断线/会话结束时恢复原版镜头。
+- **中途加入与追赶**：主机 `HandleHello` 只要在 `Listening` 阶段就接受新客户端；握手后补发 `SyncState` 可靠消息，携带主机等级、经验与 `_equippedPerks` 词条名；首次加入的客户端直接补齐等级经验（只刷 HUD，不触发升级弹窗轰炸）并按资源名重放主机已选词条。
+- **断线重连**：主机 6 秒收不到包或收到 `Goodbye` 时不结束本局，而是销毁客户端代理、清掉对端带来的暂停并 `ClearRemoteKeepSocket()` 回到 `Listening`；客户端失联后保留本地世界与 UDP Socket，重置可靠层并在窗口期内重发 `Hello`；重连后重建主机头像并继续同一局（已选词条不重复叠加）。
 - **可靠传输**：UDP 传输层对可靠消息做递增序号 + ack/120ms 重发 + 按序去重重排，避免 ack 丢失后的重发重复触发经验、开火等事件；状态快照走带序号的分片快照，只组装最新完整帧。
+- **全枪型弹体池解析**：插件在 `TitleScreen`（标题界面）扫描 `GunMenu` 已加载的全部 `GunData` 缓存全枪型弹体目录（静态引用跨场景保活），战斗场景里再合并当前已加载 `GunData` 与 `Resources.LoadAll`；主机没选客户端那把枪时也能按 tag 可靠建池，不回退到主机自己的子弹外观。
 
 ## 已知限制 / 尚未覆盖
 
-- 仅支持 2 人、常规模式 MVP；不支持观战、中途加入、断线重连（重开需双方重新按 F8/F9）。
-- 每个玩家本地镜头各自跟随自己的角色（共享动态镜头尚未实现）。
-- 客户端本地世界只抑制原版 `HordeSpawner` / `BossSpawner`；若主机或客户端还装了其它自定义刷怪模组，客户端本地仍可能出现其生成的敌人（建议联机时使用干净的原版 + 本模组环境）。
-- 客户端与主机选不同枪械的分支已实现（按枪名找子弹池 / 临时建池），但尚未做全枪型实机回归。
+- 仅支持 2 人；不支持观战、主机迁房或 3 人以上。
+- 客户端本地世界只抑制原版 `HordeSpawner` / `BossSpawner`；若主机或客户端还装了其它自定义刷怪模组，客户端本地仍可能出现其生成的怪物（建议联机时使用干净的原版 + 本模组环境）。
+- 中途加入追赶会复制主机的已选词条与等级经验，但不会复制主机枪械进化/当前枪型，客户端仍使用自己在开局选择的枪。
 - 通关结算、长时间对局只做过自动化初步验证；真实双机跨设备（防火墙、局域网发现）需要手动实测。
 
 ## 配置
@@ -50,6 +54,11 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-ip=192.168.1.10
 | `Network` | `ConnectAddress` | 127.0.0.1 | 客户端要连接的主机 IP 或局域网地址 |
 | `Network` | `SnapshotRate` | 15 | 主机每秒发送状态快照次数（5～60） |
 | `Network` | `InputRate` | 20 | 客户端每秒上传输入次数（5～60） |
+| `Network` | `AutoReconnect` | true | 客户端失联后是否在同一局内自动重连 |
+| `Network` | `ReconnectTimeout` | 15 | 客户端自动重连最长尝试窗口（秒，3～120） |
+| `Camera` | `SharedCamera` | true | 联机时镜头跟随两名玩家中点并按距离拉远；关闭则保持原版单人镜头 |
+| `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头在两人外围预留的世界单位边距（0～10） |
+| `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头相对原版 `orthographicSize` 的最大放大倍数（1～4） |
 | `UI` | `ShowHud` | true | 是否显示左上角联机状态面板与按键提示 |
 
 命令行覆盖：`--lmaxmp-port=`、`--lmaxmp-ip=`、`--lmaxmp-auto=host|client`（最后一个是隐藏的自动化测试入口，正常游玩不用管）。
@@ -58,10 +67,11 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-ip=192.168.1.10
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.2.0）、配置绑定、F8/F9/F10 的 IMGUI 状态面板、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.3.0）、配置绑定、标题界面全枪型目录抓取、F8/F9/F10 的 IMGUI 状态面板、隐藏自动测试脚本 `AutoTestPilot` |
+| `CoopSharedCamera.cs` | 共享动态镜头：`LateUpdate` 移动 `CameraRig` 锚点到两人中点、自适应缩放并协调 `PixelPerfectCamera` |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`（静态方法，仅暴露 BCL 集合类型），供 `LMaxAutoGame` 可选反射接入 |
 | `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧 |
-| `CoopSession.cs` | 联机会话核心状态机：`CoopRole None/Host/Client`、`CoopPhase Idle/Listening/Connecting/Active/Failed`；握手、15Hz 快照发送/应用、20Hz 输入上报、开火请求、共享 XP、结算广播、超时清理 |
+| `CoopSession.cs` | 联机会话核心状态机：`CoopRole None/Host/Client`、`CoopPhase Idle/Listening/Connecting/Active/Failed`；握手、中途加入 SyncState 追赶、断线自动重连、15Hz 快照发送/应用、20Hz 输入上报、开火请求、共享 XP、结算广播、全枪型弹体池解析 |
 | `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据，不实例化预制体脚本）、木偶池 `PuppetPool`、平滑插值组件 `NetPuppet` |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、复制碰撞体/刚体与 `CoopProxyHurtbox` 受击盒 |
 | `CoopPatches.cs` | Harmony 补丁与 `CoopPause` 暂停闸门（开火拦截、客户端跳过本地刷怪/计时/碰撞、死亡与通关广播、XP 转发、主机 `AIController.FixedUpdate` 替换目标选择、暂停同步等） |
@@ -84,7 +94,7 @@ python 'LMaxLanCoop\tools\hidden_desktop_launch.py' 'D:\Documents\game\LMaxLanCo
 python 'LMaxLanCoop\tools\hidden_desktop_launch.py' 'D:\Documents\game\LMaxLanCoopTest\Client\MinutesTillDawn.exe' 'D:\Documents\game\LMaxLanCoopTest\Client' 'LMaxCoopClientDesk' '--lmaxmp-auto=client' '--lmaxmp-auto-keepalive' '--lmaxmp-ip=127.0.0.1' '--lmaxmp-port=47909'
 ```
 
-`AutoTestPilot` 会自动进战斗、建房/加入、两端分别走到不同位置并持续开火，`--lmaxmp-auto-keepalive` 还会把主机玩家血量拉高并自动跳过双方的升级弹窗，用来验证输入同步、代理位置/血量、开火请求与升级暂停同步。日志在各自 `BepInEx/LogOutput.log` 中以 `[AutoTest]` / `[LMaxLanCoop]` 开头，约 45 秒后自动退出。
+`AutoTestPilot` 会自动进战斗、建房/加入、两端分别走到不同位置并持续开火，`--lmaxmp-auto-keepalive` 还会把主机玩家血量拉高并自动跳过双方的升级弹窗，用来验证输入同步、代理位置/血量、开火请求与升级暂停同步。额外隐藏测试参数：客户端加 `--lmaxmp-auto-reconnect` 会在第 6 秒模拟断网 7 秒验证主机回监听+自动重连；客户端加 `--lmaxmp-auto-far` 会走到远处验证共享镜头缩放；`--lmaxmp-auto-viamenu` 会先经 `TitleScreen` 再进战斗以验证全枪型弹体目录抓取（日志输出 `gunPools=ok/total`）。日志在各自 `BepInEx/LogOutput.log` 中以 `[AutoTest]` / `[LMaxLanCoop]` 开头，约 40 秒后自动退出。
 
 ## 实现原理简述
 

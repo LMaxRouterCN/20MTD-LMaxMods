@@ -30,6 +30,22 @@ namespace LMaxLanCoop
             MiniPauseActive = false;
         }
 
+        // 对端掉线/离开时清掉它带来的暂停：如果当前暂停只是对端造成的，就立即恢复主机自己的游戏。
+        public static void OnPeerLost()
+        {
+            PeerPaused = false;
+            PauseController pc = PauseController.SharedInstance;
+            if (pc != null && PauseController.isPaused && !LocalPaused)
+            {
+                ApplyingRemote = true;
+                try { pc.UnPause(); } finally { ApplyingRemote = false; }
+            }
+            LocalPaused = PauseController.isPaused;
+            ApplyingRemote = false;
+            MiniPauseArmed = false;
+            MiniPauseActive = false;
+        }
+
         public static bool PrefixPause()
         {
             CoopSession s = CoopSession.Instance;

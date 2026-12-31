@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using flanne;
 using flanne.Core;
+using flanne.PerkSystem;
 using flanne.Player;
 using HarmonyLib;
 using UnityEngine;
@@ -19,7 +21,7 @@ namespace LMaxLanCoop
     // 客户端：保留自己的本地玩家与 UI，但关闭本地刷怪、用主机快照的木偶替换整个世界。
     internal sealed class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 1;
+        public const int ProtocolVersion = 2;
 
         public static CoopSession Instance;
 
@@ -75,6 +77,52 @@ namespace LMaxLanCoop
         private Vector2 _helloAim = Vector2.right;
         private int _helloHp, _helloMaxHp, _helloMaxShp, _helloShp;
         private string _helloGunTag = "unknown";
+
+        // 客户端自动重连：保留同一局战斗与本地 Socket，只重置协议层并在窗口期内重发 Hello。
+        private bool _autoReconnecting;
+        private float _reconnectDeadline;
+        private bool _hasJoinedEver;
+        private bool _applyHostPerksOnNextSync;
+        // 仅测试用：模拟客户端网络中断到指定时间（期间不轮询也不发包），用于验证主机超时回监听与客户端自动重连。
+        private float _simulatedOfflineUntil;
+
+        // 主机已加载 GunData → 弹体 prefab 的索引（懒构建），用于全枪型弹体池解析。
+        private Dictionary<string, GameObject> _gunBulletIndex;
+        private bool _gunBulletIndexBuilt;
+        // 在主菜单阶段抓取的全部枪械弹体目录：静态引用既能跨场景保留资源，也避免战斗场景只加载了当前枪的数据。
+        private static readonly Dictionary<string, GameObject> s_gunBulletCatalog = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+        private static int s_gunCatalogLoggedCount;
+
+        // 在标题界面（TitleScreen）GunMenu 已把全部 GunData 加载进内存，一次扫描即可缓存全枪型弹体目录；静态引用保持资源不被卸载。
+        public static void CaptureGunCatalog()
+        {
+            try
+            {
+                GunData[] all = Resources.FindObjectsOfTypeAll<GunData>();
+                int before = s_gunBulletCatalog.Count;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    GunData gd = all[i];
+                    if (gd == null || gd.bullet == null) continue;
+                    string tag = gd.bullet.name;
+                    if (!string.IsNullOrEmpty(tag) && !s_gunBulletCatalog.ContainsKey(tag)) s_gunBulletCatalog[tag] = gd.bullet;
+                }
+                if (s_gunBulletCatalog.Count != before && s_gunBulletCatalog.Count != s_gunCatalogLoggedCount)
+                {
+                    s_gunCatalogLoggedCount = s_gunBulletCatalog.Count;
+                    LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] captured gun bullet catalog size=" + s_gunCatalogLoggedCount);
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] capture gun catalog failed: " + ex.Message);
+            }
+        }
+
+        private static readonly FieldInfo PlayerXpField = typeof(PlayerXP).GetField("xp", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly PropertyInfo PlayerXpToLevelProp = typeof(PlayerXP).GetProperty("xpToLevel", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly PropertyInfo PlayerLevelProp = typeof(PlayerXP).GetProperty("level", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static readonly FieldInfo EquippedPerksField = typeof(PlayerPerks).GetField("_equippedPerks", BindingFlags.Instance | BindingFlags.NonPublic);
 
         // 供 HUD 读取的统计
         public int LastEnemyCount { get; private set; }
@@ -233,6 +281,13 @@ namespace LMaxLanCoop
             _helloAim = Vector2.right;
             _helloHp = _helloMaxHp = _helloMaxShp = _helloShp = 0;
             _helloGunTag = "unknown";
+            _autoReconnecting = false;
+            _reconnectDeadline = 0f;
+            _hasJoinedEver = false;
+            _applyHostPerksOnNextSync = false;
+            _simulatedOfflineUntil = 0f;
+            _gunBulletIndex = null;
+            _gunBulletIndexBuilt = false;
             LastEnemyCount = 0;
             LastBulletCount = 0;
             LastSnapshotBytes = 0;
@@ -250,8 +305,107 @@ namespace LMaxLanCoop
             CleanupSessionObjects();
             _role = CoopRole.None;
             _phase = CoopPhase.Idle;
+            _autoReconnecting = false;
             _statusText = "已断开: " + reason;
             CoopPause.ResetForSession();
+        }
+
+        // 主机对端断线：保留战斗与 UDP 端口，只清理客户端代理体和协议状态，回到 Listening 等待任意客户端重新加入。
+        private void ReturnHostToListening(string reason)
+        {
+            if (_role != CoopRole.Host) return;
+            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host lost client (" + reason + "), keep listening for reconnect on UDP " + _port);
+            if (_remoteAvatar != null)
+            {
+                Destroy(_remoteAvatar.gameObject);
+                _remoteAvatar = null;
+            }
+            _hasHello = false;
+            CoopPause.OnPeerLost();
+            _peer.ClearRemoteKeepSocket();
+            _peer.AllowRemoteAdopt = true;
+            _phase = CoopPhase.Listening;
+            _sessionStartAt = Time.unscaledTime;
+            _lastPeerPacketAt = _sessionStartAt;
+            _nextSnapshotAt = 0f;
+            _runEndedSent = false;
+            _statusText = "客户端已断开，主机继续战斗并等待重连（UDP " + _port + "）";
+        }
+
+        // 客户端失联：不结束本局战斗，重置协议层后在窗口期内持续重发 Hello，等待主机 Welcome。
+        private void BeginClientAutoReconnect(float now, string reason)
+        {
+            if (_role != CoopRole.Client) return;
+            _autoReconnecting = true;
+            _reconnectDeadline = now + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout);
+            _sessionStartAt = now;
+            _lastPeerPacketAt = now;
+            _nextHelloAt = 0f;
+            _phase = CoopPhase.Connecting;
+            _peer.ResetProtocolState();
+            if (_remoteAvatar != null)
+            {
+                Destroy(_remoteAvatar.gameObject);
+                _remoteAvatar = null;
+            }
+            ReleaseAllPuppets();
+            _clientEndedApplied = false;
+            _statusText = "连接中断，正在自动重连...";
+            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client lost connection (" + reason + "), auto reconnect window="
+                + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout).ToString("F1") + "s");
+        }
+
+        // 单次 Hello 握手 5 秒无响应：重置可靠层序号后立刻开启下一轮握手，直到到达重连截止时间。
+        private void RestartClientReconnectAttempt(float now)
+        {
+            _peer.ResetProtocolState();
+            _sessionStartAt = now;
+            _nextHelloAt = 0f;
+            int left = Mathf.Max(0, Mathf.CeilToInt(_reconnectDeadline - now));
+            _statusText = "正在自动重连...（剩余 " + left + " 秒）";
+            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client reconnect attempt timed out, retrying (remaining " + left + "s)");
+        }
+
+        // 只读查询：共享相机在当前帧是否有两个可用的世界坐标锚点。
+        public bool TryGetSharedCameraPlayers(out Vector3 a, out Vector3 b)
+        {
+            a = Vector3.zero;
+            b = Vector3.zero;
+            if (!IsActive) return false;
+            PlayerController local = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
+            if (local == null || _remoteAvatar == null) return false;
+            a = local.transform.position;
+            b = _remoteAvatar.transform.position;
+            return true;
+        }
+
+        // 仅自动化测试：让客户端假装断网若干秒，用于覆盖主机超时回 Listening 与客户端自动重连全链路。
+        public void DebugSimulateClientNetworkDrop(float seconds)
+        {
+            if (!IsClientActive) return;
+            _simulatedOfflineUntil = Time.unscaledTime + Mathf.Max(0.5f, seconds);
+            _peer.BlockTraffic = true;
+            _statusText = "测试模拟断网 " + seconds.ToString("F1") + " 秒";
+            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client simulated network drop for " + seconds.ToString("F1") + "s");
+        }
+
+        // 仅自动化测试：遍历已加载/可加载的全部 GunData，验证每个弹体 tag 都能解析到可用的主机弹体池。
+        public string DebugVerifyAllGunPools()
+        {
+            EnsureGunBulletIndex();
+            ObjectPooler op = ObjectPooler.SharedInstance;
+            int total = 0;
+            int ok = 0;
+            string failed = "";
+            foreach (var kv in _gunBulletIndex)
+            {
+                total++;
+                bool hasPool = op != null && op.itemDictionary.TryGetValue(kv.Key, out ObjectPoolItem item)
+                    && item != null && item.objectToPool != null && item.objectToPool.GetComponent<Projectile>() != null;
+                if (hasPool || (kv.Value != null && kv.Value.GetComponent<Projectile>() != null)) ok++;
+                else failed += (failed.Length > 0 ? "," : "") + kv.Key;
+            }
+            return "gunPools=" + ok + "/" + total + (failed.Length > 0 ? " failed=" + failed : "");
         }
 
         private void CleanupSessionObjects()
@@ -302,6 +456,18 @@ namespace LMaxLanCoop
             }
             float now = Time.unscaledTime;
 
+            // 仅自动化测试用：模拟客户端断网窗口，窗口内不读包也不发包；结束后立即触发自动重连。
+            if (_simulatedOfflineUntil > 0f)
+            {
+                if (now < _simulatedOfflineUntil) return;
+                _simulatedOfflineUntil = 0f;
+                _peer.BlockTraffic = false;
+                if (_role == CoopRole.Client && _phase == CoopPhase.Active)
+                {
+                    BeginClientAutoReconnect(now, "测试模拟断网结束");
+                }
+            }
+
             // 1. 收取网络事件
             _events.Clear();
             _peer.Poll(_events);
@@ -330,6 +496,16 @@ namespace LMaxLanCoop
                 }
                 if (now - _sessionStartAt > 5f)
                 {
+                    if (_autoReconnecting && LanCoopPlugin.AutoReconnect && now < _reconnectDeadline)
+                    {
+                        RestartClientReconnectAttempt(now);
+                        return;
+                    }
+                    if (_autoReconnecting)
+                    {
+                        StopSession("重连超时：主机无响应（" + _connectIp + ":" + _port + "）");
+                        return;
+                    }
                     _phase = CoopPhase.Failed;
                     _lastError = "连接超时：主机无响应（" + _connectIp + ":" + _port + "）";
                     _statusText = _lastError;
@@ -361,6 +537,17 @@ namespace LMaxLanCoop
 
             if (now - _lastPeerPacketAt > 6f)
             {
+                if (_role == CoopRole.Host)
+                {
+                    // 主机不再直接结束整局：继续自己的战斗并保留 UDP 监听，客户端可重新 Hello 中途加入/重连。
+                    ReturnHostToListening("客户端超时（6 秒未收到数据）");
+                    return;
+                }
+                if (_role == CoopRole.Client && LanCoopPlugin.AutoReconnect)
+                {
+                    BeginClientAutoReconnect(now, "主机超时（6 秒未收到数据）");
+                    return;
+                }
                 StopSession("对端超时（6 秒未收到数据）");
                 return;
             }
@@ -445,6 +632,84 @@ namespace LMaxLanCoop
                 w.Write(ph != null ? ph.shp : 0);
                 return ms.ToArray();
             }
+        }
+
+        // 中途加入追赶：主机把自己的等级、经验与当前已选词条名列表发给客户端。
+        private byte[] BuildSyncStatePayload()
+        {
+            PlayerController p = _localPlayer != null ? _localPlayer : PlayerController.Instance;
+            PlayerXP xp = p != null ? p.GetComponentInChildren<PlayerXP>() : null;
+            int level = xp != null ? xp.level : 1;
+            float xpValue = 0f;
+            if (xp != null && PlayerXpField != null)
+            {
+                try { xpValue = (float)PlayerXpField.GetValue(xp); } catch { }
+            }
+            List<string> perkNames = CollectPerkNames(p != null ? p.playerPerks : null);
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(ProtocolVersion);
+                w.Write(level);
+                w.Write(xpValue);
+                w.Write(perkNames.Count);
+                for (int i = 0; i < perkNames.Count; i++) w.Write(perkNames[i] ?? string.Empty);
+                return ms.ToArray();
+            }
+        }
+
+        private static string NormalizeAssetName(string assetName)
+        {
+            if (string.IsNullOrEmpty(assetName)) return string.Empty;
+            string n = assetName;
+            int idx = n.IndexOf(" (Clone)", StringComparison.Ordinal);
+            if (idx >= 0) n = n.Substring(0, idx);
+            idx = n.IndexOf("(Clone)", StringComparison.Ordinal);
+            if (idx >= 0) n = n.Substring(0, idx);
+            return n.Trim();
+        }
+
+        private static List<string> CollectPerkNames(PlayerPerks perks)
+        {
+            List<string> names = new List<string>();
+            if (perks == null || EquippedPerksField == null) return names;
+            try
+            {
+                List<Powerup> equipped = EquippedPerksField.GetValue(perks) as List<Powerup>;
+                if (equipped != null)
+                {
+                    for (int i = 0; i < equipped.Count; i++)
+                    {
+                        Powerup pu = equipped[i];
+                        if (pu == null) continue;
+                        string n = NormalizeAssetName(pu.name);
+                        if (!string.IsNullOrEmpty(n)) names.Add(n);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] collect perks failed: " + ex.Message);
+            }
+            return names;
+        }
+
+        private static Powerup FindPowerupAsset(string normalizedName)
+        {
+            if (string.IsNullOrEmpty(normalizedName)) return null;
+            Powerup[] all = Resources.FindObjectsOfTypeAll<Powerup>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                Powerup pu = all[i];
+                if (pu != null && NormalizeAssetName(pu.name) == normalizedName) return pu;
+            }
+            Powerup[] loaded = Resources.LoadAll<Powerup>("");
+            for (int i = 0; i < loaded.Length; i++)
+            {
+                Powerup pu = loaded[i];
+                if (pu != null && NormalizeAssetName(pu.name) == normalizedName) return pu;
+            }
+            return null;
         }
 
         private byte[] BuildInputPayload()
@@ -637,10 +902,12 @@ namespace LMaxLanCoop
                     case MsgType.Input: if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleInput(payload); break;
                     case MsgType.Fire: if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleFire(payload); break;
                     case MsgType.Xp: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleXp(payload); break;
+                    case MsgType.SyncState: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleSyncState(payload); break;
                     case MsgType.Pause: CoopPause.HandleRemotePause(payload.Length > 0 && payload[0] != 0); break;
                     case MsgType.RunEnded: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleRunEnded(payload); break;
                     case MsgType.Goodbye:
-                        StopSession("对端离开了会话");
+                        if (_role == CoopRole.Host && _phase == CoopPhase.Active) ReturnHostToListening("客户端离开");
+                        else StopSession("对端离开了会话");
                         break;
                 }
             }
@@ -688,6 +955,10 @@ namespace LMaxLanCoop
                         CoopPause.ResetForSession();
                         _statusText = "已连接：客户端加入（枪池 " + _helloGunTag + "）";
                         LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host accepted client. pos=" + _helloPos.ToString("F2") + " hp=" + hp + "/" + maxHp + " gunPool=" + _helloGunTag);
+                        // 握手成功后紧接着补发主机进度/已知词条；可靠层保证它排在 Welcome 之后到达。
+                        _peer.SendReliable(MsgType.Welcome, BuildWelcomePayload());
+                        _peer.SendReliable(MsgType.SyncState, BuildSyncStatePayload());
+                        return;
                     }
                 }
                 _peer.SendReliable(MsgType.Welcome, BuildWelcomePayload());
@@ -727,6 +998,13 @@ namespace LMaxLanCoop
                 float timer = r.ReadSingle(), timeLimit = r.ReadSingle();
                 _hostHp = r.ReadInt32(); _hostMaxHp = r.ReadInt32(); _hostShp = r.ReadInt32();
 
+                bool firstJoin = !_hasJoinedEver;
+                bool wasReconnect = _autoReconnecting;
+                _hasJoinedEver = true;
+                _autoReconnecting = false;
+                _reconnectDeadline = 0f;
+                _applyHostPerksOnNextSync = firstJoin;
+                _clientEndedApplied = false;
                 _localPlayer = PlayerController.Instance;
                 _hostAvatarPos = new Vector3(x, y, 0f);
                 _hostAvatarFacing = facing;
@@ -743,8 +1021,67 @@ namespace LMaxLanCoop
                 }
 
                 PrepareClientWorld(timer, timeLimit);
-                _statusText = "已连接：客户端（主机 " + _connectIp + ":" + _port + "）";
-                LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client connected. hostPos=" + _hostAvatarPos.ToString("F2") + " timer=" + timer + " limit=" + timeLimit);
+                _statusText = wasReconnect
+                    ? "已重连：客户端（主机 " + _connectIp + ":" + _port + "）"
+                    : "已连接：客户端（主机 " + _connectIp + ":" + _port + "）";
+                LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client " + (wasReconnect ? "reconnected" : "connected")
+                    + ". hostPos=" + _hostAvatarPos.ToString("F2") + " timer=" + timer + " limit=" + timeLimit);
+            }
+        }
+
+        private void HandleSyncState(byte[] payload)
+        {
+            using (MemoryStream ms = new MemoryStream(payload))
+            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
+            {
+                int proto = r.ReadInt32();
+                if (proto != ProtocolVersion) return;
+                int hostLevel = r.ReadInt32();
+                float hostXp = r.ReadSingle();
+                int count = Mathf.Clamp(r.ReadInt32(), 0, 512);
+                List<string> names = new List<string>(count);
+                for (int i = 0; i < count; i++) names.Add(r.ReadString());
+
+                bool applyPerks = _applyHostPerksOnNextSync;
+                _applyHostPerksOnNextSync = false;
+
+                PlayerController p = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
+                if (p == null) return;
+                PlayerXP xp = p.GetComponentInChildren<PlayerXP>();
+                if (xp != null && PlayerLevelProp != null && PlayerXpField != null)
+                {
+                    float localXp = 0f;
+                    try { localXp = (float)PlayerXpField.GetValue(xp); } catch { }
+                    if (hostLevel > xp.level || (hostLevel == xp.level && hostXp > localXp + 0.01f))
+                    {
+                        // 只补齐等级/经验数值并通知 HUD 刷新；故意不触发 OnLevelChanged，避免中途加入者被弹窗轰炸。
+                        PlayerLevelProp.SetValue(xp, hostLevel, null);
+                        PlayerXpField.SetValue(xp, hostXp);
+                        float toNext = 0f;
+                        if (PlayerXpToLevelProp != null) toNext = (float)PlayerXpToLevelProp.GetValue(xp, null);
+                        if (xp.OnXPToLevelChanged != null) xp.OnXPToLevelChanged.Invoke(toNext);
+                        if (xp.OnXPChanged != null) xp.OnXPChanged.Invoke(hostXp);
+                        LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client caught up progress level=" + hostLevel + " xp=" + hostXp.ToString("F1"));
+                    }
+                }
+
+                if (!applyPerks || p.playerPerks == null) return;
+                int equipped = 0;
+                int missing = 0;
+                for (int i = 0; i < names.Count; i++)
+                {
+                    Powerup asset = FindPowerupAsset(names[i]);
+                    if (asset != null)
+                    {
+                        p.playerPerks.Equip(asset);
+                        equipped++;
+                    }
+                    else
+                    {
+                        missing++;
+                    }
+                }
+                LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client catch-up perks equipped=" + equipped + " missing=" + missing + " hostPerkCount=" + names.Count);
             }
         }
 
@@ -1023,6 +1360,41 @@ namespace LMaxLanCoop
             }
         }
 
+        // 懒构建全枪型弹体索引：优先已加载的 GunData，再用 Resources.LoadAll 补齐菜单未加载的资源。
+        private void EnsureGunBulletIndex()
+        {
+            if (_gunBulletIndexBuilt) return;
+            _gunBulletIndexBuilt = true;
+            _gunBulletIndex = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            try
+            {
+                // 主菜单阶段抓取的全量目录优先合并进来（即使战斗场景已卸载那些资源引用也仍被静态字典持有）。
+                foreach (var kv in s_gunBulletCatalog)
+                {
+                    if (kv.Value != null) _gunBulletIndex[kv.Key] = kv.Value;
+                }
+                AddGunDataToIndex(Resources.FindObjectsOfTypeAll<GunData>());
+                AddGunDataToIndex(Resources.LoadAll<GunData>(""));
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] build gun bullet index failed: " + ex.Message);
+            }
+        }
+
+        private void AddGunDataToIndex(GunData[] all)
+        {
+            if (all == null) return;
+            for (int i = 0; i < all.Length; i++)
+            {
+                GunData gd = all[i];
+                if (gd == null || gd.bullet == null) continue;
+                string tag = gd.bullet.name;
+                if (string.IsNullOrEmpty(tag)) continue;
+                if (!_gunBulletIndex.ContainsKey(tag)) _gunBulletIndex[tag] = gd.bullet;
+            }
+        }
+
         private string ResolveProjectilePoolTag(string tag)
         {
             ObjectPooler op = ObjectPooler.SharedInstance;
@@ -1032,20 +1404,15 @@ namespace LMaxLanCoop
             {
                 return tag;
             }
-            // 主机没选客户端那把枪时，本地没有对应弹体池：尝试从已加载的 GunData 里找同名的 projectile prefab 并建小池。
+            // 主机没选客户端那把枪时，本地没有对应弹体池：从全枪型 GunData 索引里找同名弹体 prefab 并建小池。
             try
             {
-                GunData[] all = Resources.FindObjectsOfTypeAll<GunData>();
-                for (int i = 0; i < all.Length; i++)
+                EnsureGunBulletIndex();
+                if (_gunBulletIndex.TryGetValue(tag, out GameObject bulletPrefab) && bulletPrefab != null)
                 {
-                    GunData gd = all[i];
-                    if (gd == null || gd.bullet == null) continue;
-                    if (gd.bullet.name == tag)
-                    {
-                        op.AddObject(tag, gd.bullet, 300, true);
-                        LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] registered client bullet pool '" + tag + "' from GunData");
-                        return tag;
-                    }
+                    op.AddObject(tag, bulletPrefab, 300, true);
+                    LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] registered client bullet pool '" + tag + "' from GunData");
+                    return tag;
                 }
             }
             catch (Exception ex)

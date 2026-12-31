@@ -16,6 +16,8 @@ namespace LMaxLanCoop
         Pause = 6,
         RunEnded = 7,
         Goodbye = 8,
+        // 主机在中途加入/重连握手后补发的进度与已选词条（等级、经验、主机当前 build）。
+        SyncState = 9,
     }
 
     internal struct NetEvent
@@ -64,6 +66,8 @@ namespace LMaxLanCoop
         private long _lastReceiveMs;
 
         public bool AllowRemoteAdopt;
+        // 仅测试模拟断网：为 true 时直接丢弃所有收发流量，模拟真实网络中断。
+        public bool BlockTraffic;
         public bool IsBound => _socket != null;
         public bool HasRemote => _remote != null;
         public IPEndPoint Remote => _remote;
@@ -158,6 +162,7 @@ namespace LMaxLanCoop
         private void RawSend(byte[] packet)
         {
             if (_socket == null || _remote == null) return;
+            if (BlockTraffic) return;
             try { _socket.SendTo(packet, _remote); }
             catch (SocketException) { }
             catch (ObjectDisposedException) { }
@@ -165,7 +170,7 @@ namespace LMaxLanCoop
 
         public void Poll(List<NetEvent> events)
         {
-            if (_socket == null || _disposed) return;
+            if (_socket == null || _disposed || BlockTraffic) return;
             long now = NowMs();
             while (true)
             {
@@ -353,13 +358,10 @@ namespace LMaxLanCoop
             return (uint)(buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24));
         }
 
-        // 重置为可再次 Bind 的干净状态（会话重启/重新建房时复用同一个 UdpPeer 实例）。
-        public void Reset()
+        // 只重置可靠层/快照分片层状态，保留已绑定的 Socket 与对端地址：
+        // 客户端断线重连时继续复用同一本地 UDP 端口，避免 Windows 下反复 Bind 失败。
+        public void ResetProtocolState()
         {
-            try { _socket?.Close(); } catch { }
-            _socket = null;
-            _disposed = false;
-            _remote = null;
             _pending.Clear();
             _assemblies.Clear();
             _lastDeliveredSnapshot = 0;
@@ -367,7 +369,25 @@ namespace LMaxLanCoop
             _recvNextReliableId = 1;
             _recvReliableBuffer.Clear();
             _lastReceiveMs = 0;
+        }
+
+        // 主机客户端掉线后保留 UDP 监听端口，但清空对端绑定和协议状态，允许下一个 Hello 重新 adopt。
+        public void ClearRemoteKeepSocket()
+        {
+            _remote = null;
+            ResetProtocolState();
+        }
+
+        // 重置为可再次 Bind 的干净状态（会话重启/重新建房时复用同一个 UdpPeer 实例）。
+        public void Reset()
+        {
+            try { _socket?.Close(); } catch { }
+            _socket = null;
+            _disposed = false;
+            _remote = null;
+            ResetProtocolState();
             AllowRemoteAdopt = false;
+            BlockTraffic = false;
         }
 
         public void Dispose()
