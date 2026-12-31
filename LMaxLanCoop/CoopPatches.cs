@@ -160,7 +160,11 @@ namespace LMaxLanCoop
                     __result = null;
                     return false;
                 }
-                if (s.TrySendClientFire(recipe, direction, position, damageMultiplier, isSecondary))
+                // 0.4.3：召唤物/技能（如 Hina 影分身、Dasher 鹿形态）也会走 Shooter→ProjectileFactory，
+                // 其 recipe.owner 是召唤物自身而非本地玩家；允许这类非玩家 owner 的弹体同样转发给主机权威生成。
+                PlayerController local = PlayerController.Instance;
+                bool playerOwned = local != null && recipe.owner == local.gameObject;
+                if (s.TrySendClientFireInternal(recipe, direction, position, damageMultiplier, isSecondary, playerOwned))
                 {
                     __result = null;
                     return false;
@@ -476,7 +480,93 @@ namespace LMaxLanCoop
         private static void Postfix(string tag, GameObject __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnLocalPoolObjectAcquired(tag, __result);
+            if (s == null || __result == null) return;
+            s.OnLocalPoolObjectAcquired(tag, __result);
+            // 0.4.3：同时观察房客本地技能直接生成的池化弹体（下一帧读取最终参数后转发给主机）
+            s.OnLocalPoolObjectAcquiredForSkill(tag, __result);
+        }
+    }
+
+    // 0.4.3：房客附近的怪物莫名消失根因——每个玩家角色下都有原版 DespawnRange 触发器，
+    // 怪物离开主机玩家的 DespawnRange 就会被 SetActive(false) 并随即从快照消失。
+    // 联机对局期间禁用原版脱屏销毁盒，怪物只由主机血量/淘汰逻辑处理。
+    [HarmonyPatch(typeof(flanne.UI.DespawnRange), "OnCollisionExit2D")]
+    internal static class DespawnRange_OnCollisionExit2D_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !(s.IsHostActive || s.IsClientBattle);
+        }
+    }
+
+    // 0.4.3：联机期间禁用原版“离开镜头就关闭”逻辑（主要保护远处的敌方弹体/房客本地特效对象，避免脱屏消失）。
+    [HarmonyPatch(typeof(DisableOnInvisible), "OnBecameInvisible")]
+    internal static class DisableOnInvisible_OnBecameInvisible_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !(s.IsHostActive || s.IsClientBattle);
+        }
+    }
+
+    // 0.4.3：倒地禁枪：本地玩家倒地期间 Gun.Update 整体跳过（不再读输入/开火/播枪口动画），
+    // StartShooting/StopShooting 也拦掉，避免输入状态机在倒地时仍触发开火协程。
+    [HarmonyPatch(typeof(Gun), "Update")]
+    internal static class Gun_Update_Patch
+    {
+        private static bool Prefix()
+        {
+            return !CoopSession.IsLocalPlayerDownedForGun();
+        }
+    }
+
+    [HarmonyPatch(typeof(Gun), "StartShooting")]
+    internal static class Gun_StartShooting_Patch
+    {
+        private static bool Prefix()
+        {
+            return !CoopSession.IsLocalPlayerDownedForGun();
+        }
+    }
+
+    [HarmonyPatch(typeof(Gun), "StopShooting")]
+    internal static class Gun_StopShooting_Patch
+    {
+        private static bool Prefix()
+        {
+            return !CoopSession.IsLocalPlayerDownedForGun();
+        }
+    }
+
+    // 0.4.3：任何以本地玩家为 owner 的枪械/技能 Shooter.Shoot 在倒地期间直接跳过（不生成弹体也不播枪口特效）。
+    [HarmonyPatch(typeof(Shooter), "Shoot")]
+    internal static class Shooter_Shoot_Patch
+    {
+        private static bool Prefix(ProjectileRecipe recipe)
+        {
+            if (recipe == null) return true;
+            if (!CoopSession.IsLocalPlayerDownedForGun()) return true;
+            PlayerController local = PlayerController.Instance;
+            if (local == null || recipe.owner != local.gameObject) return true;
+            return false;
+        }
+    }
+
+    // 0.4.3：暂停菜单“放弃”在联机对局中接管：
+    // 原版会先切 CombatState 再 AutoKill，客户端因此播放死亡动画后透明；
+    // 联动会话改为房主结束整局 / 房客离开对局回选枪界面，完全不触碰原版 AutoKill。
+    [HarmonyPatch(typeof(PauseState), "OnGiveUp")]
+    internal static class PauseState_OnGiveUp_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.TryHandlePauseGiveUp();
         }
     }
 

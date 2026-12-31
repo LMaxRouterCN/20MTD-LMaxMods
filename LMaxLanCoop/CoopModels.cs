@@ -108,4 +108,17 @@ namespace LMaxLanCoop
         public string Name = "";
         public bool IsLocal;
     }
+
+    /// <summary>
+    /// 0.4.3：队友出屏时屏幕边缘圆形头像标记的数据。
+    /// 主机从成员/代理体收集，客户端从快照玩家与客户端代理体收集；WorldPos 为瞄准的身体位置。
+    /// </summary>
+    internal struct TeammateMarkerInfo
+    {
+        public uint PlayerId;
+        public Vector3 WorldPos;
+        public string Name;
+        public string CharName;
+        public CoopLifeState LifeState;
+    }
 }

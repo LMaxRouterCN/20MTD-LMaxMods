@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机协议的消息类型（0.4.2 / 协议 v5；v5 快照附带敌人/弹体速度、可外推标志与预测弹道 (pid, shotId)）。
+    /// 联机协议的消息类型（0.4.3 / 协议 v6；v6 新增房客技能效果桥：击退、伤害场）。
     /// 相比 0.3.0：支持大厅、多远端、独立属性、拾取归属、倒地救援与断线重连。
     /// </summary>
     public enum MsgType : byte
@@ -33,6 +33,9 @@ namespace LMaxLanCoop
         ReturnToLobby = 20,        // 主机 -> 客户端：结算后全员回房间（保留同一房间会话）
         ReturnToLobbyRequest = 21, // 客户端 -> 主机：结算界面点了“重玩”，请求房主带全员回房间
         FxEvent = 22,              // 双向：池化特效激活回放（主机广播给房客；房客本地触发的特效发给主机可见并转发给其他房客）
+        Knockback = 23,            // 主机 -> 客户端：房客代理体被怪物/敌方弹体击退（客户端本地对自身角色施加衰减冲量）
+        SkillField = 24,           // 客户端 -> 主机：房客本地持续伤害场（HarmfulOnContact 等）位置/半径/伤害，主机权威对敌人结算
+        SkillHit = 25,             // 客户端 -> 主机：房客本地召唤武器（魔剑/乌鸦等 WeaponSummon）碰撞到木偶时上报伤害与击退，主机权威结算
     }
 
     /// <summary>传输层向上交付的一个事件。</summary>

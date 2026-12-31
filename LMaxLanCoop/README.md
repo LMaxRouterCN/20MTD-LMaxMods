@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.2，联机协议 v5）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.3，联机协议 v6）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -25,7 +25,14 @@
    - 房主点击“退出/离开战斗”会立即结束整局，所有房客一起收到对局结束。
    - 房客主动退出或离开战斗会留下没有救援条的尸体；房客掉线则保留离线尸体并等待重连，超时未回到主机侧会变成离线灰尸体。
    - 房客断线/主动退出后，用同一个 `playerId` 重连或重新加入，会在原地以退出前的状态（等级、经验、血量、武器、已选词条）复活。
-6. 战斗内左下角显示紧凑联机状态面板（角色、阶段、人数、快照计数等），不再遮挡左上角心/弹药 HUD；中央和尸体头顶显示倒地/救援条；**F10** 手动退出：房主退出立即结束整局，房客退出变成无救援条尸体。
+6. 战斗内左下角显示紧凑联机状态面板（角色、阶段、人数、快照计数等），不再遮挡左上角心/弹药 HUD；中央和尸体头顶显示倒地/救援条（“救援中 X%”抬高并加高避免裁切）；**F10** 手动退出：房主退出立即结束整局，房客退出变成无救援条尸体。
+7. 0.4.3 体验修复：
+   - 战斗名牌只给存活玩家显示；倒地玩家使用救援条显示，避免名字和“X 倒地”重叠。
+   - 队友出屏时在屏幕边缘对应方向显示圆形裁剪头像 + 玩家名（出屏越界自动贴边，倒地变灰），回到屏内即隐藏。
+   - 房客子弹木偶保留原版拖尾；房客拾取经验/红心不再瞬间结算，先飞向拾取者再结算（耗时 `PickupFlyDuration`）。
+   - 倒地期间禁止开枪、角色/枪械染灰，并隐藏守护/护盾/被动特效；被救起或复活后原样恢复。房客在暂停菜单点“放弃”会直接走离开流程回选枪界面，不再播放死亡动画后透明。
+   - 房客击退怪物：开火请求携带原枪械击退参数由主机权威结算；怪物击中房客时主机上报击退方向，客户端本地以衰减冲量表现（`EnemyKnockbackForce` / `KnockbackDamping`）。
+   - 房客角色技能桥：伤害场（`HarmfulOnContact`）、召唤/技能弹体（`Projectile` 及召唤物走 `ProjectileFactory`）、召唤武器碰撞（`WeaponSummon`，如卡坦娜魔剑、瑞文乌鸦）会由房客上报、主机对真实敌人权威结算伤害与击退。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -42,7 +49,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - **延迟优化（0.4.2 / 协议 v5）**：①客户端开火时，除原版本地的 Attack 动画、枪口闪光和枪声外，立即生成一条纯视觉预测弹道（幽灵弹）；开火请求携带 `(发起玩家 pid, shotId)`，主机权威弹体随快照回传同一组标识，本机快照按此接管预测木偶并平滑纠正，不会出现“幽灵弹 + 权威弹”双影，也不会误接管其他房客的弹体（其他玩家的弹体只按普通快照木偶显示）；主机未回匹配弹体时预测弹道在 `LocalFirePredictionTimeoutMs` 后回收。②怪物和弹体在快照间按主机速度外推显示位置，减少 15Hz 快照插值带来的画面延迟；伤害、命中与击杀判定始终只在主机执行，客户端预测不参与任何碰撞/伤害计算。
 - **特效同步（0.4.1）**：`ObjectPooler.GetPooledObject` 后置补丁观察新激活的池对象，筛掉怪物/弹体/拾取物等玩法对象后，把位置、缩放、旋转、TMP 文本（伤害数字/闪避）、翻转与存活时间打包为 `FxEvent` 发给其他玩家；接收端用纯视觉克隆池回放（剥离碰撞、物理、音频和业务脚本，只保留渲染/粒子/`SpriteFX`/`WorldTextPopup`）。主机广播给所有房客，房客本地触发的特效也上报主机回放并转发给其他房客。
 - **伤害与倒地救援**：主机给客户端代理做受击判定（无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth`。血量归零转倒地，队友站到尸体上按 `ReviveSeconds` 充满救援条后复活为 1 血、掉 `DropLevelsOnRevive` 级并清空升级（`CoopUpgradeReset`）。
-- **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。
+- **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。0.4.3 起拾取物被认领后先在本地平滑飞向拾取者，到达后才发奖励并隐藏，保留原版吸附动画。
+- **技能桥（0.4.3 / 协议 v6）**：新增可靠消息 `Knockback(23)`、`SkillField(24)`、`SkillHit(25)`。房客本地 `HarmfulOnContact` 伤害场每 `SkillFieldSendInterval` 上报一次由主机按半径/进入集合结算；房客本地生成的技能 `Projectile` 与召唤物走 `ProjectileFactory` 的弹体按主机的弹体池生成并同步；`WeaponSummon` 召唤武器（魔剑、乌鸦等）由房客检测贴近木偶后上报 `SkillHit`，主机按 netId/位置找真实敌人结算伤害与击退。
 - **每人独立成长**：每个房客的等级、经验、血量、武器、人物由自己的客户端维护，主机只同步对应代理体的血量/位置与拾取结果；任一方打开升级弹窗时只暂停各自选择，暂停状态双向同步，所有人选完才恢复。
 - **各自镜头**：0.4.0 起已停用 `CoopSharedCamera` 共享动态镜头，每个玩家各自跟随自己的本地角色视角；`CoopSharedCamera.cs` 仅保留历史实现。
 - **断线重连与房客退出**：房客失联后主机保留其离线尸体等待重连（`PeerTimeout` 秒超时后变灰尸体记录）；房客主动退出/离开战斗立即留下无救援条尸体；同 `playerId` 回来时按保存的上局记录原地恢复状态并重建代理体。
@@ -54,6 +62,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - 多人游戏大厅 UI 与对局规则参考原版 `TitleScreen` 美术（字体、按钮、配色、面板框），不同分辨率下按原版 800×450 参考画布自适应。
 - 合成无尽地图（无尽 + 神庙/南瓜乐园）只运行原版无尽循环，不触发 `LMaxMonstersAndSpawning` 的自定义无尽刷怪（该模组只认森林底图）。
 - 复活时的掉级与清空升级覆盖 `_equippedPerks` 词条；枪械进化/玩家根组件类升级是否完全清除仍待实测确认。
+- 房客技能桥覆盖 `HarmfulOnContact` 伤害场、`Projectile`（含召唤物走 `ProjectileFactory`）与 `WeaponSummon`（魔剑已实测、乌鸦等同类召唤武器走同一桥）；依赖主机命中/击杀事件触发的被动（如 Spark 的 `ThunderOnHit`、Lilith 的 `SummonOnEnemyDeath`）以及既非 `Projectile` 也非 `WeaponSummon` 的独立召唤物尚未做完整同步，后续如需可继续补事件桥。
+- “房客倒地时隐藏守护/护盾特效”采用递归压制本地玩家根下除身体/枪械/相机/迷雾/拾取范围外的渲染器（不销毁脚本，复活/起身原样恢复）；若后续新增的特殊特效不在玩家根层级内（以独立根对象形式挂在世界），需要额外纳入隐藏名单。
 - 真实跨设备双机（不同电脑、防火墙、局域网发现）与多人（3 人以上）仍需手动实测；目前自动化只验证了单机双开的完整流程。
 - 中途加入/重连恢复到“退出前状态”依赖主机侧保存的成员记录（`HasSavedRecord`）；主机重启或房间重建后记录不再保留。
 
@@ -80,7 +90,11 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `Gameplay` | `ReviveRadius` | 1.4 | 救援判定的最大距离（0.3～10） |
 | `Gameplay` | `PickupRadius` | 1.3 | 主机结算拾取物归属的拾取半径（0.3～10） |
 | `Gameplay` | `PickupScanInterval` | 0.25 | 主机扫描场上拾取物的间隔秒数（0.05～2） |
+| `Gameplay` | `PickupFlyDuration` | 0.3 | 拾取物被认领后飞向拾取者的动画时长（秒，0.05～1） |
 | `Gameplay` | `DropLevelsOnRevive` | 5 | 被救起时掉落的等级数（0～99） |
+| `Gameplay` | `EnemyKnockbackForce` | 5 | 怪物击中房客时给房客的击退初速度（0.1～30；仅在原版命中无击退来源时兜底） |
+| `Gameplay` | `KnockbackDamping` | 16 | 房客本地击退速度的指数衰减系数（1～60） |
+| `Gameplay` | `SkillFieldSendInterval` | 0.1 | 房客上报技能伤害场（HarmfulOnContact）的间隔秒数（0.03～1） |
 | `Camera` | `SharedCamera` | false | 已停用：0.4.0 起每个玩家始终使用自己的原版镜头，配置项仅为兼容旧文件保留 |
 | `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头历史实现的世界单位边距（已停用） |
 | `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头历史实现的最大放大倍数（已停用） |
@@ -92,15 +106,19 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.2）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.3）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
 | `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录 |
-| `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属、房主退出结束、房客退出/重连 |
-| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v5 沿用） |
+| `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属与飞行结算、房主退出结束、房客退出/重连 |
+| `CoopSession.Skills.cs` | 0.4.3 房客技能桥（伤害场/技能弹体/WeaponSummon 命中）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集 |
+| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v5/v6 沿用） |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收 |
-| `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收 |
+| `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收；0.4.3 加入敌人击退速度读取 |
+| `CoopEdgeMarkersUi.cs` | 0.4.3 队友出屏边缘标记：ScreenSpaceOverlay Canvas + 运行时圆盘 Sprite 的圆形裁剪头像 + 名字 |
+| `CoopDownedVisual.cs` | 0.4.3 本地玩家倒地视觉：身体/枪械染灰，递归压制守护/护盾/被动特效渲染器，复活/起身原样恢复 |
+| `CoopLocalKnockback.cs` | 0.4.3 房客本地被怪物击退的衰减冲量位移组件 |
 | `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |

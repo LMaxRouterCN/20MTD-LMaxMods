@@ -20,7 +20,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.4.2";
+        public const string PluginVersion = "0.4.3";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -47,6 +47,13 @@ namespace LMaxLanCoop
         internal static float PickupRadius = 1.3f;
         internal static float PickupScanInterval = 0.25f;
         internal static int DropLevelsOnRevive = 5;
+        // 0.4.3：拾取物被认领后飞向拾取者并播放原版吸附动画的时长（秒）
+        internal static float PickupFlyDuration = 0.3f;
+        // 0.4.3：房客被怪物近身命中时的击退力度与速度指数衰减系数（世界单位/秒、1/秒）
+        internal static float EnemyKnockbackForce = 5f;
+        internal static float KnockbackDamping = 16f;
+        // 0.4.3：客户端技能伤害场（HarmfulOnContact）向主机上报的间隔（秒）
+        internal static float SkillFieldSendInterval = 0.1f;
         internal static string AutoRole = null;       // "host" / "client" 来自命令行，用于隔离桌面的自动化测试
         internal static int AutoLobbyMode = 0;        // 自动测试房主默认模式：0 标准 / 1 快速 / 2 无尽
         internal static int AutoLobbyMap = 0;         // 自动测试房主默认地图：0 森林 / 1 神庙 / 2 南瓜地
@@ -99,6 +106,10 @@ namespace LMaxLanCoop
             ConfigEntry<float> reviveRadiusCfg = Config.Bind("Gameplay", "ReviveRadius", 1.4f, "触发救援判定时队友与尸体的最大距离。");
             ConfigEntry<float> pickupRadiusCfg = Config.Bind("Gameplay", "PickupRadius", 1.3f, "主机统一结算拾取物归属的拾取半径。");
             ConfigEntry<float> pickupScanCfg = Config.Bind("Gameplay", "PickupScanInterval", 0.25f, "主机扫描场上拾取物的间隔秒数。");
+            ConfigEntry<float> pickupFlyCfg = Config.Bind("Gameplay", "PickupFlyDuration", 0.3f, "拾取物被认领后飞向拾取者的动画时长（秒），到达后才结算奖励。");
+            ConfigEntry<float> enemyKbForceCfg = Config.Bind("Gameplay", "EnemyKnockbackForce", 5f, "房客代理体被怪物近身命中时的击退初速度（世界单位/秒）。");
+            ConfigEntry<float> kbDampingCfg = Config.Bind("Gameplay", "KnockbackDamping", 16f, "房客被击退速度的指数衰减系数（1/秒，越大停得越快）。");
+            ConfigEntry<float> skillFieldIntervalCfg = Config.Bind("Gameplay", "SkillFieldSendInterval", 0.1f, "房客本地持续伤害场（HarmfulOnContact）上报主机的间隔秒数。");
             ConfigEntry<int> dropLevelsCfg = Config.Bind("Gameplay", "DropLevelsOnRevive", 5, "被队友救起时掉落的等级数（同时清空升级）。");
             ConfigEntry<bool> extrapCfg = Config.Bind("Latency", "ExtrapolationEnabled", true, "主机快照附带速度，客户端在两帧快照之间按速度预测位置以降低显示延迟；关闭后只做位置平滑。");
             ConfigEntry<int> enemyExtrapCfg = Config.Bind("Latency", "EnemyExtrapolationMs", 120, "怪物位置最多外推的毫秒数（0=不外推）；冻结/特殊蓄力中的怪物始终不外推。");
@@ -124,6 +135,10 @@ namespace LMaxLanCoop
             ReviveRadius = Mathf.Clamp(reviveRadiusCfg.Value, 0.3f, 10f);
             PickupRadius = Mathf.Clamp(pickupRadiusCfg.Value, 0.3f, 10f);
             PickupScanInterval = Mathf.Clamp(pickupScanCfg.Value, 0.05f, 2f);
+            PickupFlyDuration = Mathf.Clamp(pickupFlyCfg.Value, 0.05f, 2f);
+            EnemyKnockbackForce = Mathf.Clamp(enemyKbForceCfg.Value, 0f, 40f);
+            KnockbackDamping = Mathf.Clamp(kbDampingCfg.Value, 0.5f, 100f);
+            SkillFieldSendInterval = Mathf.Clamp(skillFieldIntervalCfg.Value, 0.03f, 1f);
             DropLevelsOnRevive = Mathf.Clamp(dropLevelsCfg.Value, 0, 99);
             ExtrapolationEnabled = extrapCfg.Value;
             EnemyExtrapolationMs = Mathf.Clamp(enemyExtrapCfg.Value, 0, 400);
@@ -234,6 +249,8 @@ namespace LMaxLanCoop
             DontDestroyOnLoad(uiGo);
             uiGo.AddComponent<CoopUi>();
             uiGo.AddComponent<CoopLobbyUi>();
+            // 0.4.3：战斗内队友出屏时在屏幕边缘显示圆形裁剪头像 + 玩家名
+            uiGo.AddComponent<CoopEdgeMarkersUi>();
 
             if (AutoRole == "host" || AutoRole == "client" || !string.IsNullOrEmpty(AutoUiStage))
             {
@@ -246,7 +263,8 @@ namespace LMaxLanCoop
             Log.LogInfo("[LMaxLanCoop] loaded version=" + PluginVersion + " port=" + ConfiguredPort + " ip=" + ConfiguredIp
                 + " discoveryPort=" + DiscoveryPort + " snapshotRate=" + SnapshotRate + " inputRate=" + InputRate
                 + " extrapolation=" + ExtrapolationEnabled + " enemyMs=" + EnemyExtrapolationMs + " bulletMs=" + BulletExtrapolationMs
-                + " localFirePrediction=" + LocalFirePrediction + " localFireTimeoutMs=" + LocalFirePredictionTimeoutMs);
+                + " localFirePrediction=" + LocalFirePrediction + " localFireTimeoutMs=" + LocalFirePredictionTimeoutMs
+                + " pickupFly=" + PickupFlyDuration + " skillFieldInterval=" + SkillFieldSendInterval);
         }
     }
 
@@ -399,8 +417,9 @@ namespace LMaxLanCoop
                 if (fill > 0f) GUI.DrawTexture(new Rect(x, y, barW * fill, barH), _barFillTex);
                 if (b.IsLocal)
                 {
-                    // 0.4.1：把“救援中 X%”再往上抬一点，和救援条留出间距，避免压在 HUD/提示文字上
-                    GUI.Label(new Rect(x, y - 46f, barW, 24f), "救援中 " + Mathf.RoundToInt(fill * 100f) + "%", _centerStyle);
+                    // 0.4.3：_centerStyle 字号 24 的实际行高约 32px，原来 24px 高的 Rect 会把“救援中 X%”上下裁切；
+                    // 改为 40px 高并再往上抬一点，与救援条保持清晰间距
+                    GUI.Label(new Rect(x, y - 62f, barW, 40f), "救援中 " + Mathf.RoundToInt(fill * 100f) + "%", _centerStyle);
                 }
                 else
                 {
@@ -412,7 +431,7 @@ namespace LMaxLanCoop
                 }
             }
 
-            // 2.5 玩家头顶名牌（本地 + 远端存活/倒地玩家；本局战斗中一直显示，不受 ShowHud 开关影响）
+            // 2.5 玩家头顶名牌（仅存活玩家；倒地/离线玩家由救援条和边缘头像显示，避免和救援条文字重叠）
             _nameTags.Clear();
             s.CollectPlayerNameTags(_nameTags);
             if (cam != null)

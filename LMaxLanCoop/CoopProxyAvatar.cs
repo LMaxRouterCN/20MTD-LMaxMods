@@ -52,6 +52,8 @@ namespace LMaxLanCoop
         private readonly List<SpriteRenderer> _tintedRenderers = new List<SpriteRenderer>();
         private readonly List<Color> _originalColors = new List<Color>();
         private bool _offlineVisual;
+        // 0.4.3：倒地视觉变灰（与离线半透明灰区分，优先级：离线 > 倒地 > 原色）
+        private bool _downedVisual;
 
         private Vector3 _targetPos;
         private float _targetFacing;
@@ -311,18 +313,44 @@ namespace LMaxLanCoop
         {
             if (_offlineVisual == offline) return;
             _offlineVisual = offline;
-            for (int i = 0; i < _tintedRenderers.Count; i++)
-            {
-                SpriteRenderer sr = _tintedRenderers[i];
-                if (sr == null) continue;
-                Color c = _originalColors[i];
-                sr.color = offline ? new Color(c.r * 0.45f, c.g * 0.45f, c.b * 0.45f, c.a * 0.65f) : c;
-            }
+            RefreshTintVisuals();
             if (_hurtboxCollider != null)
             {
                 _hurtboxCollider.enabled = !offline && LifeState == CoopLifeState.Alive;
             }
             _bodyAnimState = -1; // 强制下一帧刷新一次动画状态（离线变灰/复活恢复）
+        }
+
+        /// <summary>0.4.3：倒地时把代理体身体与枪染灰；复活/重连时恢复原色。</summary>
+        public void SetDownedVisual(bool downed)
+        {
+            if (_downedVisual == downed) return;
+            _downedVisual = downed;
+            RefreshTintVisuals();
+            _bodyAnimState = -1;
+        }
+
+        // 按当前状态（离线 / 倒地 / 正常）统一刷新全部原始渲染器颜色，避免两个布尔互相覆盖
+        private void RefreshTintVisuals()
+        {
+            for (int i = 0; i < _tintedRenderers.Count; i++)
+            {
+                SpriteRenderer sr = _tintedRenderers[i];
+                if (sr == null) continue;
+                Color c = _originalColors[i];
+                Color outColor = c;
+                if (_offlineVisual)
+                {
+                    outColor = new Color(c.r * 0.45f, c.g * 0.45f, c.b * 0.45f, c.a * 0.65f);
+                }
+                else if (_downedVisual)
+                {
+                    float lum = c.r * 0.299f + c.g * 0.587f + c.b * 0.114f;
+                    float g = Mathf.Clamp01(lum * 0.72f);
+                    outColor = new Color(g, g, g, c.a);
+                }
+                sr.color = outColor;
+            }
         }
 
         /// <summary>主机侧：队友救援成功后恢复 1 点血并回到存活状态。</summary>
@@ -335,6 +363,7 @@ namespace LMaxLanCoop
             _invincibleUntil = Time.time + 1.5f;
             if (_hurtboxCollider != null) _hurtboxCollider.enabled = true;
             SetOfflineVisual(false);
+            SetDownedVisual(false);
         }
 
         /// <summary>主机侧：变为倒地状态（血量为 0，等待救援）。</summary>
@@ -344,6 +373,8 @@ namespace LMaxLanCoop
             Hp = 0;
             ReviveProgress = 0f;
             if (_hurtboxCollider != null) _hurtboxCollider.enabled = false;
+            // 0.4.3：倒地的代理体同样变灰（与原版玩家本地倒地视觉一致）
+            SetDownedVisual(true);
         }
 
         public void SetPositionImmediate(Vector3 pos)
@@ -415,6 +446,8 @@ namespace LMaxLanCoop
             LifeState = CoopLifeState.Alive;
             ReviveProgress = 0f;
             _invincibleUntil = 0f;
+            SetOfflineVisual(false);
+            SetDownedVisual(false);
         }
 
         // 远端开火：由主机 HandleFire 或客户端快照 Firing 触发，驱动克隆枪的 Attack 动画（含枪口特效）。
@@ -449,7 +482,7 @@ namespace LMaxLanCoop
         private void UpdateBodyAnimation()
         {
             if (_bodyAnimators.Count == 0) return;
-            bool moving = !_offlineVisual && LifeState == CoopLifeState.Alive && _smoothedSpeed > 0.35f;
+            bool moving = !_offlineVisual && !_downedVisual && LifeState == CoopLifeState.Alive && _smoothedSpeed > 0.35f;
             int want = moving ? 1 : 0;
             if (want == _bodyAnimState) return;
             _bodyAnimState = want;
@@ -603,7 +636,37 @@ namespace LMaxLanCoop
             }
             if (!vulnerable) return;
             AIComponent ai = other.GetComponent<AIComponent>();
+            if (ai == null) ai = other.GetComponentInParent<AIComponent>();
             int dmg = ai != null ? ai.damageToPlayer : 1;
+
+            // 0.4.3：房客没有本地敌人，怪物近身命中时由主机把击退方向/力度发给对应房客；
+            // 只对近身接触（Enemy）生效，敌方弹体（EProjectile）不触发。原版敌人预制体本身没有 Knockback 组件，
+            // 因此读不到 knockbackForce 时使用可配置的 EnemyKnockbackForce 兜底，保证房客有受击位移。
+            bool isProjectile = !string.IsNullOrEmpty(tag)
+                && (tag.Contains("Projectile") || tag.Contains("EProjectile"));
+            if (!isProjectile && _avatar.IsAlive)
+            {
+                CoopSession sess = CoopSession.Instance;
+                if (sess != null && sess.IsHostActive)
+                {
+                    Vector2 dir = Vector2.zero;
+                    float force = 0f;
+                    MoveComponent2D emc = other.GetComponentInParent<MoveComponent2D>();
+                    if (emc != null) dir = emc.vectorLastFrame;
+                    if (dir.sqrMagnitude < 0.0001f)
+                    {
+                        dir = (Vector2)_avatar.transform.position - (Vector2)other.transform.position;
+                    }
+                    Knockback kb = other.GetComponentInParent<Knockback>();
+                    if (kb != null && kb.knockbackForce > 0f) force = kb.knockbackForce;
+                    if (force <= 0f) force = LanCoopPlugin.EnemyKnockbackForce;
+                    if (dir.sqrMagnitude > 0.0001f && force > 0f)
+                    {
+                        sess.SendKnockbackToMember(_avatar, dir.normalized, force);
+                    }
+                }
+            }
+
             _avatar.HostTakeHit(dmg);
         }
     }

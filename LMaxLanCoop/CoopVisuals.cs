@@ -208,19 +208,18 @@ namespace LMaxLanCoop
             return found;
         }
 
-        // 敌人木偶：克隆完整视觉层级并保留 Animator（去掉所有游戏逻辑脚本/碰撞/刚体），
-        // 这样客户端能看到行走/攻击/蓄力等原版动画。克隆先在 inactive 容器里剥脚本再启用，
-        // 避免 AIComponent.HealthComponent 等 Awake 把一次性的木偶注册进游戏世界。
-        public static bool TryCreateEnemyClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<Animator> animators, out GameObject visualRoot)
+        // 0.4.3：敌人与弹体共用“克隆模板并剥掉全部游戏逻辑脚本/碰撞/刚体”的安全视觉克隆实现。
+        // 克隆先在 inactive 容器里剥脚本再挂到父节点，避免 Awake/OnEnable 把一次性木偶注册进游戏世界。
+        private static bool TryCloneStrippedTemplate(string poolTag, Transform parent, out GameObject clone, out List<SpriteRenderer> renderers, out List<Animator> animators)
         {
+            clone = null;
             renderers = null;
             animators = null;
-            visualRoot = null;
+            if (string.IsNullOrEmpty(poolTag)) return false;
             GameObject tpl = FindPoolTemplate(poolTag);
             if (tpl == null) return false;
-            GameObject holder = new GameObject("NetEnemyTemplateHolder");
+            GameObject holder = new GameObject("NetTemplateHolder");
             holder.SetActive(false);
-            GameObject clone = null;
             try
             {
                 clone = UnityEngine.Object.Instantiate(tpl, holder.transform, false);
@@ -274,24 +273,63 @@ namespace LMaxLanCoop
                 if (renderers.Count == 0)
                 {
                     UnityEngine.Object.Destroy(clone);
+                    clone = null;
                     renderers = null;
                     animators = null;
                     return false;
                 }
-                if (s_loggedCloneTags.Add(poolTag))
-                {
-                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " template=" + tpl.name);
-                }
-                visualRoot = clone;
                 return true;
             }
             catch (Exception ex)
             {
-                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 克隆敌人视觉模板失败(" + poolTag + "): " + ex.Message);
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 克隆视觉模板失败(" + poolTag + "): " + ex.Message);
                 if (clone != null) UnityEngine.Object.Destroy(clone);
                 UnityEngine.Object.Destroy(holder);
+                clone = null;
+                renderers = null;
+                animators = null;
                 return false;
             }
+        }
+
+        // 敌人木偶：克隆完整视觉层级并保留 Animator（去掉所有游戏逻辑脚本/碰撞/刚体），
+        // 这样客户端能看到行走/攻击/蓄力等原版动画。
+        public static bool TryCreateEnemyClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<Animator> animators, out GameObject visualRoot)
+        {
+            if (!TryCloneStrippedTemplate(poolTag, parent, out visualRoot, out renderers, out animators))
+            {
+                renderers = null;
+                animators = null;
+                visualRoot = null;
+                return false;
+            }
+            if (s_loggedCloneTags.Add(poolTag))
+            {
+                GameObject tpl = FindPoolTemplate(poolTag);
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " template=" + (tpl != null ? tpl.name : "?"));
+            }
+            return true;
+        }
+
+        // 0.4.3：弹体木偶同样克隆模板，保留 SpriteRenderer + TrailRenderer（及子节点粒子/动画器），
+        // 修复房客子弹没有拖尾的问题；池复用/瞬移时由 NetPuppet 统一 Clear TrailRenderer 防止拉出长线。
+        public static bool TryCreateBulletClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<TrailRenderer> trails, out GameObject visualRoot)
+        {
+            List<Animator> ignoredAnimators;
+            if (!TryCloneStrippedTemplate(poolTag, parent, out visualRoot, out renderers, out ignoredAnimators))
+            {
+                renderers = null;
+                trails = null;
+                visualRoot = null;
+                return false;
+            }
+            trails = new List<TrailRenderer>(visualRoot.GetComponentsInChildren<TrailRenderer>(true));
+            if (s_loggedCloneTags.Add("bullet:" + poolTag))
+            {
+                GameObject tpl = FindPoolTemplate(poolTag);
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端弹体木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " trails=" + trails.Count + " template=" + (tpl != null ? tpl.name : "?"));
+            }
+            return true;
         }
 
         public static void RegisterPoolBlueprints(string tag, List<SpriteBlueprint> bps)
@@ -428,6 +466,25 @@ namespace LMaxLanCoop
             _baseRadius = Mathf.Clamp(radius, 0.08f, 8f);
         }
 
+        // 0.4.3：弹体克隆视觉里的 TrailRenderer 列表；对象池复用/瞬移时必须 Clear，避免从旧位置拉出一条长拖尾
+        private List<TrailRenderer> _trails;
+
+        public void SetTrails(List<TrailRenderer> trails)
+        {
+            _trails = trails;
+            ClearTrails();
+        }
+
+        public void ClearTrails()
+        {
+            if (_trails == null) return;
+            for (int i = 0; i < _trails.Count; i++)
+            {
+                TrailRenderer tr = _trails[i];
+                if (tr != null) tr.Clear();
+            }
+        }
+
         // 给自动托管目标桥使用的近似世界半径（按当前根节点缩放换算）。
         public float TargetRadius
         {
@@ -500,6 +557,7 @@ namespace LMaxLanCoop
             {
                 _initialized = true;
                 _correctionOffset = Vector3.zero;
+                ClearTrails();
                 transform.position = _snapPos;
                 transform.rotation = _targetRot;
                 transform.localScale = _targetScale;
@@ -559,6 +617,8 @@ namespace LMaxLanCoop
             {
                 NetPuppet reused = stack.Pop();
                 reused.gameObject.SetActive(true);
+                // 0.4.3：池回收再激活时清空拖尾历史，避免与旧轨迹连成一条线
+                reused.ClearTrails();
                 return reused;
             }
             return Create(poolTag);
@@ -589,6 +649,28 @@ namespace LMaxLanCoop
                         SpriteRenderer sr = cloneRenderers[i];
                         if (sr == null || sr.sprite == null) continue;
                         // 视觉根节点此刻还在等下一帧启用，bounds 为 0，用精灵原始尺寸 × 局部缩放估算半径
+                        Vector3 ls = sr.transform.lossyScale;
+                        Bounds sb = sr.sprite.bounds;
+                        float extent = Mathf.Max(sb.extents.x * Mathf.Abs(ls.x), sb.extents.y * Mathf.Abs(ls.y));
+                        if (extent > baseRadius) baseRadius = extent;
+                    }
+                }
+            }
+            else if (_isBullet)
+            {
+                // 0.4.3：弹体优先克隆模板视觉（保留 SpriteRenderer + TrailRenderer），修复房客子弹没有拖尾
+                List<SpriteRenderer> cloneRenderers;
+                List<TrailRenderer> cloneTrails;
+                GameObject visualRoot;
+                if (CoopVisuals.TryCreateBulletClone(poolTag, go.transform, out cloneRenderers, out cloneTrails, out visualRoot))
+                {
+                    usedAnimatedClone = true;
+                    puppet.SetTrails(cloneTrails);
+                    puppet.BeginVisualActivation(visualRoot);
+                    for (int i = 0; i < cloneRenderers.Count; i++)
+                    {
+                        SpriteRenderer sr = cloneRenderers[i];
+                        if (sr == null || sr.sprite == null) continue;
                         Vector3 ls = sr.transform.lossyScale;
                         Bounds sb = sr.sprite.bounds;
                         float extent = Mathf.Max(sb.extents.x * Mathf.Abs(ls.x), sb.extents.y * Mathf.Abs(ls.y));
@@ -637,6 +719,8 @@ namespace LMaxLanCoop
         public void Release(NetPuppet puppet)
         {
             if (puppet == null) return;
+            // 回收前清空拖尾，防止下一次激活时从旧位置拉线
+            puppet.ClearTrails();
             puppet.gameObject.SetActive(false);
             string tag = puppet.PoolTag ?? string.Empty;
             if (!_free.TryGetValue(tag, out Stack<NetPuppet> stack))

@@ -16,14 +16,14 @@ using UnityEngine.SceneManagement;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机会话核心（0.4.2 / 协议 v5，partial：大厅、连接、网络分发；v5 快照附带速度/可外推标志与预测弹道 shotId）。
+    /// 联机会话核心（0.4.3 / 协议 v6，partial：大厅、连接、网络分发；v6 新增房客技能效果桥与击退消息）。
     /// 主机：开局加载 Battle 前先进入多人游戏大厅，充当权威世界；可同时服务任意数量客户端。
     /// 客户端：通过局域网发现房间 → 双击加入 → 在大厅等待房主开始 → 进入战斗后本地只保留自己的角色模拟，
     /// 世界、怪物、掉落与其它玩家均由主机快照驱动。
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 5;
+        public const int ProtocolVersion = 6;
 
         public static CoopSession Instance;
 
@@ -399,7 +399,7 @@ namespace LMaxLanCoop
             return null;
         }
 
-        // 战斗 HUD 头顶名牌：本地玩家 + 所有远端玩家（倒地/存活都显示，离线尸体不显示）
+        // 战斗 HUD 头顶名牌：只给存活玩家显示；倒地/离线尸体改由救援条或边缘头像显示，避免名字与救援条文字重叠
         public void CollectPlayerNameTags(List<NameTagInfo> outList)
         {
             if (outList == null) return;
@@ -409,7 +409,7 @@ namespace LMaxLanCoop
             {
                 PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
                 LobbyMember host = FindHostMember();
-                if (local != null && host != null && host.LifeState != CoopLifeState.Offline)
+                if (local != null && host != null && host.LifeState == CoopLifeState.Alive)
                 {
                     // 0.4.1：房主本地名牌以内存名为准，避免成员对象历史名造成自己显示成房客的名字
                     outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = string.IsNullOrEmpty(_localName) ? host.Name : _localName, IsLocal = true });
@@ -417,7 +417,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || !m.InBattleConnected || m.Avatar == null || m.LifeState == CoopLifeState.Offline) continue;
+                    if (m.IsHost || !m.InBattleConnected || m.Avatar == null || m.LifeState != CoopLifeState.Alive) continue;
                     outList.Add(new NameTagInfo { WorldPos = m.Avatar.transform.position, Name = m.Name, IsLocal = false });
                 }
             }
@@ -427,7 +427,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _parsedSnapshotPlayers.Count; i++)
                 {
                     SnapshotPlayer sp = _parsedSnapshotPlayers[i];
-                    if (sp.LifeState == CoopLifeState.Offline) continue;
+                    if (sp.LifeState != CoopLifeState.Alive) continue;
                     if (sp.PlayerId == LocalPlayerId)
                     {
                         if (local != null) outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = string.IsNullOrEmpty(sp.Name) ? LocalName : sp.Name, IsLocal = true });
@@ -612,6 +612,7 @@ namespace LMaxLanCoop
             _clientWaitSceneLoad = false;
             _pendingBattleJoin = false;
             _hostDowned = false;
+            _localDowned = false;
             _hostReviveProgress = 0f;
             _pendingPickups.Clear();
             _pickupSeenIds.Clear();
@@ -1573,6 +1574,9 @@ namespace LMaxLanCoop
             UpdateLocalFxWatch(now);
             // 0.4.2：客户端维护本地预测弹道的超时回收
             UpdatePredictedClientShots();
+            // 0.4.3：本地玩家倒地视觉同步（染灰/隐藏守护与被动特效）；房客技能伤害场/技能弹体转发
+            UpdateLocalDownedState(now);
+            UpdateClientSkillBridge(now);
         }
 
         // ---------------- 消息分发 ----------------
@@ -1645,6 +1649,15 @@ namespace LMaxLanCoop
                     break;
                 case MsgType.FxEvent:
                     if (_phase == CoopPhase.Active) HandleFxEvent(payload, from);
+                    break;
+                case MsgType.Knockback:
+                    if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleKnockback(payload);
+                    break;
+                case MsgType.SkillField:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleSkillField(payload, from, now);
+                    break;
+                case MsgType.SkillHit:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleSkillHit(payload, from);
                     break;
             }
         }

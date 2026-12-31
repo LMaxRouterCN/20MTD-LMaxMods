@@ -63,11 +63,20 @@ namespace LMaxLanCoop
         private bool _loggedMissingPool;
 
         // 主机地面拾取物（统一权威：谁先碰到归谁，全局只有一份）
+        // 0.4.3：被认领后不再立刻结算，而是保留条目飞向拾取者播完吸附动画，到达后才发奖并隐藏销毁。
         private sealed class HostPickupEntry
         {
             public int NetId;
             public Pickup Pickup;
             public byte Kind;
+            public bool Claimed;
+            public float FlightStartTime;
+            public Vector3 FlightStartPos;
+            public Vector3 FlightTargetPos;
+            public bool FlightToMember;
+            public LobbyMember FlightMember;
+            public byte AwardKind;
+            public float AwardAmount;
         }
         private readonly Dictionary<int, HostPickupEntry> _hostPickups = new Dictionary<int, HostPickupEntry>();
         private readonly List<HostPickupEntry> _hostPickupList = new List<HostPickupEntry>();
@@ -90,6 +99,9 @@ namespace LMaxLanCoop
         {
             // 0.4.2：先回收预测弹道（归还到还活着的 _bulletPool）并清空速度采样历史，再销毁木偶池
             ResetPredictionRuntime();
+            // 0.4.3：清空技能桥状态并恢复本地玩家倒地视觉
+            ResetSkillBridgeRuntime();
+            ResetLocalDownedVisual();
             DestroyClientAvatars();
             ReleaseAllPuppets();
             _enemyPool?.DestroyAll();
@@ -121,6 +133,8 @@ namespace LMaxLanCoop
         private void ReleaseAllPuppetsForSceneReset()
         {
             ResetPredictionRuntime();
+            // 0.4.3：新场景重建时一并清空技能桥临时状态（旧场景的对象引用已失效）
+            ResetSkillBridgeRuntime();
             ReleaseAllPuppets();
             _enemyPool?.DestroyAll();
             _bulletPool?.DestroyAll();
@@ -323,6 +337,8 @@ namespace LMaxLanCoop
             {
                 UpdateHostRevives(Time.deltaTime, now);
                 UpdateHostPickups(now);
+                // 0.4.3：房客上报的技能伤害场（HarmfulOnContact）由主机权威对敌人做进入判定
+                UpdateHostSkillFields(now);
             }
 
             // 全员倒地/离线且无存活者 → 判负
@@ -698,6 +714,46 @@ namespace LMaxLanCoop
                     _hostPickupList.RemoveAt(i);
                     continue;
                 }
+
+                // 0.4.3：已被认领的拾取物正在飞向拾取者，期间仍留在列表与快照里让房客看到吸附动画
+                if (entry.Claimed)
+                {
+                    float duration = Mathf.Max(0.05f, LanCoopPlugin.PickupFlyDuration);
+                    float t = Mathf.Clamp01((now - entry.FlightStartTime) / duration);
+                    Vector3 target = entry.FlightTargetPos;
+                    if (entry.FlightToMember)
+                    {
+                        if (entry.FlightMember != null && entry.FlightMember.Avatar != null)
+                            target = entry.FlightMember.Avatar.transform.position;
+                    }
+                    else if (_localPlayer != null)
+                    {
+                        target = _localPlayer.transform.position;
+                    }
+                    // smoothstep 缓动：起步柔和、到达前减速，接近原版吸附观感
+                    float eased = t * t * (3f - 2f * t);
+                    entry.Pickup.transform.position = Vector3.Lerp(entry.FlightStartPos, target, eased);
+                    if (t >= 1f)
+                    {
+                        if (entry.FlightToMember)
+                        {
+                            if (entry.FlightMember != null && entry.FlightMember.EndPoint != null
+                                && entry.FlightMember.LifeState == CoopLifeState.Alive)
+                            {
+                                AwardPickupToMember(entry.FlightMember, entry.AwardKind, entry.AwardAmount);
+                            }
+                        }
+                        else
+                        {
+                            AwardPickupToHost(entry.AwardKind, entry.AwardAmount);
+                        }
+                        _hostPickups.Remove(entry.Pickup.gameObject.GetInstanceID());
+                        entry.Pickup.gameObject.SetActive(false);
+                        _hostPickupList.RemoveAt(i);
+                    }
+                    continue;
+                }
+
                 Vector3 ppos = entry.Pickup.transform.position;
                 float bestSqr = radiusSqr;
                 int bestKind = -1; // 0 host, 1 member
@@ -723,18 +779,22 @@ namespace LMaxLanCoop
                 else if (entry.Kind == 1 && entry.Pickup is HPPickup hpPickup) amount = hpPickup.amount;
                 else if (entry.Kind == 2) amount = 1f;
 
-                if (bestKind == 0)
+                // 0.4.3：先锁定归属并录制飞行起点/目标，不立刻结算；关闭碰撞体防止再次被认领
+                entry.Claimed = true;
+                entry.AwardKind = entry.Kind;
+                entry.AwardAmount = amount;
+                entry.FlightToMember = bestKind == 1;
+                entry.FlightMember = bestMember;
+                entry.FlightStartTime = now;
+                entry.FlightStartPos = ppos;
+                entry.FlightTargetPos = bestKind == 0 || _localPlayer == null
+                    ? (_localPlayer != null ? _localPlayer.transform.position : ppos)
+                    : (bestMember != null && bestMember.Avatar != null ? bestMember.Avatar.transform.position : ppos);
+                Collider2D[] cols = entry.Pickup.GetComponentsInChildren<Collider2D>(true);
+                for (int ci = 0; ci < cols.Length; ci++)
                 {
-                    AwardPickupToHost(entry.Kind, amount);
+                    if (cols[ci] != null) cols[ci].enabled = false;
                 }
-                else if (bestMember != null)
-                {
-                    AwardPickupToMember(bestMember, entry.Kind, amount);
-                }
-
-                _hostPickups.Remove(entry.Pickup.gameObject.GetInstanceID());
-                entry.Pickup.gameObject.SetActive(false);
-                _hostPickupList.RemoveAt(i);
             }
         }
 
@@ -994,10 +1054,17 @@ namespace LMaxLanCoop
                 LastBulletCount = bWritten;
                 LastMovingBulletCount = movingBullets;
 
-                // 地面拾取物
-                int pkCount = _hostPickupList.Count;
-                w.Write((ushort)Mathf.Min(pkCount, ushort.MaxValue));
-                for (int i = 0; i < pkCount; i++)
+                // 地面拾取物：0.4.3 按实际激活条目计数并回填，避免写出的 count 包含已失活条目导致客户端整包错位
+                int pkActive = 0;
+                for (int i = 0; i < _hostPickupList.Count; i++)
+                {
+                    HostPickupEntry e = _hostPickupList[i];
+                    if (e != null && e.Pickup != null && e.Pickup.gameObject.activeInHierarchy) pkActive++;
+                }
+                int pkToWrite = Mathf.Min(pkActive, ushort.MaxValue);
+                w.Write((ushort)pkToWrite);
+                int pkWritten = 0;
+                for (int i = 0; i < _hostPickupList.Count && pkWritten < pkToWrite; i++)
                 {
                     HostPickupEntry e = _hostPickupList[i];
                     if (e == null || e.Pickup == null || !e.Pickup.gameObject.activeInHierarchy) continue;
@@ -1005,6 +1072,7 @@ namespace LMaxLanCoop
                     w.Write(e.NetId);
                     w.Write(e.Kind);
                     w.Write(pp.x); w.Write(pp.y);
+                    pkWritten++;
                 }
 
                 byte[] payload = ms.ToArray();
@@ -1286,10 +1354,16 @@ namespace LMaxLanCoop
 
         public bool TrySendClientFire(ProjectileRecipe recipe, Vector2 direction, Vector3 position, float damageMultiplier, bool isSecondary)
         {
+            // 0.4.3：枪械开火仍要求弹体 owner 是本地玩家；技能直接生成的池化弹体走 TrySendClientSkillFire 跳过这项检查
+            return TrySendClientFireInternal(recipe, direction, position, damageMultiplier, isSecondary, true);
+        }
+
+        internal bool TrySendClientFireInternal(ProjectileRecipe recipe, Vector2 direction, Vector3 position, float damageMultiplier, bool isSecondary, bool requireLocalOwner)
+        {
             if (!IsClientActive || recipe == null) return false;
             if (string.IsNullOrEmpty(recipe.objectPoolTag)) return false;
             PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
-            if (local == null || recipe.owner != local.gameObject) return false;
+            if (requireLocalOwner && (local == null || recipe.owner != local.gameObject)) return false;
             // 0.4.2：本次开火请求的唯一 shotId（本地预测弹道与主机权威弹体匹配用）
             uint shotId = AllocateClientShotId();
             using (MemoryStream ms = new MemoryStream())
@@ -1600,11 +1674,14 @@ namespace LMaxLanCoop
                 if (sp.LifeState == CoopLifeState.Offline)
                 {
                     av.SetOfflineVisual(true);
+                    av.SetDownedVisual(false);
                     av.SetPositionImmediate(sp.Pos);
                 }
                 else
                 {
                     av.SetOfflineVisual(false);
+                    // 0.4.3：客户端本地的其他玩家代理体在快照标记为倒地时也要染灰
+                    av.SetDownedVisual(sp.LifeState == CoopLifeState.Downed);
                     if (sp.LifeState == CoopLifeState.Downed)
                     {
                         av.SetPositionImmediate(sp.Pos);

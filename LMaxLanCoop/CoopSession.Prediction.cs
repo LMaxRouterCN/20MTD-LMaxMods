@@ -51,7 +51,10 @@ namespace LMaxLanCoop
         public int PredictedShotsMatched => _predictedMatched;
         public int PredictedShotsExpired => _predictedExpired;
 
-        // 主机快照采样实体速度：弹体优先读 Projectile.vector，其次刚体速度/移动组件；最后用相邻两次快照位置差兜底。
+        // 主机快照采样实体速度（0.4.3 调整顺序）：弹体优先读 Projectile.vector；
+        // 怪物等非弹体优先读 MoveComponent2D.vector——原版用 Rb.MovePosition 移动，Rigidbody2D.velocity 经常为 0，
+        // 击退则由 Knockback 直接写入 MoveComponent2D.vector，只有优先采样它才能把击退冲量带给房客。
+        // 最后用相邻两次快照位置差兜底。
         private Vector3 SampleHostVelocity(GameObject go, int netId, bool bullet, float now)
         {
             Vector3 primary = Vector3.zero;
@@ -64,6 +67,15 @@ namespace LMaxLanCoop
                     if (pv.sqrMagnitude > 0.0004f) primary = new Vector3(pv.x, pv.y, 0f);
                 }
             }
+            else
+            {
+                MoveComponent2D mc = go.GetComponent<MoveComponent2D>();
+                if (mc != null)
+                {
+                    Vector2 mv = mc.vector;
+                    if (mv.sqrMagnitude > 0.0004f) primary = new Vector3(mv.x, mv.y, 0f);
+                }
+            }
             if (primary.sqrMagnitude <= 0.0004f)
             {
                 Rigidbody2D rb = go.GetComponent<Rigidbody2D>();
@@ -73,7 +85,7 @@ namespace LMaxLanCoop
                     if (rv.sqrMagnitude > 0.0004f) primary = new Vector3(rv.x, rv.y, 0f);
                 }
             }
-            if (primary.sqrMagnitude <= 0.0004f)
+            if (primary.sqrMagnitude <= 0.0004f && bullet)
             {
                 MoveComponent2D mc = go.GetComponent<MoveComponent2D>();
                 if (mc != null)
