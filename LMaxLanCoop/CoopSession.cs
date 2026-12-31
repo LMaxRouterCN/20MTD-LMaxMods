@@ -23,7 +23,7 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 6;
+        public const int ProtocolVersion = 7;
 
         public static CoopSession Instance;
 
@@ -570,6 +570,7 @@ namespace LMaxLanCoop
             _frameId = 0;
             _nextNetId = 1;
             _enemyNetIds.Clear();
+            _hostEnemyByNetId.Clear();
             _bulletNetIds.Clear();
             _objectTagMap.Clear();
             _projectileTags.Clear();
@@ -1659,6 +1660,9 @@ namespace LMaxLanCoop
                 case MsgType.SkillHit:
                     if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleSkillHit(payload, from);
                     break;
+                case MsgType.FxStop:
+                    if (_phase == CoopPhase.Active) HandleFxStop(payload, from);
+                    break;
             }
         }
 
@@ -2429,6 +2433,7 @@ namespace LMaxLanCoop
             // 0.4.1：结算回大厅不重置 _frameId，保持会话内快照帧号单调递增（否则第二局客户端会丢弃全部快照）
             _nextNetId = 1;
             _enemyNetIds.Clear();
+            _hostEnemyByNetId.Clear();
             _bulletNetIds.Clear();
             _objectTagMap.Clear();
             _projectileTags.Clear();

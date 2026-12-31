@@ -9,17 +9,25 @@ namespace LMaxLanCoop
     /// 0.4.1 池化特效回放：把主机/其他玩家触发过的对象池特效，以“纯视觉克隆”的方式在本地重放。
     /// 只保留渲染相关的动画脚本（SpriteFX / SpriteFXRealtime / WorldTextPopup / TMP 文本），
     /// 去掉所有伤害、碰撞、物理、音效与业务脚本，避免回放影响本机权威状态或造成回音循环。
+    /// 0.4.5：新增实例标识（originId+fxId）、附着目标（enemy netId）与停止通知，用于持续跟随目标的特效（如挂敌人的 BurnFX）。
     /// </summary>
     internal static class CoopFx
     {
         private static CoopFxReplayManager _manager;
 
-        public static void Play(string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
+        public static void Play(uint originId, int fxId, byte attachKind, int attachNetId, Vector2 attachOffset,
+            string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
             float life, byte flags, string text, Color32 color)
         {
             CoopFxReplayManager mgr = EnsureManager();
             if (mgr == null) return;
-            mgr.Play(tag, prefabName, position, rotZ, scale, life, flags, text, color);
+            mgr.Play(originId, fxId, attachKind, attachNetId, attachOffset, tag, prefabName, position, rotZ, scale, life, flags, text, color);
+        }
+
+        // 0.4.5：源端对象被停用/回收时通知对端结束对应特效，避免附着在敌人身上的火焰等持续特效残留
+        public static void Stop(uint originId, int fxId)
+        {
+            if (_manager != null) _manager.Stop(originId, fxId);
         }
 
         public static void ResetAll()
@@ -41,15 +49,23 @@ namespace LMaxLanCoop
     {
         private sealed class ActiveFx
         {
+            public long Key;
             public string Tag;
             public GameObject Go;
             public float ExpireAt;
+            public float StartedAt;
+            // 0.4.5：附着目标（1=敌方 netId）与相对目标的固定世界偏移；0 表示静态特效
+            public byte AttachKind;
+            public int AttachNetId;
+            public Vector3 AttachOffset;
+            public bool SeenTarget;
         }
 
         private Transform _holder;
         private readonly Dictionary<string, GameObject> _templates = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, Stack<GameObject>> _pools = new Dictionary<string, Stack<GameObject>>();
         private readonly List<ActiveFx> _active = new List<ActiveFx>();
+        private readonly Dictionary<long, ActiveFx> _activeByKey = new Dictionary<long, ActiveFx>();
         private readonly HashSet<string> _missingLogged = new HashSet<string>();
 
         // 可安全在纯视觉回放里保留的脚本类名（其余 MonoBehaviour 包括 TMP_Text 都按白名单处理）
@@ -82,6 +98,7 @@ namespace LMaxLanCoop
                 if (_active[i] != null && _active[i].Go != null) Destroy(_active[i].Go);
             }
             _active.Clear();
+            _activeByKey.Clear();
             foreach (var kv in _pools)
             {
                 if (kv.Value == null) continue;
@@ -102,10 +119,15 @@ namespace LMaxLanCoop
             EnsureHolder();
         }
 
-        public void Play(string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
+        public void Play(uint originId, int fxId, byte attachKind, int attachNetId, Vector2 attachOffset,
+            string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
             float life, byte flags, string text, Color32 color)
         {
             if (string.IsNullOrEmpty(tag)) return;
+            // 同一个源实例的新事件先结束旧回放，避免复用实例 id 时残留一条旧特效
+            long key = MakeKey(originId, fxId);
+            StopInternal(key);
+
             GameObject go = Acquire(tag, prefabName);
             if (go == null) return;
 
@@ -131,7 +153,7 @@ namespace LMaxLanCoop
                 SpriteRenderer[] srs = go.GetComponentsInChildren<SpriteRenderer>(true);
                 for (int i = 0; i < srs.Length; i++)
                 {
-                    if (srs[i] == null) continue;
+                    if (srs[i] == null || !srs[i].gameObject.activeSelf) continue;
                     srs[i].flipX = fx;
                     srs[i].flipY = fy;
                 }
@@ -147,10 +169,45 @@ namespace LMaxLanCoop
             }
 
             ActiveFx entry = new ActiveFx();
+            entry.Key = key;
             entry.Tag = tag;
             entry.Go = go;
+            entry.AttachKind = attachKind;
+            entry.AttachNetId = attachNetId;
+            entry.AttachOffset = new Vector3(attachOffset.x, attachOffset.y, 0f);
+            entry.StartedAt = Time.time;
             entry.ExpireAt = Time.time + Mathf.Clamp(life > 0f ? life : 2f, 0.15f, 10f);
             _active.Add(entry);
+            _activeByKey[key] = entry;
+        }
+
+        public void Stop(uint originId, int fxId)
+        {
+            StopInternal(MakeKey(originId, fxId));
+        }
+
+        private static long MakeKey(uint originId, int fxId)
+        {
+            return ((long)originId << 32) | (uint)fxId;
+        }
+
+        private void StopInternal(long key)
+        {
+            ActiveFx e;
+            if (!_activeByKey.TryGetValue(key, out e)) return;
+            _activeByKey.Remove(key);
+            _active.Remove(e);
+            if (e == null) return;
+            DeactivateAndPool(e.Go, e.Tag);
+        }
+
+        private void DeactivateAndPool(GameObject go, string tag)
+        {
+            if (go == null) return;
+            if (go.activeSelf) go.SetActive(false);
+            Stack<GameObject> stack;
+            if (tag != null && _pools.TryGetValue(tag, out stack) && stack != null) stack.Push(go);
+            else Destroy(go);
         }
 
         private GameObject Acquire(string tag, string prefabName)
@@ -271,6 +328,8 @@ namespace LMaxLanCoop
                 audios[i].enabled = false;
                 Destroy(audios[i]);
             }
+            // 0.4.5：隐藏 FogRevealRed/Blue 子物体（原版由脚本控制显隐），避免回放时出现红/蓝/白圆盘残影
+            CoopVisuals.HideFogRevealVisuals(root);
         }
 
         private void Update()
@@ -280,16 +339,29 @@ namespace LMaxLanCoop
             for (int i = _active.Count - 1; i >= 0; i--)
             {
                 ActiveFx e = _active[i];
-                if (e == null) { _active.RemoveAt(i); continue; }
-                bool alive = e.Go != null && e.Go.activeSelf && now < e.ExpireAt;
-                if (alive) continue;
-                _active.RemoveAt(i);
-                if (e.Go != null)
+                if (e == null)
                 {
-                    if (e.Go.activeSelf) e.Go.SetActive(false);
-                    Stack<GameObject> stack;
-                    if (_pools.TryGetValue(e.Tag, out stack) && stack != null) stack.Push(e.Go);
-                    else Destroy(e.Go);
+                    _active.RemoveAt(i);
+                    continue;
+                }
+                if (e.Go == null || !e.Go.activeSelf || now >= e.ExpireAt)
+                {
+                    StopInternal(e.Key);
+                    continue;
+                }
+                if (e.AttachKind == 1)
+                {
+                    // 0.4.5：附着在敌方单位上的持续特效（如 BurnFX）每帧跟随目标木偶；目标消失则立刻结束，不留原地残火
+                    Vector3 targetPos;
+                    if (CoopSession.TryResolveFxAttachPosition(e.AttachKind, e.AttachNetId, out targetPos))
+                    {
+                        e.Go.transform.position = targetPos + e.AttachOffset;
+                        e.SeenTarget = true;
+                    }
+                    else if (e.SeenTarget || now - e.StartedAt > 0.5f)
+                    {
+                        StopInternal(e.Key);
+                    }
                 }
             }
         }

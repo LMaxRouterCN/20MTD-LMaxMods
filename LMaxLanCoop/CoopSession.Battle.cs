@@ -52,6 +52,8 @@ namespace LMaxLanCoop
 
         // 主机对象池到网络标识的映射
         private readonly Dictionary<int, int> _enemyNetIds = new Dictionary<int, int>();
+        // 0.4.5：敌方 netId 反向索引（netId -> AIComponent），供附着型特效逐帧跟随宿主与技能结算复用，避免每帧复制敌人列表
+        private readonly Dictionary<int, AIComponent> _hostEnemyByNetId = new Dictionary<int, AIComponent>();
         private readonly Dictionary<int, int> _bulletNetIds = new Dictionary<int, int>();
         private readonly Dictionary<int, int> _pickupNetIds = new Dictionary<int, int>();
         private readonly Dictionary<int, string> _objectTagMap = new Dictionary<int, string>();
@@ -973,6 +975,7 @@ namespace LMaxLanCoop
                         }
                         Transform t = ai.transform;
                         int netId = GetNetId(ai.gameObject, _enemyNetIds);
+                        _hostEnemyByNetId[netId] = ai;
                         w.Write(netId);
                         w.Write(tag);
                         w.Write(t.position.x); w.Write(t.position.y);

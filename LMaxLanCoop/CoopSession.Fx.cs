@@ -23,6 +23,11 @@ namespace LMaxLanCoop
             public string PrefabName;
             public int RequestedFrame;
             public bool Reported;
+            // 0.4.5：附着目标与实例标识，用于持续特效跟随目标并在源对象停用时发送 FxStop
+            public int FxId;
+            public byte AttachKind;
+            public int AttachNetId;
+            public Vector2 AttachOffset;
         }
 
         private readonly Dictionary<int, FxWatchEntry> _fxWatch = new Dictionary<int, FxWatchEntry>();
@@ -30,6 +35,7 @@ namespace LMaxLanCoop
         private readonly List<int> _fxRemoveScratch = new List<int>();
         // 诊断计数：每局只打印前若干条发射/接收日志，便于回归验证且不会刷屏
         private int _fxEmitCount, _fxRecvCount, _fxEmitLogged, _fxRecvLogged;
+        private int _fxStopSent, _fxStopRecv, _fxStopLogged;
 
         // Harmony 补丁在 ObjectPooler.GetPooledObject 返回后调用；仅在联机对局 Active 中观察特效
         internal void OnLocalPoolObjectAcquired(string tag, GameObject go)
@@ -110,8 +116,14 @@ namespace LMaxLanCoop
             foreach (KeyValuePair<int, FxWatchEntry> kv in _fxWatch)
             {
                 FxWatchEntry e = kv.Value;
-                if (e == null || e.Go == null)
+                if (e == null)
                 {
+                    _fxRemoveScratch.Add(kv.Key);
+                    continue;
+                }
+                if (e.Go == null)
+                {
+                    if (e.Reported && e.AttachKind != 0) SendFxStop(e);
                     _fxRemoveScratch.Add(kv.Key);
                     continue;
                 }
@@ -121,11 +133,21 @@ namespace LMaxLanCoop
                     {
                         e.Reported = true;
                         EmitFxForWatch(e);
+                        // 只有附着型持续特效需要继续盯到停用发 FxStop；普通瞬时特效发完即可移出观察表
+                        if (e.AttachKind == 0) { _fxRemoveScratch.Add(kv.Key); continue; }
                     }
                 }
-                else if (e.Reported || frame - e.RequestedFrame > 30)
+                else
                 {
-                    _fxRemoveScratch.Add(kv.Key);
+                    if (e.Reported)
+                    {
+                        if (e.AttachKind != 0) SendFxStop(e);
+                        _fxRemoveScratch.Add(kv.Key);
+                    }
+                    else if (frame - e.RequestedFrame > 30)
+                    {
+                        _fxRemoveScratch.Add(kv.Key);
+                    }
                 }
             }
             for (int i = 0; i < _fxRemoveScratch.Count; i++) _fxWatch.Remove(_fxRemoveScratch[i]);
@@ -160,7 +182,24 @@ namespace LMaxLanCoop
             float rot = tr.eulerAngles.z;
             float life = ReadFxLife(go);
 
-            byte[] payload = BuildFxPayload(LocalPlayerId, e.Tag, e.PrefabName, p.x, p.y, rot, sc.x, sc.y, life, flags, text, color);
+            // 0.4.5：识别该特效是否挂在某个敌方单位下（例如 BurnFX 被原版 BurnSystem 设为敌人子物体）。
+            // 附着型特效带上敌方 netId 与相对偏移广播，对端回放时逐帧跟随木偶；源对象停用时再发 FxStop 精确结束。
+            int attachNetId;
+            Vector2 attachOffset;
+            byte attachKind = (byte)ResolveFxAttachTarget(go, p, out attachNetId, out attachOffset);
+            int fxId = go.GetInstanceID();
+            e.FxId = fxId;
+            e.AttachKind = attachKind;
+            e.AttachNetId = attachNetId;
+            e.AttachOffset = attachOffset;
+            if (attachKind != 0)
+            {
+                // 附着型持续特效的兜底生命放宽到 6 秒（正常结束由 FxStop 精确通知），避免默认 2 秒提前熄灭
+                if (life < 6f) life = 6f;
+            }
+
+            byte[] payload = BuildFxPayload(LocalPlayerId, fxId, attachKind, attachNetId, attachOffset.x, attachOffset.y,
+                e.Tag, e.PrefabName, p.x, p.y, rot, sc.x, sc.y, life, flags, text, color);
             if (_role == CoopRole.Host)
             {
                 BroadcastFxToClients(payload, null);
@@ -173,7 +212,121 @@ namespace LMaxLanCoop
             if (_fxEmitLogged < 12)
             {
                 _fxEmitLogged++;
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] emit role=" + _role + " tag=" + e.Tag + " prefab=" + e.PrefabName + " text=" + text + " life=" + life.ToString("F2"));
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] emit role=" + _role + " tag=" + e.Tag + " prefab=" + e.PrefabName + " text=" + text + " life=" + life.ToString("F2")
+                    + " fxId=" + fxId + " attach=" + attachKind + ":" + attachNetId);
+            }
+        }
+
+        // 0.4.5：判断池化特效是否被挂到敌方单位下；返回 1 并输出敌方 netId 与相对目标的世界偏移，否则返回 0（静态特效）。
+        // 只沿父链向上找，避免误把对象池根节点或玩家自身当作附着目标。
+        private byte ResolveFxAttachTarget(GameObject go, Vector3 worldPos, out int attachNetId, out Vector2 attachOffset)
+        {
+            attachNetId = 0;
+            attachOffset = Vector2.zero;
+            if (_role != CoopRole.Host || go == null) return 0;
+            Transform t = go.transform.parent;
+            while (t != null)
+            {
+                int netId;
+                if (_enemyNetIds.TryGetValue(t.gameObject.GetInstanceID(), out netId))
+                {
+                    attachNetId = netId;
+                    Vector3 d = worldPos - t.position;
+                    attachOffset = new Vector2(d.x, d.y);
+                    return 1;
+                }
+                AIComponent ai = t.GetComponent<AIComponent>();
+                if (ai != null)
+                {
+                    attachNetId = GetNetId(ai.gameObject, _enemyNetIds);
+                    Vector3 d = worldPos - ai.transform.position;
+                    attachOffset = new Vector2(d.x, d.y);
+                    return 1;
+                }
+                t = t.parent;
+            }
+            return 0;
+        }
+
+        // 0.4.5：源端附着型特效被停用/回收时发送结束通知（主机广播可靠包，房客发可靠包给主机转播）
+        private void SendFxStop(FxWatchEntry e)
+        {
+            if (e == null || e.FxId == 0) return;
+            byte[] payload = BuildFxStopPayload(LocalPlayerId, e.FxId);
+            try
+            {
+                if (_role == CoopRole.Host)
+                {
+                    BroadcastFxStopToClients(payload, null);
+                }
+                else if (_role == CoopRole.Client)
+                {
+                    SendToHostReliable(MsgType.FxStop, payload);
+                }
+                _fxStopSent++;
+                if (_fxStopLogged < 8)
+                {
+                    _fxStopLogged++;
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] stop sent role=" + _role + " tag=" + e.Tag + " fxId=" + e.FxId);
+                }
+            }
+            catch { }
+        }
+
+        private static byte[] BuildFxStopPayload(uint originId, int fxId)
+        {
+            using (MemoryStream ms = new MemoryStream(8))
+            using (BinaryWriter w = new BinaryWriter(ms))
+            {
+                w.Write(originId);
+                w.Write(fxId);
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        private void BroadcastFxStopToClients(byte[] payload, LobbyMember except)
+        {
+            if (_peer == null || payload == null) return;
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m == null || m.IsHost || m.EndPoint == null) continue;
+                if (m == except || !m.InBattleConnected) continue;
+                _peer.SendReliable(m.EndPoint, MsgType.FxStop, payload);
+            }
+        }
+
+        private void HandleFxStop(byte[] payload, IPEndPoint from)
+        {
+            if (payload == null || payload.Length < 8) return;
+            uint originId;
+            int fxId;
+            try
+            {
+                using (MemoryStream ms = new MemoryStream(payload, false))
+                using (BinaryReader r = new BinaryReader(ms))
+                {
+                    originId = r.ReadUInt32();
+                    fxId = r.ReadInt32();
+                }
+            }
+            catch { return; }
+            if (_role == CoopRole.Host)
+            {
+                LobbyMember member = FindMemberByEndPoint(from);
+                if (member == null || member.IsHost) return;
+                CoopFx.Stop(originId, fxId);
+                BroadcastFxStopToClients(payload, member);
+            }
+            else if (_role == CoopRole.Client)
+            {
+                CoopFx.Stop(originId, fxId);
+            }
+            _fxStopRecv++;
+            if (_fxStopLogged < 8)
+            {
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] stop recv role=" + _role + " origin=" + originId + " fxId=" + fxId);
             }
         }
 
@@ -200,10 +353,11 @@ namespace LMaxLanCoop
             return 2.0f;
         }
 
-        private static byte[] BuildFxPayload(uint originId, string tag, string prefabName,
+        private static byte[] BuildFxPayload(uint originId, int fxId, byte attachKind, int attachNetId, float offX, float offY,
+            string tag, string prefabName,
             float x, float y, float rotZ, float sx, float sy, float life, byte flags, string text, Color32 color)
         {
-            using (MemoryStream ms = new MemoryStream(128))
+            using (MemoryStream ms = new MemoryStream(144))
             using (BinaryWriter w = new BinaryWriter(ms))
             {
                 w.Write(originId);
@@ -215,6 +369,11 @@ namespace LMaxLanCoop
                 w.Write(flags);
                 w.Write(text ?? "");
                 w.Write(color.r); w.Write(color.g); w.Write(color.b); w.Write(color.a);
+                // 0.4.5 / 协议 v7：实例标识与附着信息（追加在旧字段尾部）
+                w.Write(fxId);
+                w.Write(attachKind);
+                w.Write(attachNetId);
+                w.Write(offX); w.Write(offY);
                 w.Flush();
                 return ms.ToArray();
             }
@@ -242,6 +401,9 @@ namespace LMaxLanCoop
                 float x, y, rotZ, sx, sy, life;
                 byte flags;
                 Color32 color;
+                int fxId, attachNetId;
+                byte attachKind;
+                float offX, offY;
                 using (MemoryStream ms = new MemoryStream(payload, false))
                 using (BinaryReader r = new BinaryReader(ms))
                 {
@@ -254,6 +416,11 @@ namespace LMaxLanCoop
                     flags = r.ReadByte();
                     text = r.ReadString();
                     color = new Color32(r.ReadByte(), r.ReadByte(), r.ReadByte(), r.ReadByte());
+                    // 0.4.5 / 协议 v7：实例标识与附着信息
+                    fxId = r.ReadInt32();
+                    attachKind = r.ReadByte();
+                    attachNetId = r.ReadInt32();
+                    offX = r.ReadSingle(); offY = r.ReadSingle();
                 }
                 if (string.IsNullOrEmpty(tag) || tag.Length > 64 || prefabName.Length > 128) return;
                 if (text.Length > 64) text = text.Substring(0, 64);
@@ -261,7 +428,8 @@ namespace LMaxLanCoop
                 if (_fxRecvLogged < 12)
                 {
                     _fxRecvLogged++;
-                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] recv role=" + _role + " from=" + (from != null ? from.ToString() : "?") + " origin=" + originId + " tag=" + tag + " prefab=" + prefabName + " text=" + text);
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][Fx] recv role=" + _role + " from=" + (from != null ? from.ToString() : "?") + " origin=" + originId + " tag=" + tag + " prefab=" + prefabName + " text=" + text
+                        + " fxId=" + fxId + " attach=" + attachKind + ":" + attachNetId);
                 }
 
                 if (_role == CoopRole.Host)
@@ -269,13 +437,13 @@ namespace LMaxLanCoop
                     // 只接收已连接房客发来的事件，并在主机本地回放后转发给其他房客
                     LobbyMember member = FindMemberByEndPoint(from);
                     if (member == null || member.IsHost) return;
-                    CoopFx.Play(tag, prefabName, new Vector3(x, y, 0f), rotZ, new Vector2(sx, sy), life, flags, text, color);
+                    CoopFx.Play(originId, fxId, attachKind, attachNetId, new Vector2(offX, offY), tag, prefabName, new Vector3(x, y, 0f), rotZ, new Vector2(sx, sy), life, flags, text, color);
                     BroadcastFxToClients(payload, member);
                 }
                 else if (_role == CoopRole.Client)
                 {
                     if (_phase != CoopPhase.Active) return;
-                    CoopFx.Play(tag, prefabName, new Vector3(x, y, 0f), rotZ, new Vector2(sx, sy), life, flags, text, color);
+                    CoopFx.Play(originId, fxId, attachKind, attachNetId, new Vector2(offX, offY), tag, prefabName, new Vector3(x, y, 0f), rotZ, new Vector2(sx, sy), life, flags, text, color);
                 }
             }
             catch (Exception ex)
@@ -284,12 +452,44 @@ namespace LMaxLanCoop
             }
         }
 
+        // 0.4.5：CoopFx 逐帧驱赶附着型特效时调用；kind=1 表示敌方单位 netId。
+        // 客户端在敌方木偶表里找，主机在真实敌人反向索引里找；找不到说明目标已死亡/离场，回放侧应立即结束特效。
+        public static bool TryResolveFxAttachPosition(int kind, int netId, out Vector3 pos)
+        {
+            pos = Vector3.zero;
+            CoopSession s = Instance;
+            if (s == null || s._phase != CoopPhase.Active) return false;
+            if (kind != 1) return false;
+            if (s._role == CoopRole.Client)
+            {
+                NetPuppet p;
+                if (s._enemyPuppets.TryGetValue(netId, out p) && p != null && p.gameObject.activeInHierarchy)
+                {
+                    pos = p.transform.position;
+                    return true;
+                }
+                return false;
+            }
+            if (s._role == CoopRole.Host)
+            {
+                AIComponent ai;
+                if (s._hostEnemyByNetId.TryGetValue(netId, out ai) && ai != null && ai.gameObject.activeInHierarchy)
+                {
+                    pos = ai.transform.position;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+
         private void ResetFxRuntimeForNewBattle()
         {
             _fxWatch.Clear();
             _fxRemoveScratch.Clear();
             _fxTagCache.Clear();
             _fxEmitCount = 0; _fxRecvCount = 0; _fxEmitLogged = 0; _fxRecvLogged = 0;
+            _fxStopSent = 0; _fxStopRecv = 0; _fxStopLogged = 0;
             CoopFx.ResetAll();
         }
     }

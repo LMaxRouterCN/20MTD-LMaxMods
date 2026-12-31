@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using flanne;
 using flanne.Core;
@@ -39,6 +40,29 @@ namespace LMaxLanCoop
         private readonly List<int> _skillFieldRemoveScratch = new List<int>();
         private int _skillFieldsLogged;
 
+        // ---------------- Vacuum 吸引场（0.4.5 / 协议 v7：露娜黑洞等持续吸怪技能） ----------------
+        // 原版 Vacuum 只在本地物理碰撞里把范围内带 MoveComponent2D 的敌人往中心拉（vector += dir*strength*dt），
+        // 再在结束时生成 PF_BlackHoleStun 把范围敌人速度清零。房客本地没有真实敌人，必须把吸引场上报主机按同一公式模拟。
+        private sealed class VacuumFieldEntry
+        {
+            public LobbyMember Member;
+            public Vector2 Center;
+            public float Radius;
+            public float Strength;
+            public float EndStunRadius;
+            public float LastSeenAt;
+        }
+
+        private readonly Dictionary<long, VacuumFieldEntry> _hostVacuums = new Dictionary<long, VacuumFieldEntry>();
+        private readonly List<long> _vacuumKeyScratch = new List<long>();
+        private readonly HashSet<long> _vacuumSeenScratch = new HashSet<long>();
+        private int _vacuumFieldsLogged;
+        private int _vacuumPullLogs;
+        private int _vacuumStunLogs;
+        private int _lastSentVacuumCount;
+        private static FieldInfo s_vacuumStrengthField;
+        private static FieldInfo s_vacuumHitTagField;
+
         // ---------------- 技能弹体转发（客户端侧） ----------------
 
         private sealed class SkillProjectileWatch
@@ -72,6 +96,13 @@ namespace LMaxLanCoop
             _skillFieldSeenScratch.Clear();
             _skillFieldInsideScratch.Clear();
             _skillFieldRemoveScratch.Clear();
+            _hostVacuums.Clear();
+            _vacuumKeyScratch.Clear();
+            _vacuumSeenScratch.Clear();
+            _vacuumFieldsLogged = 0;
+            _vacuumPullLogs = 0;
+            _vacuumStunLogs = 0;
+            _lastSentVacuumCount = 0;
             _skillProjectileWatch.Clear();
             _skillSummonHitCooldown.Clear();
             _nextSkillSummonScanAt = 0f;
@@ -143,14 +174,15 @@ namespace LMaxLanCoop
             if (now < _nextSkillFieldSendAt) return;
             _nextSkillFieldSendAt = now + Mathf.Max(0.03f, LanCoopPlugin.SkillFieldSendInterval);
 
-            // 本地倒地/无玩家时上报空表，让主机立即停止用旧伤害场继续结算
+            // 本地倒地/无玩家时上报空表，让主机立即停止用旧伤害场/吸引场继续结算
             bool canSend = !IsLocalClientDowned && (_localPlayer != null || PlayerController.Instance != null);
             if (!canSend)
             {
-                if (_lastSentSkillFieldCount > 0)
+                if (_lastSentSkillFieldCount > 0 || _lastSentVacuumCount > 0)
                 {
-                    SendSkillFieldBatch(null);
+                    SendSkillFieldBatch(null, null);
                     _lastSentSkillFieldCount = 0;
+                    _lastSentVacuumCount = 0;
                 }
                 return;
             }
@@ -180,16 +212,96 @@ namespace LMaxLanCoop
                 LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 扫描技能伤害场失败: " + ex.Message);
             }
 
-            SendSkillFieldBatch(fields);
+            // 0.4.5：同时扫描本地激活的 Vacuum（露娜黑洞等吸引场），与伤害场同包上报
+            List<Vacuum> vacuums = new List<Vacuum>();
+            try
+            {
+                Vacuum[] allVac = FindObjectsOfType<Vacuum>();
+                for (int i = 0; i < allVac.Length; i++)
+                {
+                    Vacuum v = allVac[i];
+                    if (v == null || !v.gameObject.activeInHierarchy || !v.enabled) continue;
+                    if (v.GetComponentInParent<CoopProxyAvatar>() != null) continue;
+                    // 主机的吸引模拟只作用于敌人；hitTag 不包含 Enemy 的吸引场不上报
+                    string hitTag = ReadVacuumHitTag(v);
+                    if (!string.IsNullOrEmpty(hitTag) && hitTag.IndexOf("Enemy", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (ReadVacuumStrength(v) <= 0f) continue;
+                    Collider2D col = v.GetComponent<Collider2D>();
+                    if (col == null) col = v.GetComponentInChildren<Collider2D>();
+                    if (col == null || !col.enabled || !col.gameObject.activeInHierarchy) continue;
+                    Bounds b = col.bounds;
+                    float radius = Mathf.Max(b.extents.x, b.extents.y);
+                    if (radius <= 0.05f || radius > 30f) continue;
+                    vacuums.Add(v);
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 扫描技能吸引场失败: " + ex.Message);
+            }
+
+            SendSkillFieldBatch(fields, vacuums);
             _lastSentSkillFieldCount = fields.Count;
+            _lastSentVacuumCount = vacuums.Count;
             if (fields.Count > 0 && _skillFieldsLogged < 6)
             {
                 _skillFieldsLogged++;
                 LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] skill field report count=" + fields.Count + " first=" + fields[0].GetType().Name + " dmg=" + fields[0].damageAmount);
             }
+            if (vacuums.Count > 0 && _vacuumFieldsLogged < 6)
+            {
+                _vacuumFieldsLogged++;
+                Vacuum v0 = vacuums[0];
+                Collider2D c0 = v0.GetComponent<Collider2D>() ?? v0.GetComponentInChildren<Collider2D>();
+                float r0 = c0 != null ? Mathf.Max(c0.bounds.extents.x, c0.bounds.extents.y) : 0f;
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] vacuum field report count=" + vacuums.Count + " first=" + v0.name
+                    + " radius=" + r0.ToString("F2") + " strength=" + ReadVacuumStrength(v0).ToString("F1")
+                    + " stunR=" + ReadVacuumEndStunRadius(v0).ToString("F2"));
+            }
         }
 
-        private void SendSkillFieldBatch(List<HarmfulOnContact> fields)
+        // 0.4.5：读取原版 Vacuum 的私有序列化字段（vacuumStrength / hitTag）
+        private static float ReadVacuumStrength(Vacuum v)
+        {
+            if (v == null) return 0f;
+            if (s_vacuumStrengthField == null)
+                s_vacuumStrengthField = typeof(Vacuum).GetField("vacuumStrength", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (s_vacuumStrengthField == null) return 0f;
+            object val = s_vacuumStrengthField.GetValue(v);
+            return val is float ? (float)val : 0f;
+        }
+
+        private static string ReadVacuumHitTag(Vacuum v)
+        {
+            if (v == null) return "";
+            if (s_vacuumHitTagField == null)
+                s_vacuumHitTagField = typeof(Vacuum).GetField("hitTag", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (s_vacuumHitTagField == null) return "";
+            return s_vacuumHitTagField.GetValue(v) as string ?? "";
+        }
+
+        // 0.4.5：读取 Vacuum 结束时由 SpawnPrefabFromObjectPool 生成的眩晕预制体碰撞半径（PF_BlackHoleStun 为 2）
+        private static float ReadVacuumEndStunRadius(Vacuum v)
+        {
+            if (v == null) return 0f;
+            MonoBehaviour[] mbs = v.GetComponents<MonoBehaviour>();
+            for (int i = 0; i < mbs.Length; i++)
+            {
+                MonoBehaviour mb = mbs[i];
+                if (mb == null) continue;
+                Type t = mb.GetType();
+                if (t.Name != "SpawnPrefabFromObjectPool") continue;
+                FieldInfo pf = t.GetField("prefab", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                GameObject prefab = pf != null ? pf.GetValue(mb) as GameObject : null;
+                if (prefab == null) continue;
+                CircleCollider2D sc = prefab.GetComponent<CircleCollider2D>();
+                if (sc == null) sc = prefab.GetComponentInChildren<CircleCollider2D>(true);
+                if (sc != null) return Mathf.Clamp(sc.radius, 0.05f, 20f);
+            }
+            return 0f;
+        }
+
+        private void SendSkillFieldBatch(List<HarmfulOnContact> fields, List<Vacuum> vacuums)
         {
             try
             {
@@ -217,6 +329,34 @@ namespace LMaxLanCoop
                     w.Flush();
                     ms.Position = 0;
                     w.Write(written);
+                    w.Flush();
+                    // 0.4.5 / 协议 v7：回到流末尾追加 Vacuum 吸引场段（count + 每条：id, x, y, radius, strength, endStunRadius）
+                    ms.Position = ms.Length;
+                    List<Vacuum> validVacs = new List<Vacuum>();
+                    int vmax = vacuums != null ? Mathf.Min(vacuums.Count, 16) : 0;
+                    for (int i = 0; i < vmax; i++)
+                    {
+                        Vacuum v = vacuums[i];
+                        if (v == null || !v.gameObject.activeInHierarchy) continue;
+                        if (ReadVacuumStrength(v) <= 0f) continue;
+                        Collider2D col = v.GetComponent<Collider2D>();
+                        if (col == null) col = v.GetComponentInChildren<Collider2D>();
+                        if (col == null || !col.enabled) continue;
+                        validVacs.Add(v);
+                    }
+                    w.Write(validVacs.Count);
+                    for (int i = 0; i < validVacs.Count; i++)
+                    {
+                        Vacuum v = validVacs[i];
+                        Collider2D col = v.GetComponent<Collider2D>();
+                        if (col == null) col = v.GetComponentInChildren<Collider2D>();
+                        Bounds b = col.bounds;
+                        w.Write(v.GetInstanceID());
+                        w.Write(b.center.x); w.Write(b.center.y);
+                        w.Write(Mathf.Max(b.extents.x, b.extents.y));
+                        w.Write(Mathf.Clamp(ReadVacuumStrength(v), 0f, 200f));
+                        w.Write(Mathf.Clamp(ReadVacuumEndStunRadius(v), 0f, 20f));
+                    }
                     w.Flush();
                     SendToHostFast(MsgType.SkillField, ms.ToArray());
                 }
@@ -465,6 +605,7 @@ namespace LMaxLanCoop
             if (m == null || m.IsHost) return;
             if (!m.InBattleConnected || m.EndPoint == null) return;
             _skillFieldSeenScratch.Clear();
+            _vacuumSeenScratch.Clear();
             try
             {
                 using (MemoryStream ms = new MemoryStream(payload, false))
@@ -492,6 +633,31 @@ namespace LMaxLanCoop
                         e.LastSeenAt = now;
                         _skillFieldSeenScratch.Add(key);
                     }
+                    // 0.4.5 / 协议 v7：读取续在后面的 Vacuum 吸引场段
+                    int vacCount = Mathf.Clamp(r.ReadInt32(), 0, 32);
+                    for (int i = 0; i < vacCount; i++)
+                    {
+                        int vacId = r.ReadInt32();
+                        float cx = r.ReadSingle();
+                        float cy = r.ReadSingle();
+                        float radius = Mathf.Clamp(r.ReadSingle(), 0.05f, 30f);
+                        float strength = Mathf.Clamp(r.ReadSingle(), 0f, 200f);
+                        float endStun = Mathf.Clamp(r.ReadSingle(), 0f, 20f);
+                        long key = ((long)m.PlayerId << 32) ^ (uint)vacId;
+                        VacuumFieldEntry ve;
+                        if (!_hostVacuums.TryGetValue(key, out ve))
+                        {
+                            ve = new VacuumFieldEntry { Member = m };
+                            _hostVacuums[key] = ve;
+                        }
+                        ve.Member = m;
+                        ve.Center = new Vector2(cx, cy);
+                        ve.Radius = radius;
+                        ve.Strength = strength;
+                        ve.EndStunRadius = endStun;
+                        ve.LastSeenAt = now;
+                        _vacuumSeenScratch.Add(key);
+                    }
                 }
                 // 同一次上报里没出现的旧 fieldId 立即移除（技能结束/召唤物消失时不用等超时）
                 if (_hostSkillFields.Count > 0)
@@ -504,6 +670,22 @@ namespace LMaxLanCoop
                     }
                     for (int i = 0; i < _skillFieldKeyScratch.Count; i++) _hostSkillFields.Remove(_skillFieldKeyScratch[i]);
                 }
+                // 0.4.5：消失的 Vacuum 吸引场按原版 SpawnPrefabFromObjectPool(PF_BlackHoleStun) 的碰撞半径触发一次收尾眩晕
+                if (_hostVacuums.Count > 0)
+                {
+                    _vacuumKeyScratch.Clear();
+                    foreach (KeyValuePair<long, VacuumFieldEntry> kv in _hostVacuums)
+                    {
+                        if (kv.Value != null && kv.Value.Member == m && !_vacuumSeenScratch.Contains(kv.Key))
+                            _vacuumKeyScratch.Add(kv.Key);
+                    }
+                    for (int i = 0; i < _vacuumKeyScratch.Count; i++)
+                    {
+                        VacuumFieldEntry ve;
+                        if (_hostVacuums.TryGetValue(_vacuumKeyScratch[i], out ve)) ApplyVacuumEndStun(ve);
+                        _hostVacuums.Remove(_vacuumKeyScratch[i]);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -511,11 +693,40 @@ namespace LMaxLanCoop
             }
         }
 
-        private void UpdateHostSkillFields(float now)
+        // 0.4.5：Vacuum 结束眩晕——按原版 PF_BlackHoleStun（Knockback 力度 0 + CircleCollider2D）把范围内敌人的移动向量清零
+        private void ApplyVacuumEndStun(VacuumFieldEntry e)
         {
-            if (_hostSkillFields.Count == 0) return;
+            if (e == null || e.EndStunRadius <= 0f) return;
             AIController aiController = AIController.SharedInstance;
             List<AIComponent> enemies = aiController != null ? aiController.enemies : null;
+            if (enemies == null) return;
+            float rSqr = e.EndStunRadius * e.EndStunRadius;
+            int hit = 0;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                AIComponent ai = enemies[i];
+                if (ai == null || !ai.gameObject.activeInHierarchy) continue;
+                Vector2 ep = ai.transform.position;
+                if ((ep - e.Center).sqrMagnitude > rSqr) continue;
+                MoveComponent2D mc = ai.GetComponentInParent<MoveComponent2D>();
+                if (mc == null || mc.knockbackImmune) continue;
+                mc.vector = Vector2.zero;
+                hit++;
+            }
+            if (hit > 0 && _vacuumStunLogs < 6)
+            {
+                _vacuumStunLogs++;
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] vacuum end stun applied from " + (e.Member != null ? e.Member.Name : "?")
+                    + " radius=" + e.EndStunRadius.ToString("F1") + " enemies=" + hit);
+            }
+        }
+
+        private void UpdateHostSkillFields(float now)
+        {
+            if (_hostSkillFields.Count == 0 && _hostVacuums.Count == 0) return;
+            AIController aiController = AIController.SharedInstance;
+            List<AIComponent> enemies = aiController != null ? aiController.enemies : null;
+            float dt = Time.deltaTime;
 
             _skillFieldKeyScratch.Clear();
             foreach (KeyValuePair<long, SkillFieldEntry> kv in _hostSkillFields)
@@ -560,6 +771,46 @@ namespace LMaxLanCoop
                 }
             }
             for (int i = 0; i < _skillFieldKeyScratch.Count; i++) _hostSkillFields.Remove(_skillFieldKeyScratch[i]);
+
+            // 0.4.5：Vacuum 吸引场逐帧模拟——与 flanne.Vacuum.Update 同公式：vector += 指向中心单位向量 * strength * dt
+            if (_hostVacuums.Count > 0)
+            {
+                _vacuumKeyScratch.Clear();
+                foreach (KeyValuePair<long, VacuumFieldEntry> kv in _hostVacuums)
+                {
+                    VacuumFieldEntry ve = kv.Value;
+                    bool stale = ve == null || ve.Member == null || now - ve.LastSeenAt > 0.4f
+                        || ve.Member.EndPoint == null || !ve.Member.InBattleConnected
+                        || ve.Member.LifeState != CoopLifeState.Alive;
+                    if (stale)
+                    {
+                        ApplyVacuumEndStun(ve);
+                        _vacuumKeyScratch.Add(kv.Key);
+                        continue;
+                    }
+                    if (enemies == null || ve.Strength <= 0f) continue;
+                    float vr = ve.Radius + 0.35f;
+                    float vrSqr = vr * vr;
+                    for (int i = 0; i < enemies.Count; i++)
+                    {
+                        AIComponent ai = enemies[i];
+                        if (ai == null || !ai.gameObject.activeInHierarchy) continue;
+                        Vector2 ep = ai.transform.position;
+                        Vector2 toCenter = ve.Center - ep;
+                        if (toCenter.sqrMagnitude > vrSqr || toCenter.sqrMagnitude < 0.0001f) continue;
+                        MoveComponent2D mc = ai.GetComponentInParent<MoveComponent2D>();
+                        if (mc == null || mc.knockbackImmune) continue;
+                        mc.vector += toCenter.normalized * ve.Strength * dt;
+                        if (_vacuumPullLogs < 6)
+                        {
+                            _vacuumPullLogs++;
+                            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] vacuum pull applied from " + (ve.Member != null ? ve.Member.Name : "?")
+                                + " enemy=" + ai.GetInstanceID() + " strength=" + ve.Strength.ToString("F1") + " radius=" + ve.Radius.ToString("F1"));
+                        }
+                    }
+                }
+                for (int i = 0; i < _vacuumKeyScratch.Count; i++) _hostVacuums.Remove(_vacuumKeyScratch[i]);
+            }
         }
 
         // ---------------- 击退 ----------------

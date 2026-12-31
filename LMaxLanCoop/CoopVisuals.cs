@@ -208,6 +208,22 @@ namespace LMaxLanCoop
             return found;
         }
 
+        // 0.4.5：原版模板里的 FogRevealRed / FogRevealBlue 子物体由原版脚本控制显隐（迷雾染色圆盘）。
+        // 木偶克隆与特效回放都会剥掉 FogReveal 脚本，若不处理这些子 SpriteRenderer 会以红/蓝/白圆圈的样子留在画面上。
+        // 统一按名称隐藏，供 CoopVisuals 克隆与 CoopFx 回放共用。
+        public static void HideFogRevealVisuals(GameObject root)
+        {
+            if (root == null) return;
+            Transform[] all = root.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                Transform t = all[i];
+                if (t == null || t == root.transform) continue;
+                if (t.name.StartsWith("FogReveal", StringComparison.OrdinalIgnoreCase))
+                    t.gameObject.SetActive(false);
+            }
+        }
+
         // 0.4.3：敌人与弹体共用“克隆模板并剥掉全部游戏逻辑脚本/碰撞/刚体”的安全视觉克隆实现。
         // 克隆先在 inactive 容器里剥脚本再挂到父节点，避免 Awake/OnEnable 把一次性木偶注册进游戏世界。
         private static bool TryCloneStrippedTemplate(string poolTag, Transform parent, out GameObject clone, out List<SpriteRenderer> renderers, out List<Animator> animators)
@@ -255,6 +271,8 @@ namespace LMaxLanCoop
                     audios[i].enabled = false;
                     UnityEngine.Object.Destroy(audios[i]);
                 }
+                // 0.4.5：隐藏 FogRevealRed/Blue 等由原版脚本控制的迷雾圆盘子物体，避免克隆体上出现多余大圆/白圈
+                HideFogRevealVisuals(clone);
                 // 必须在仍在 inactive 容器里时先 SetActive(false)，再挂到 active 的木偶根节点，
                 // 否则重挂瞬间 clone 会激活并触发即将销毁脚本的 Awake/OnEnable。
                 clone.SetActive(false);
@@ -263,7 +281,15 @@ namespace LMaxLanCoop
                 clone.transform.localRotation = Quaternion.identity;
                 clone.transform.localScale = Vector3.one;
                 UnityEngine.Object.Destroy(holder);
-                renderers = new List<SpriteRenderer>(clone.GetComponentsInChildren<SpriteRenderer>(true));
+                // 已隐藏的 FogReveal 子物体不再计入渲染器与半径估算（其 SpriteRenderer 仍会被 GetComponentsInChildren 找到）
+                List<SpriteRenderer> visibleRenderers = new List<SpriteRenderer>();
+                SpriteRenderer[] rawRenderers = clone.GetComponentsInChildren<SpriteRenderer>(true);
+                for (int i = 0; i < rawRenderers.Length; i++)
+                {
+                    SpriteRenderer sr = rawRenderers[i];
+                    if (sr != null && sr.gameObject.activeSelf) visibleRenderers.Add(sr);
+                }
+                renderers = visibleRenderers;
                 animators = new List<Animator>();
                 Animator[] anims = clone.GetComponentsInChildren<Animator>(true);
                 for (int i = 0; i < anims.Length; i++)
@@ -468,6 +494,9 @@ namespace LMaxLanCoop
 
         // 0.4.3：弹体克隆视觉里的 TrailRenderer 列表；对象池复用/瞬移时必须 Clear，避免从旧位置拉出一条长拖尾
         private List<TrailRenderer> _trails;
+        // 0.4.5：拖尾重置挂起标志。Clear() 若在激活/瞬移同一帧立刻恢复渲染，渲染器仍可能保留旧顶点把新旧位置连成一条超长拖尾；
+        // 因此改为 ClearTrails 时先停发并清一次，等本帧位置写入完毕后在 LateUpdate 再清一次并恢复发射。
+        private bool _trailResetPending;
 
         public void SetTrails(List<TrailRenderer> trails)
         {
@@ -477,11 +506,29 @@ namespace LMaxLanCoop
 
         public void ClearTrails()
         {
-            if (_trails == null) return;
+            if (_trails == null || _trails.Count == 0) return;
             for (int i = 0; i < _trails.Count; i++)
             {
                 TrailRenderer tr = _trails[i];
-                if (tr != null) tr.Clear();
+                if (tr == null) continue;
+                tr.emitting = false;
+                tr.Clear();
+            }
+            _trailResetPending = true;
+        }
+
+        // 0.4.5：在 LateUpdate（渲染器采样顶点之前）完成拖尾的最终清空并恢复发射，确保新生命从当前坐标重新起笔
+        private void LateUpdate()
+        {
+            if (!_trailResetPending) return;
+            _trailResetPending = false;
+            if (_trails == null || _trails.Count == 0) return;
+            for (int i = 0; i < _trails.Count; i++)
+            {
+                TrailRenderer tr = _trails[i];
+                if (tr == null) continue;
+                tr.Clear();
+                tr.emitting = true;
             }
         }
 

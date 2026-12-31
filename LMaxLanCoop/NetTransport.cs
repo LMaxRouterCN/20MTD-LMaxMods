@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机协议的消息类型（0.4.3 / 协议 v6；v6 新增房客技能效果桥：击退、伤害场）。
+    /// 联机协议的消息类型（0.4.5 / 协议 v7；v7 扩展 FxEvent 的实例/附着信息并新增 FxStop，技能场追加 Vacuum 吸引场）。
     /// 相比 0.3.0：支持大厅、多远端、独立属性、拾取归属、倒地救援与断线重连。
     /// </summary>
     public enum MsgType : byte
@@ -36,6 +36,7 @@ namespace LMaxLanCoop
         Knockback = 23,            // 主机 -> 客户端：房客代理体被怪物/敌方弹体击退（客户端本地对自身角色施加衰减冲量）
         SkillField = 24,           // 客户端 -> 主机：房客本地持续伤害场（HarmfulOnContact 等）位置/半径/伤害，主机权威对敌人结算
         SkillHit = 25,             // 客户端 -> 主机：房客本地召唤武器（魔剑/乌鸦等 WeaponSummon）碰撞到木偶时上报伤害与击退，主机权威结算
+        FxStop = 26,               // 双向：结束某个池化特效回放（originId+fxId），用于附着在敌人身上的持续特效随源对象停用而消失
     }
 
     /// <summary>传输层向上交付的一个事件。</summary>
