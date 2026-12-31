@@ -24,6 +24,17 @@ namespace LMaxLanCoop
         private List<SpriteRenderer> _bodyRenderers = new List<SpriteRenderer>();
         private List<SpriteRenderer> _gunRenderers = new List<SpriteRenderer>();
         private Transform _gunRoot;
+        // 0.4.0：远端角色/枪各自用对方的 CharacterData/GunData 生成带 Animator 的视觉，
+        // 不再直接照搬本地玩家模板（否则看别人永远和自己同角色同枪、枪口特效常亮、人物无动画）。
+        private readonly List<Animator> _bodyAnimators = new List<Animator>();
+        private readonly List<Animator> _gunAnimators = new List<Animator>();
+        private GameObject _pendingGunVisual;
+        private int _pendingGunFrame;
+        private int _bodyAnimState = -1;
+        private float _nextShootTriggerAt;
+        private float _smoothedSpeed;
+        private Vector3 _lastAnimPos;
+        private bool _hasLastAnimPos;
 
         // 主机权威血量（客户端侧不使用）
         public int Hp;
@@ -54,18 +65,18 @@ namespace LMaxLanCoop
         public int LastMaxHp { get; private set; }
         public int LastShp { get; private set; }
 
-        public static CoopProxyAvatar Create(PlayerController localPlayer, Vector3 position, bool hostSide, string name)
+        public static CoopProxyAvatar Create(PlayerController localPlayer, Vector3 position, bool hostSide, string name, string charName = null, string gunName = null)
         {
             GameObject root = new GameObject(name);
             root.transform.position = position;
             CoopProxyAvatar avatar = root.AddComponent<CoopProxyAvatar>();
             avatar.IsHostSide = hostSide;
-            avatar.BuildVisual(localPlayer, hostSide);
+            avatar.BuildVisual(localPlayer, hostSide, charName, gunName);
             avatar.SetPositionImmediate(position);
             return avatar;
         }
 
-        private void BuildVisual(PlayerController localPlayer, bool hostSide)
+        private void BuildVisual(PlayerController localPlayer, bool hostSide, string charName, string gunName)
         {
             _visual = new VisualTemplate();
             if (localPlayer != null)
@@ -114,7 +125,40 @@ namespace LMaxLanCoop
                 }
             }
 
-            _bodyRenderers = CoopVisuals.CreateRenderers(transform, _visual.Body, "Body");
+            // 角色：优先按对方角色名找 CharacterData，动态创建 SpriteRenderer + Animator；找不到再退回本地静态蓝图。
+            bool bodyBuiltAnimated = false;
+            if (charName != null)
+            {
+                CharacterData cd = CoopSession.FindCharacterAsset(charName);
+                if (cd != null && cd.animController != null && _visual.Body.Count > 0)
+                {
+                    SpriteBlueprint bp = _visual.Body[0];
+                    GameObject bodyGo = new GameObject("BodyAnim");
+                    bodyGo.layer = bp.Layer;
+                    bodyGo.transform.SetParent(transform, false);
+                    bodyGo.transform.localPosition = bp.LocalPosition;
+                    bodyGo.transform.localRotation = bp.LocalRotation;
+                    bodyGo.transform.localScale = bp.LocalScale;
+                    SpriteRenderer sr = bodyGo.AddComponent<SpriteRenderer>();
+                    sr.sprite = bp.Sprite;
+                    sr.color = bp.Color;
+                    sr.sortingLayerID = bp.SortingLayerId;
+                    sr.sortingOrder = bp.SortingOrder;
+                    if (bp.Material != null) sr.sharedMaterial = bp.Material;
+                    sr.enabled = true;
+                    Animator anim = bodyGo.AddComponent<Animator>();
+                    anim.runtimeAnimatorController = cd.animController;
+                    anim.applyRootMotion = false;
+                    anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                    _bodyRenderers.Add(sr);
+                    _bodyAnimators.Add(anim);
+                    bodyBuiltAnimated = true;
+                }
+            }
+            if (!bodyBuiltAnimated)
+            {
+                _bodyRenderers = CoopVisuals.CreateRenderers(transform, _visual.Body, "Body");
+            }
             if (_visual.Shadow.Count > 0)
             {
                 List<SpriteRenderer> shadowRenderers = CoopVisuals.CreateRenderers(transform, _visual.Shadow, "Shadow");
@@ -125,13 +169,83 @@ namespace LMaxLanCoop
             GameObject gunGo = new GameObject("GunRoot");
             gunGo.transform.SetParent(transform, false);
             _gunRoot = gunGo.transform;
-            _gunRenderers = CoopVisuals.CreateRenderers(_gunRoot, _visual.Gun, "Gun");
+            bool gunBuiltAnimated = false;
+            if (gunName != null)
+            {
+                GunData gd = CoopSession.FindGunAsset(gunName);
+                if (gd != null && gd.model != null)
+                {
+                    gunBuiltAnimated = BuildAnimatedGun(gd.model);
+                }
+            }
+            if (!gunBuiltAnimated)
+            {
+                _gunRenderers = CoopVisuals.CreateRenderers(_gunRoot, _visual.Gun, "Gun");
+            }
             RegisterTinted(_bodyRenderers);
             RegisterTinted(_gunRenderers);
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 代理外观 char=" + (charName ?? "?") + " bodyAnim=" + bodyBuiltAnimated + " bodyAnims=" + _bodyAnimators.Count
+                + " gun=" + (gunName ?? "?") + " gunModel=" + gunBuiltAnimated + " gunAnims=" + _gunAnimators.Count + " gunRenderers=" + _gunRenderers.Count);
 
             if (hostSide)
             {
                 BuildHurtbox();
+            }
+        }
+
+        // 克隆真实枪械模型并去掉所有逻辑脚本（Shooter 等），保留 SpriteRenderer 与 Animator；
+        // 初始保持 inactive，下一帧脚本销毁后再启用，避免 Shooter.Start 访问全局对象。
+        private bool BuildAnimatedGun(GameObject model)
+        {
+            GameObject holder = new GameObject("NetGunTemplateHolder");
+            holder.SetActive(false);
+            GameObject clone = null;
+            try
+            {
+                clone = Instantiate(model, holder.transform, false);
+                if (clone == null) { Destroy(holder); return false; }
+                clone.name = "GunModel";
+                MonoBehaviour[] scripts = clone.GetComponentsInChildren<MonoBehaviour>(true);
+                for (int i = 0; i < scripts.Length; i++)
+                {
+                    if (scripts[i] == null) continue;
+                    scripts[i].enabled = false;
+                    Destroy(scripts[i]);
+                }
+                Collider2D[] cols = clone.GetComponentsInChildren<Collider2D>(true);
+                for (int i = 0; i < cols.Length; i++) { if (cols[i] != null) { cols[i].enabled = false; Destroy(cols[i]); } }
+                Rigidbody2D[] rbs = clone.GetComponentsInChildren<Rigidbody2D>(true);
+                for (int i = 0; i < rbs.Length; i++) { if (rbs[i] != null) { rbs[i].simulated = false; Destroy(rbs[i]); } }
+                AudioSource[] audios = clone.GetComponentsInChildren<AudioSource>(true);
+                for (int i = 0; i < audios.Length; i++) { if (audios[i] != null) { audios[i].Stop(); audios[i].enabled = false; Destroy(audios[i]); } }
+                List<SpriteRenderer> renderers = new List<SpriteRenderer>(clone.GetComponentsInChildren<SpriteRenderer>(true));
+                if (renderers.Count == 0)
+                {
+                    Destroy(clone);
+                    Destroy(holder);
+                    return false;
+                }
+                clone.SetActive(false);
+                clone.transform.SetParent(_gunRoot, false);
+                clone.transform.localPosition = Vector3.zero;
+                Destroy(holder);
+                _gunRenderers = renderers;
+                _gunAnimators.Clear();
+                Animator[] anims = clone.GetComponentsInChildren<Animator>(true);
+                for (int i = 0; i < anims.Length; i++)
+                {
+                    if (anims[i] != null && anims[i].runtimeAnimatorController != null) _gunAnimators.Add(anims[i]);
+                }
+                _pendingGunVisual = clone;
+                _pendingGunFrame = Time.frameCount + 1;
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 克隆枪械模型失败: " + ex.Message);
+                if (clone != null) Destroy(clone);
+                Destroy(holder);
+                return false;
             }
         }
 
@@ -208,6 +322,7 @@ namespace LMaxLanCoop
             {
                 _hurtboxCollider.enabled = !offline && LifeState == CoopLifeState.Alive;
             }
+            _bodyAnimState = -1; // 强制下一帧刷新一次动画状态（离线变灰/复活恢复）
         }
 
         /// <summary>主机侧：队友救援成功后恢复 1 点血并回到存活状态。</summary>
@@ -236,6 +351,8 @@ namespace LMaxLanCoop
             _targetPos = pos;
             transform.position = pos;
             _poseInitialized = true;
+            _hasLastAnimPos = false;
+            _smoothedSpeed = 0f;
         }
 
         // 客户端输入到达时调用（主机侧）
@@ -300,8 +417,73 @@ namespace LMaxLanCoop
             _invincibleUntil = 0f;
         }
 
+        // 远端开火：由主机 HandleFire 或客户端快照 Firing 触发，驱动克隆枪的 Attack 动画（含枪口特效）。
+        // 节流避免高射速时每帧重置动画。
+        public void TriggerShoot()
+        {
+            if (_gunAnimators.Count == 0) return;
+            float now = Time.unscaledTime;
+            if (now < _nextShootTriggerAt) return;
+            _nextShootTriggerAt = now + 0.06f;
+            for (int i = 0; i < _gunAnimators.Count; i++)
+            {
+                Animator a = _gunAnimators[i];
+                if (a == null || a.runtimeAnimatorController == null) continue;
+                if (!HasAnimParam(a, "Attack")) continue;
+                try { a.SetTrigger("Attack"); } catch { }
+            }
+        }
+
+        private static bool HasAnimParam(Animator a, string param)
+        {
+            if (a == null) return false;
+            AnimatorControllerParameter[] ps = a.parameters;
+            for (int i = 0; i < ps.Length; i++)
+            {
+                if (ps[i].name == param) return true;
+            }
+            return false;
+        }
+
+        // 远端角色动画：按插值后的移动速度在 Idle / Run 之间切原版触发器；倒地/离线尸体保持 Idle。
+        private void UpdateBodyAnimation()
+        {
+            if (_bodyAnimators.Count == 0) return;
+            bool moving = !_offlineVisual && LifeState == CoopLifeState.Alive && _smoothedSpeed > 0.35f;
+            int want = moving ? 1 : 0;
+            if (want == _bodyAnimState) return;
+            _bodyAnimState = want;
+            for (int i = 0; i < _bodyAnimators.Count; i++)
+            {
+                Animator a = _bodyAnimators[i];
+                if (a == null || a.runtimeAnimatorController == null) continue;
+                try
+                {
+                    if (HasAnimParam(a, "Idle")) a.ResetTrigger("Idle");
+                    if (HasAnimParam(a, "Walk")) a.ResetTrigger("Walk");
+                    if (HasAnimParam(a, "Run")) a.ResetTrigger("Run");
+                    if (want == 1)
+                    {
+                        if (HasAnimParam(a, "Run")) a.SetTrigger("Run");
+                        else if (HasAnimParam(a, "Walk")) a.SetTrigger("Walk");
+                    }
+                    else if (HasAnimParam(a, "Idle"))
+                    {
+                        a.SetTrigger("Idle");
+                    }
+                }
+                catch { }
+            }
+        }
+
         private void Update()
         {
+            if (_pendingGunVisual != null && Time.frameCount >= _pendingGunFrame)
+            {
+                GameObject gv = _pendingGunVisual;
+                _pendingGunVisual = null;
+                if (gv != null) gv.SetActive(true);
+            }
             if (!_poseInitialized) return;
             Vector3 cur = transform.position;
             float distSqr = (cur - _targetPos).sqrMagnitude;
@@ -315,7 +497,20 @@ namespace LMaxLanCoop
                 float t = 1f - Mathf.Exp(-22f * Time.deltaTime);
                 transform.position = Vector3.Lerp(cur, _targetPos, t);
             }
+            float dt = Time.deltaTime;
+            if (dt > 0.0001f)
+            {
+                Vector3 posNow = transform.position;
+                if (_hasLastAnimPos)
+                {
+                    float sp = Vector3.Distance(posNow, _lastAnimPos) / dt;
+                    _smoothedSpeed = Mathf.Lerp(_smoothedSpeed, sp, 1f - Mathf.Exp(-12f * dt));
+                }
+                _lastAnimPos = posNow;
+                _hasLastAnimPos = true;
+            }
             ApplyVisualPose(_targetFacing, _targetAim);
+            UpdateBodyAnimation();
         }
 
         private void ApplyVisualPose(float facingX, Vector2 aim)

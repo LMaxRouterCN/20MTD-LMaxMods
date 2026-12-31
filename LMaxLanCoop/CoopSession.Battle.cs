@@ -286,7 +286,7 @@ namespace LMaxLanCoop
                 if (m.IsHost || !m.InBattleConnected || m.LifeState == CoopLifeState.Offline) continue;
                 if (m.Avatar == null && _localPlayer != null)
                 {
-                    m.Avatar = CoopProxyAvatar.Create(_localPlayer, m.Pos, true, "NetProxy_" + m.Name);
+                    m.Avatar = CoopProxyAvatar.Create(_localPlayer, m.Pos, true, "NetProxy_" + m.Name, m.CharName, m.GunName);
                     if (m.LifeState == CoopLifeState.Downed)
                     {
                         m.Avatar.InitHostHealth(1, Mathf.Max(1, m.MaxHp), m.MaxShp, 0);
@@ -518,6 +518,13 @@ namespace LMaxLanCoop
             }
         }
 
+        // 仅自动测试使用：房主强制判负，模拟全员死亡结算
+        public void DebugForceFailBattleForTest()
+        {
+            if (!IsHostActive) return;
+            FailBattle("自动测试强制全灭");
+        }
+
         public void OnLocalRunEnded(bool survived)
         {
             if (!IsHostActive) return;
@@ -536,7 +543,9 @@ namespace LMaxLanCoop
                 if (m.IsHost || m.EndPoint == null) continue;
                 _peer?.SendReliable(m.EndPoint, MsgType.RunEnded, payload);
             }
-            BeginEndedLinger(Time.unscaledTime + 1.5f, "对局结束", true);
+            // 联机对局结束：保持会话存活直到有人点“重玩/返回房间”，由房主统一发起回大厅；
+            // 不再自动 linger 销毁房间（旧逻辑 1.5 秒后拆房，导致点重玩只能走单人重开）。
+            BeginEndedLinger(0f, "对局结束", false);
         }
 
         private void HostEndBattleAndClose(string reason)
@@ -822,13 +831,16 @@ namespace LMaxLanCoop
                 w.Write((ushort)playerCount);
 
                 LobbyMember host = FindHostMember();
+                bool hostFiring = false;
+                try { hostFiring = _localPlayer.gun != null && _localPlayer.gun.isShooting; } catch { }
                 WriteSnapshotPlayer(w, host != null ? host.PlayerId : LocalPlayerId, true,
                     _localPlayer.transform.position, GetLocalFacing(), GetLocalAimDir(),
                     _hostDowned ? 0 : ph.hp, ph.maxHP, ph.shp, ph.maxSHP,
                     _hostDowned ? CoopLifeState.Downed : CoopLifeState.Alive, _hostReviveProgress,
                     host != null ? host.Name : _localName,
                     host != null ? host.CharName : "",
-                    host != null ? host.GunName : "");
+                    host != null ? host.GunName : "",
+                    hostFiring);
 
                 for (int i = 0; i < _members.Count; i++)
                 {
@@ -847,10 +859,12 @@ namespace LMaxLanCoop
                     int hp = st == CoopLifeState.Alive ? Mathf.Max(0, m.Hp) : 0;
                     int shp = st == CoopLifeState.Alive ? Mathf.Max(0, m.Shp) : 0;
                     float progress = st == CoopLifeState.Downed ? m.ReviveProgress : 0f;
-                    WriteSnapshotPlayer(w, m.PlayerId, false, m.Pos, m.Facing, m.Aim, hp, Mathf.Max(1, m.MaxHp), shp, Mathf.Max(0, m.MaxShp), st, progress, m.Name, m.CharName, m.GunName);
+                    bool memberFiring = st == CoopLifeState.Alive && Time.unscaledTime <= m.NetFiringUntil;
+                    WriteSnapshotPlayer(w, m.PlayerId, false, m.Pos, m.Facing, m.Aim, hp, Mathf.Max(1, m.MaxHp), shp, Mathf.Max(0, m.MaxShp), st, progress, m.Name, m.CharName, m.GunName, memberFiring);
                 }
 
-                // 敌人
+                // 敌人：同步所有激活的 AIComponent（包含场景里不在对象池的静态树 PF_TreeMonster），
+                // 池内对象优先用对象池 tag，其余用标准化后的预制体名（客户端按名字找模板克隆）。
                 List<AIComponent> enemies = AIController.SharedInstance != null ? AIController.SharedInstance.enemies : null;
                 int enemyCount = 0;
                 if (enemies != null)
@@ -858,18 +872,23 @@ namespace LMaxLanCoop
                     for (int i = 0; i < enemies.Count; i++)
                     {
                         AIComponent ai = enemies[i];
-                        if (ai != null && ai.gameObject.activeInHierarchy && _objectTagMap.ContainsKey(ai.gameObject.GetInstanceID())) enemyCount++;
+                        if (ai != null && ai.gameObject.activeInHierarchy) enemyCount++;
                     }
                 }
                 w.Write((ushort)Mathf.Min(enemyCount, ushort.MaxValue));
                 int written = 0;
                 if (enemies != null)
                 {
-                    for (int i = 0; i < enemies.Count && written < enemyCount; i++)
+                    for (int i = 0; i < enemies.Count && written < enemyCount && written < ushort.MaxValue; i++)
                     {
                         AIComponent ai = enemies[i];
                         if (ai == null || !ai.gameObject.activeInHierarchy) continue;
-                        if (!_objectTagMap.TryGetValue(ai.gameObject.GetInstanceID(), out string tag)) continue;
+                        string tag;
+                        if (!_objectTagMap.TryGetValue(ai.gameObject.GetInstanceID(), out tag) || string.IsNullOrEmpty(tag))
+                        {
+                            tag = NormalizeAssetName(ai.gameObject.name);
+                            if (string.IsNullOrEmpty(tag)) tag = "PF_TreeMonster";
+                        }
                         Transform t = ai.transform;
                         int netId = GetNetId(ai.gameObject, _enemyNetIds);
                         w.Write(netId);
@@ -877,6 +896,19 @@ namespace LMaxLanCoop
                         w.Write(t.position.x); w.Write(t.position.y);
                         w.Write(t.rotation.eulerAngles.z);
                         w.Write(t.localScale.x); w.Write(t.localScale.y);
+                        // 动画状态（0 层当前状态 + 归一化时间）：客户端木偶按状态哈希同步行走/攻击/蓄力等动画
+                        int stateHash = 0;
+                        float stateTime = 0f;
+                        Animator anim = ai.animator;
+                        if (anim == null) anim = ai.GetComponentInChildren<Animator>();
+                        if (anim != null && anim.isActiveAndEnabled && anim.runtimeAnimatorController != null)
+                        {
+                            AnimatorStateInfo si = anim.GetCurrentAnimatorStateInfo(0);
+                            stateHash = si.fullPathHash;
+                            stateTime = si.normalizedTime;
+                        }
+                        w.Write(stateHash);
+                        w.Write(stateTime);
                         written++;
                     }
                 }
@@ -948,7 +980,7 @@ namespace LMaxLanCoop
         }
 
         private static void WriteSnapshotPlayer(BinaryWriter w, uint pid, bool isHost, Vector3 pos, float facing, Vector2 aim,
-            int hp, int maxHp, int shp, int maxShp, CoopLifeState lifeState, float reviveProgress, string name, string charName, string gunName)
+            int hp, int maxHp, int shp, int maxShp, CoopLifeState lifeState, float reviveProgress, string name, string charName, string gunName, bool firing)
         {
             w.Write(pid);
             w.Write((byte)(isHost ? 1 : 0));
@@ -961,6 +993,7 @@ namespace LMaxLanCoop
             w.Write(name ?? "");
             w.Write(charName ?? "");
             w.Write(gunName ?? "");
+            w.Write((byte)(firing ? 1 : 0));
         }
 
         private static SnapshotPlayer ReadSnapshotPlayer(BinaryReader r)
@@ -978,6 +1011,7 @@ namespace LMaxLanCoop
             p.Name = r.ReadString();
             p.CharName = r.ReadString();
             p.GunName = r.ReadString();
+            p.Firing = r.ReadByte() != 0;
             return p;
         }
 
@@ -1134,7 +1168,7 @@ namespace LMaxLanCoop
             PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
             if (local != null)
             {
-                m.Avatar = CoopProxyAvatar.Create(local, m.Pos, true, "NetProxy_" + m.Name);
+                m.Avatar = CoopProxyAvatar.Create(local, m.Pos, true, "NetProxy_" + m.Name, m.CharName, m.GunName);
                 if (m.LifeState == CoopLifeState.Downed)
                 {
                     m.Avatar.InitHostHealth(1, Mathf.Max(1, m.MaxHp), m.MaxShp, 0);
@@ -1161,6 +1195,9 @@ namespace LMaxLanCoop
             LobbyMember m = FindMemberByEndPoint(from);
             if (m == null || m.IsHost) return;
             if (m.LifeState != CoopLifeState.Alive || m.Avatar == null || !m.InBattleConnected) return;
+            // 远端开火视觉：记录开火窗口（快照据此发 Firing 给其他客户端），并立即在主机端代理枪上触发开火动画
+            m.NetFiringUntil = Time.unscaledTime + 0.3f;
+            m.Avatar.TriggerShoot();
             ProjectileFactory pf = ProjectileFactory.SharedInstance;
             if (pf == null) return;
             using (MemoryStream ms = new MemoryStream(payload))
@@ -1342,6 +1379,8 @@ namespace LMaxLanCoop
                     float x = r.ReadSingle(), y = r.ReadSingle();
                     float rot = r.ReadSingle();
                     float sx = r.ReadSingle(), sy = r.ReadSingle();
+                    int animState = r.ReadInt32();
+                    float animTime = r.ReadSingle();
                     _seenIds.Add(netId);
                     NetPuppet puppet;
                     if (!_enemyPuppets.TryGetValue(netId, out puppet) || puppet == null)
@@ -1349,10 +1388,12 @@ namespace LMaxLanCoop
                         puppet = _enemyPool.Acquire(tag);
                         _enemyPuppets[netId] = puppet;
                         puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, true);
+                        puppet.SetAnimState(animState, animTime, true);
                     }
                     else
                     {
                         puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, false);
+                        puppet.SetAnimState(animState, animTime, false);
                     }
                 }
                 _staleIds.Clear();
@@ -1473,7 +1514,7 @@ namespace LMaxLanCoop
                 if (isNew)
                 {
                     if (local == null) continue;
-                    av = CoopProxyAvatar.Create(local, sp.Pos, false, "NetProxy_" + (sp.Name ?? "Player"));
+                    av = CoopProxyAvatar.Create(local, sp.Pos, false, "NetProxy_" + (sp.Name ?? "Player"), sp.CharName, sp.GunName);
                     _clientAvatars[sp.PlayerId] = av;
                 }
                 CoopLifeState prevState = av.LifeState;
@@ -1500,6 +1541,7 @@ namespace LMaxLanCoop
                         bool snap = isNew || prevState != CoopLifeState.Alive;
                         av.ApplyRemotePose(sp.Pos, sp.Facing, sp.Aim, snap);
                         if (snap) av.SetPositionImmediate(sp.Pos);
+                        if (sp.Firing) av.TriggerShoot();
                     }
                 }
             }
@@ -1614,8 +1656,9 @@ namespace LMaxLanCoop
             bool survived = payload != null && payload.Length > 0 && payload[0] == 1;
             _clientEndedApplied = true;
             _phase = CoopPhase.Ended;
-            _endedUntil = Time.unscaledTime + 0.25f;
-            _lingerToIdle = true;
+            _endedUntil = 0f;
+            // 结算界面保持房间会话，等待结算后重玩回大厅；Error/主动退出路径会显式再设 toIdle=true 短暂清理
+            _lingerToIdle = false;
             _lingerReason = survived ? "对局胜利" : "对局失败";
             _statusText = _lingerReason;
             LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端收到 RunEnded survived=" + survived);

@@ -110,6 +110,9 @@ namespace LMaxLanCoop
                 }
                 return;
             }
+            // 直接重载 TitleScreen（例如联机结算后返回房间）时旧控制器已被销毁：
+            // 先清理旧的注入引用，否则 BuildAll 不会重新克隆原版面板。
+            if (_built && _tsc == null) ResetBuiltState();
             if (_tsc == null || _built == false)
             {
                 if (Time.unscaledTime < _nextCheckAt) return;
@@ -838,7 +841,8 @@ namespace LMaxLanCoop
             if (_page2StatusText != null)
             {
                 RectTransform srt = _page2StatusText.rectTransform;
-                SetAnchored(srt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 8f), new Vector2(600f, 26f));
+                // 状态字幕放在面板下沿之外，避免贴着/压住底部按钮
+                SetAnchored(srt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, -24f), new Vector2(600f, 26f));
                 _page2StatusText.gameObject.SetActive(false);
             }
 
@@ -977,7 +981,8 @@ namespace LMaxLanCoop
             if (_page3StatusText != null)
             {
                 RectTransform srt = _page3StatusText.rectTransform;
-                SetAnchored(srt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 8f), new Vector2(600f, 26f));
+                // 状态字幕放在面板下沿之外，避免贴着/压住底部按钮
+                SetAnchored(srt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, -24f), new Vector2(600f, 26f));
                 _page3StatusText.gameObject.SetActive(false);
             }
 
@@ -1173,6 +1178,8 @@ namespace LMaxLanCoop
                 new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 14f), new Vector2(140f, 34f),
                 OnClickLobbyStart, backStyle: false);
             SetButtonFontSize(_startButton, 20f);
+            // 开始游戏按钮只给房主：初始先隐藏，由 UpdateLobbyPanel 在房主大厅里打开，避免客户端重进大厅时闪一帧
+            _startButton.gameObject.SetActive(false);
 
             _statusText = CreateText(root.transform, "StatusText", "", 14f, TextAlignmentOptions.Center, new Color(0.95f, 0.88f, 0.72f, 1f));
             if (_statusText != null)

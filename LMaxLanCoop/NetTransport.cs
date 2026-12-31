@@ -29,7 +29,9 @@ namespace LMaxLanCoop
         PickupAward = 16,  // 主机 -> 客户端：地面拾取物归属结算给该客户端
         RevivePlayer = 17, // 主机 -> 客户端：你已被救起，请扣除等级并清空升级
         RoomClosed = 18,   // 主机 -> 客户端：房间关闭/房主退出，立即结束
-        Heartbeat = 19,    // 客户端 -> 主机：大厅/加载阶段心跳，避免被误判超时
+        Heartbeat = 19,    // 客户端 -> 主机：大厅/加载阶段心跳，避免被误判超时；主机收到后回同类型包作为存活应答
+        ReturnToLobby = 20,        // 主机 -> 客户端：结算后全员回房间（保留同一房间会话）
+        ReturnToLobbyRequest = 21, // 客户端 -> 主机：结算界面点了“重玩”，请求房主带全员回房间
     }
 
     /// <summary>传输层向上交付的一个事件。</summary>

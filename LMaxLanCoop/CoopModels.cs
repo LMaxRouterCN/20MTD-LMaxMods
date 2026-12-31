@@ -41,6 +41,8 @@ namespace LMaxLanCoop
         public float ReviveProgress;
         public CoopProxyAvatar Avatar;
         public bool LocalPaused;
+        // 客户端最近一次开火请求的时间（0.4.0：用于远端武器开火特效同步，不需要精确弹道）
+        public float NetFiringUntil;
         // 掉线/主动退出时保存的“退出前状态”，重连回来后原地恢复
         public bool HasSavedRecord;
         public CoopLifeState SavedLifeState = CoopLifeState.Alive;
@@ -93,5 +95,15 @@ namespace LMaxLanCoop
         public string Name = "";
         public string CharName = "";
         public string GunName = "";
+        // 0.4.0：远端玩家这一刻是否在开火（驱动代理武器开火动画/枪口特效）
+        public bool Firing;
+    }
+
+    /// <summary>战斗中显示在玩家头顶的名字标签（HUD OnGUI 用）。</summary>
+    internal sealed class NameTagInfo
+    {
+        public Vector3 WorldPos;
+        public string Name = "";
+        public bool IsLocal;
     }
 }

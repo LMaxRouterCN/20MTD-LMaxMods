@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using flanne;
 using flanne.Pickups;
@@ -27,6 +28,20 @@ namespace LMaxLanCoop
     {
         private static readonly Dictionary<string, List<SpriteBlueprint>> s_poolBlueprints = new Dictionary<string, List<SpriteBlueprint>>();
         private static readonly HashSet<string> s_loggedMissing = new HashSet<string>();
+        private static readonly Dictionary<string, GameObject> s_poolTemplates = new Dictionary<string, GameObject>();
+        private static readonly HashSet<string> s_loggedCloneTags = new HashSet<string>();
+
+        // 资产名标准化：去掉 Unity 克隆后缀，便于 "PF_TreeMonster(Clone)" 与 "PF_TreeMonster" 互相匹配。
+        public static string NormalizeAssetName(string assetName)
+        {
+            if (string.IsNullOrEmpty(assetName)) return string.Empty;
+            string n = assetName;
+            int idx = n.IndexOf(" (Clone)", StringComparison.Ordinal);
+            if (idx >= 0) n = n.Substring(0, idx);
+            idx = n.IndexOf("(Clone)", StringComparison.Ordinal);
+            if (idx >= 0) n = n.Substring(0, idx);
+            return n.Trim();
+        }
 
         public static List<SpriteBlueprint> CaptureBlueprints(Transform root, Func<SpriteRenderer, bool> filter = null)
         {
@@ -126,15 +141,12 @@ namespace LMaxLanCoop
                     if (pooled[i] != null) bps = CaptureBlueprints(pooled[i].transform, sr => sr.enabled);
                 }
             }
-            // 客户端连接较早时个别怪物池可能还没注册，直接按 tag 在已加载对象/预制体里找同名模板兜底。
+            // 客户端连接较早时个别怪物池可能还没注册，或静态树这类不在对象池的场景敌人：
+            // 按标准化后的名字在已加载对象/预制体里找同名模板兜底。
             if (bps == null || bps.Count == 0)
             {
-                GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
-                for (int i = 0; i < all.Length && (bps == null || bps.Count == 0); i++)
-                {
-                    GameObject go = all[i];
-                    if (go != null && go.name == poolTag) bps = CaptureBlueprints(go.transform, sr => sr.enabled);
-                }
+                GameObject tpl = FindPoolTemplate(poolTag);
+                if (tpl != null) bps = CaptureBlueprints(tpl.transform, sr => sr.enabled);
             }
             if (bps == null || bps.Count == 0)
             {
@@ -151,8 +163,135 @@ namespace LMaxLanCoop
         public static void ClearPoolBlueprintCache()
         {
             s_poolBlueprints.Clear();
+            s_poolTemplates.Clear();
             s_loggedMissing.Clear();
+            s_loggedCloneTags.Clear();
             s_fallbackSprite = null;
+        }
+
+        // 查找某个 poolTag 对应的原始模板（池内模板优先，其次同名的已加载预制体/场景对象）。
+        public static GameObject FindPoolTemplate(string poolTag)
+        {
+            if (string.IsNullOrEmpty(poolTag)) return null;
+            if (s_poolTemplates.TryGetValue(poolTag, out GameObject cached) && cached != null) return cached;
+            GameObject found = null;
+            ObjectPooler op = ObjectPooler.SharedInstance;
+            if (op != null && op.itemDictionary != null
+                && op.itemDictionary.TryGetValue(poolTag, out ObjectPoolItem item)
+                && item != null && item.objectToPool != null)
+            {
+                found = item.objectToPool;
+            }
+            if (found == null && op != null && op.pooledObjectsDictionary != null
+                && op.pooledObjectsDictionary.TryGetValue(poolTag, out List<GameObject> pooled))
+            {
+                for (int i = 0; i < pooled.Count; i++)
+                {
+                    if (pooled[i] != null) { found = pooled[i]; break; }
+                }
+            }
+            if (found == null)
+            {
+                string want = NormalizeAssetName(poolTag);
+                GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    GameObject go = all[i];
+                    if (go == null) continue;
+                    if (NormalizeAssetName(go.name) != want) continue;
+                    if (go.GetComponentInChildren<SpriteRenderer>(true) == null) continue;
+                    found = go;
+                    break;
+                }
+            }
+            if (found != null) s_poolTemplates[poolTag] = found;
+            return found;
+        }
+
+        // 敌人木偶：克隆完整视觉层级并保留 Animator（去掉所有游戏逻辑脚本/碰撞/刚体），
+        // 这样客户端能看到行走/攻击/蓄力等原版动画。克隆先在 inactive 容器里剥脚本再启用，
+        // 避免 AIComponent.HealthComponent 等 Awake 把一次性的木偶注册进游戏世界。
+        public static bool TryCreateEnemyClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<Animator> animators, out GameObject visualRoot)
+        {
+            renderers = null;
+            animators = null;
+            visualRoot = null;
+            GameObject tpl = FindPoolTemplate(poolTag);
+            if (tpl == null) return false;
+            GameObject holder = new GameObject("NetEnemyTemplateHolder");
+            holder.SetActive(false);
+            GameObject clone = null;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(tpl, holder.transform, false);
+                if (clone == null) { UnityEngine.Object.Destroy(holder); return false; }
+                clone.name = "Visual";
+                // 立即停用并销毁所有 MonoBehaviour（Animator 不是 MonoBehaviour，会保留）
+                MonoBehaviour[] scripts = clone.GetComponentsInChildren<MonoBehaviour>(true);
+                for (int i = 0; i < scripts.Length; i++)
+                {
+                    if (scripts[i] == null) continue;
+                    scripts[i].enabled = false;
+                    UnityEngine.Object.Destroy(scripts[i]);
+                }
+                Collider2D[] cols = clone.GetComponentsInChildren<Collider2D>(true);
+                for (int i = 0; i < cols.Length; i++)
+                {
+                    if (cols[i] == null) continue;
+                    cols[i].enabled = false;
+                    UnityEngine.Object.Destroy(cols[i]);
+                }
+                Rigidbody2D[] rbs = clone.GetComponentsInChildren<Rigidbody2D>(true);
+                for (int i = 0; i < rbs.Length; i++)
+                {
+                    if (rbs[i] == null) continue;
+                    rbs[i].simulated = false;
+                    UnityEngine.Object.Destroy(rbs[i]);
+                }
+                AudioSource[] audios = clone.GetComponentsInChildren<AudioSource>(true);
+                for (int i = 0; i < audios.Length; i++)
+                {
+                    if (audios[i] == null) continue;
+                    audios[i].Stop();
+                    audios[i].enabled = false;
+                    UnityEngine.Object.Destroy(audios[i]);
+                }
+                // 必须在仍在 inactive 容器里时先 SetActive(false)，再挂到 active 的木偶根节点，
+                // 否则重挂瞬间 clone 会激活并触发即将销毁脚本的 Awake/OnEnable。
+                clone.SetActive(false);
+                clone.transform.SetParent(parent, false);
+                clone.transform.localPosition = Vector3.zero;
+                clone.transform.localRotation = Quaternion.identity;
+                clone.transform.localScale = Vector3.one;
+                UnityEngine.Object.Destroy(holder);
+                renderers = new List<SpriteRenderer>(clone.GetComponentsInChildren<SpriteRenderer>(true));
+                animators = new List<Animator>();
+                Animator[] anims = clone.GetComponentsInChildren<Animator>(true);
+                for (int i = 0; i < anims.Length; i++)
+                {
+                    if (anims[i] != null && anims[i].runtimeAnimatorController != null) animators.Add(anims[i]);
+                }
+                if (renderers.Count == 0)
+                {
+                    UnityEngine.Object.Destroy(clone);
+                    renderers = null;
+                    animators = null;
+                    return false;
+                }
+                if (s_loggedCloneTags.Add(poolTag))
+                {
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " template=" + tpl.name);
+                }
+                visualRoot = clone;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 克隆敌人视觉模板失败(" + poolTag + "): " + ex.Message);
+                if (clone != null) UnityEngine.Object.Destroy(clone);
+                UnityEngine.Object.Destroy(holder);
+                return false;
+            }
         }
 
         public static void RegisterPoolBlueprints(string tag, List<SpriteBlueprint> bps)
@@ -278,6 +417,11 @@ namespace LMaxLanCoop
         private Vector3 _targetScale;
         private bool _initialized;
         private float _baseRadius = 0.3f;
+        // 0.4.0：克隆敌人视觉后保留的动画器与状态同步
+        private List<Animator> _animators;
+        private int _lastAnimStateHash;
+        private GameObject _pendingVisual;
+        private int _pendingVisualFrame;
 
         // 记录根节点缩放为 1 时精灵的包围半径（由 PuppetPool 创建渲染器后计算一次）。
         public void SetBaseRadius(float radius)
@@ -293,6 +437,39 @@ namespace LMaxLanCoop
                 Vector3 s = transform.lossyScale;
                 float m = Mathf.Max(0.01f, Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y)));
                 return _baseRadius * m;
+            }
+        }
+
+        public void SetAnimators(List<Animator> animators)
+        {
+            _animators = animators;
+            _lastAnimStateHash = 0;
+        }
+
+        // 克隆出来的视觉根节点要在脚本真正销毁后的下一帧再启用（Destroy 延迟到帧末）
+        public void BeginVisualActivation(GameObject visual)
+        {
+            _pendingVisual = visual;
+            _pendingVisualFrame = Time.frameCount + 1;
+        }
+
+        // 主机快照驱动动画：状态哈希变化/首次时按主机归一化时间对齐播放，同状态让 Animator 自然循环。
+        public void SetAnimState(int stateHash, float normalizedTime, bool immediate)
+        {
+            if (_animators == null || _animators.Count == 0 || stateHash == 0) return;
+            if (!immediate && stateHash == _lastAnimStateHash) return;
+            _lastAnimStateHash = stateHash;
+            float nt = normalizedTime - Mathf.Floor(normalizedTime);
+            for (int i = 0; i < _animators.Count; i++)
+            {
+                Animator a = _animators[i];
+                if (a == null || !a.enabled || a.runtimeAnimatorController == null) continue;
+                try
+                {
+                    if (!a.HasState(0, stateHash)) continue;
+                    a.Play(stateHash, 0, nt);
+                }
+                catch { }
             }
         }
 
@@ -312,6 +489,12 @@ namespace LMaxLanCoop
 
         private void Update()
         {
+            if (_pendingVisual != null && Time.frameCount >= _pendingVisualFrame)
+            {
+                GameObject v = _pendingVisual;
+                _pendingVisual = null;
+                if (v != null) v.SetActive(true);
+            }
             if (!_initialized) return;
             // 指数平滑，帧率无关；弹体比怪物更紧一些。
             float k = IsBullet ? 35f : 20f;
@@ -350,37 +533,65 @@ namespace LMaxLanCoop
             NetPuppet puppet = go.AddComponent<NetPuppet>();
             puppet.PoolTag = poolTag;
             puppet.IsBullet = _isBullet;
-            List<SpriteBlueprint> bps;
-            if (poolTag != null && poolTag.StartsWith("@pickup", StringComparison.Ordinal))
-            {
-                byte kind = 0;
-                if (poolTag.Length > 7) byte.TryParse(poolTag.Substring(7, 1), out kind);
-                bps = CoopVisuals.GetPickupBlueprints(kind);
-            }
-            else
-            {
-                bps = CoopVisuals.GetPoolBlueprints(poolTag);
-            }
-            if (bps == null || bps.Count == 0)
-            {
-                Color fallbackColor = _isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f);
-                float fallbackSize = _isBullet ? 0.15f : 0.6f;
-                if (poolTag == CoopVisuals.PickupPuppetTags[0]) { fallbackColor = new Color(0.4f, 0.9f, 1f, 1f); fallbackSize = 0.35f; }
-                else if (poolTag == CoopVisuals.PickupPuppetTags[1]) { fallbackColor = new Color(1f, 0.35f, 0.4f, 1f); fallbackSize = 0.4f; }
-                else if (poolTag == CoopVisuals.PickupPuppetTags[2]) { fallbackColor = new Color(0.45f, 0.65f, 1f, 1f); fallbackSize = 0.4f; }
-                bps = CoopVisuals.CreateFallbackBlueprints(fallbackColor, fallbackSize);
-            }
-            CoopVisuals.CreateRenderers(go.transform, bps);
-            // 计算木偶的近似包围半径：此时根节点在原点且缩放为 1，直接读精灵世界包围盒即可。
             float baseRadius = _isBullet ? 0.08f : 0.25f;
-            SpriteRenderer[] srs = go.GetComponentsInChildren<SpriteRenderer>(true);
-            for (int i = 0; i < srs.Length; i++)
+            bool pickupTag = poolTag != null && poolTag.StartsWith("@pickup", StringComparison.Ordinal);
+            bool usedAnimatedClone = false;
+            if (!_isBullet && !pickupTag)
             {
-                SpriteRenderer sr = srs[i];
-                if (sr == null || sr.sprite == null) continue;
-                Bounds b = sr.bounds;
-                float extent = Mathf.Max(b.extents.x, b.extents.y);
-                if (extent > baseRadius) baseRadius = extent;
+                // 敌人：优先克隆完整视觉层级（保留 Animator，去掉全部脚本/碰撞），静态图兜底留给弹体和拾取物
+                List<SpriteRenderer> cloneRenderers;
+                List<Animator> cloneAnimators;
+                GameObject visualRoot;
+                if (CoopVisuals.TryCreateEnemyClone(poolTag, go.transform, out cloneRenderers, out cloneAnimators, out visualRoot))
+                {
+                    usedAnimatedClone = true;
+                    puppet.SetAnimators(cloneAnimators);
+                    puppet.BeginVisualActivation(visualRoot);
+                    for (int i = 0; i < cloneRenderers.Count; i++)
+                    {
+                        SpriteRenderer sr = cloneRenderers[i];
+                        if (sr == null || sr.sprite == null) continue;
+                        // 视觉根节点此刻还在等下一帧启用，bounds 为 0，用精灵原始尺寸 × 局部缩放估算半径
+                        Vector3 ls = sr.transform.lossyScale;
+                        Bounds sb = sr.sprite.bounds;
+                        float extent = Mathf.Max(sb.extents.x * Mathf.Abs(ls.x), sb.extents.y * Mathf.Abs(ls.y));
+                        if (extent > baseRadius) baseRadius = extent;
+                    }
+                }
+            }
+            if (!usedAnimatedClone)
+            {
+                List<SpriteBlueprint> bps;
+                if (pickupTag)
+                {
+                    byte kind = 0;
+                    if (poolTag.Length > 7) byte.TryParse(poolTag.Substring(7, 1), out kind);
+                    bps = CoopVisuals.GetPickupBlueprints(kind);
+                }
+                else
+                {
+                    bps = CoopVisuals.GetPoolBlueprints(poolTag);
+                }
+                if (bps == null || bps.Count == 0)
+                {
+                    Color fallbackColor = _isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f);
+                    float fallbackSize = _isBullet ? 0.15f : 0.6f;
+                    if (poolTag == CoopVisuals.PickupPuppetTags[0]) { fallbackColor = new Color(0.4f, 0.9f, 1f, 1f); fallbackSize = 0.35f; }
+                    else if (poolTag == CoopVisuals.PickupPuppetTags[1]) { fallbackColor = new Color(1f, 0.35f, 0.4f, 1f); fallbackSize = 0.4f; }
+                    else if (poolTag == CoopVisuals.PickupPuppetTags[2]) { fallbackColor = new Color(0.45f, 0.65f, 1f, 1f); fallbackSize = 0.4f; }
+                    bps = CoopVisuals.CreateFallbackBlueprints(fallbackColor, fallbackSize);
+                }
+                CoopVisuals.CreateRenderers(go.transform, bps);
+                // 计算木偶的近似包围半径：此时根节点在原点且缩放为 1，直接读精灵世界包围盒即可。
+                SpriteRenderer[] srs = go.GetComponentsInChildren<SpriteRenderer>(true);
+                for (int i = 0; i < srs.Length; i++)
+                {
+                    SpriteRenderer sr = srs[i];
+                    if (sr == null || sr.sprite == null) continue;
+                    Bounds b = sr.bounds;
+                    float extent = Mathf.Max(b.extents.x, b.extents.y);
+                    if (extent > baseRadius) baseRadius = extent;
+                }
             }
             puppet.SetBaseRadius(baseRadius);
             return puppet;

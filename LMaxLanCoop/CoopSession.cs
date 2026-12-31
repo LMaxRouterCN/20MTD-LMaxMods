@@ -79,6 +79,8 @@ namespace LMaxLanCoop
         private float _endedUntil;
         private bool _lingerToIdle;
         private string _lingerReason = "";
+        // 结算后全员返回大厅时的超时宽限：场景切换期间客户端还没开始发心跳，不能误删成员
+        private float _lobbyGraceUntil;
 
         // ---------------- 客户端握手/重连 ----------------
         private bool _clientInBattleScene;
@@ -152,6 +154,10 @@ namespace LMaxLanCoop
         private bool _gunBulletIndexBuilt;
         private static readonly Dictionary<string, GameObject> s_gunBulletCatalog = new Dictionary<string, GameObject>(StringComparer.Ordinal);
         private static int s_gunCatalogLoggedCount;
+        // 0.4.0：角色/枪械资源强引用缓存。战斗场景只加载了本地玩家的角色与枪，远端玩家代理需要按名字拿模板，
+        // 在标题页菜单还活着时抓一份，避免切场景后资源被卸载导致找不到别人的角色/枪。
+        private static readonly List<CharacterData> s_characterCatalog = new List<CharacterData>();
+        private static readonly List<GunData> s_gunDataCatalog = new List<GunData>();
 
         public static void CaptureGunCatalog()
         {
@@ -162,9 +168,17 @@ namespace LMaxLanCoop
                 for (int i = 0; i < all.Length; i++)
                 {
                     GunData gd = all[i];
-                    if (gd == null || gd.bullet == null) continue;
+                    if (gd == null) continue;
+                    if (!s_gunDataCatalog.Contains(gd)) s_gunDataCatalog.Add(gd);
+                    if (gd.bullet == null) continue;
                     string tag = gd.bullet.name;
                     if (!string.IsNullOrEmpty(tag) && !s_gunBulletCatalog.ContainsKey(tag)) s_gunBulletCatalog[tag] = gd.bullet;
+                }
+                CharacterData[] chars = Resources.FindObjectsOfTypeAll<CharacterData>();
+                for (int i = 0; i < chars.Length; i++)
+                {
+                    CharacterData cd = chars[i];
+                    if (cd != null && !s_characterCatalog.Contains(cd)) s_characterCatalog.Add(cd);
                 }
                 if (s_gunBulletCatalog.Count != before && s_gunBulletCatalog.Count != s_gunCatalogLoggedCount)
                 {
@@ -311,6 +325,122 @@ namespace LMaxLanCoop
             return "unknown";
         }
 
+        // 按显示名/资产名查找角色数据（用于远端玩家代理的动画控制器）；找不到返回 null，由代理退回本地模板。
+        public static CharacterData FindCharacterAsset(string charName)
+        {
+            if (string.IsNullOrEmpty(charName)) return null;
+            try
+            {
+                CaptureGunCatalog();
+                for (int i = 0; i < s_characterCatalog.Count; i++)
+                {
+                    CharacterData cd = s_characterCatalog[i];
+                    if (cd == null) continue;
+                    string disp = null;
+                    try { disp = cd.nameString; } catch { }
+                    if (disp == charName || cd.name == charName) return cd;
+                }
+                CharacterData[] all = Resources.FindObjectsOfTypeAll<CharacterData>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    CharacterData cd = all[i];
+                    if (cd == null) continue;
+                    string disp = null;
+                    try { disp = cd.nameString; } catch { }
+                    if (disp == charName || cd.name == charName)
+                    {
+                        if (!s_characterCatalog.Contains(cd)) s_characterCatalog.Add(cd);
+                        return cd;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] FindCharacterAsset('" + charName + "') 失败: " + ex.Message);
+            }
+            return null;
+        }
+
+        // 按显示名/资产名查找枪械数据（用于远端玩家代理的枪模型与开火动画）；找不到返回 null，由代理退回本地模板。
+        public static GunData FindGunAsset(string gunName)
+        {
+            if (string.IsNullOrEmpty(gunName)) return null;
+            try
+            {
+                CaptureGunCatalog();
+                for (int i = 0; i < s_gunDataCatalog.Count; i++)
+                {
+                    GunData gd = s_gunDataCatalog[i];
+                    if (gd == null) continue;
+                    string disp = null;
+                    try { disp = gd.nameString; } catch { }
+                    if (disp == gunName || gd.name == gunName) return gd;
+                }
+                GunData[] all = Resources.FindObjectsOfTypeAll<GunData>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    GunData gd = all[i];
+                    if (gd == null) continue;
+                    string disp = null;
+                    try { disp = gd.nameString; } catch { }
+                    if (disp == gunName || gd.name == gunName)
+                    {
+                        if (!s_gunDataCatalog.Contains(gd)) s_gunDataCatalog.Add(gd);
+                        return gd;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] FindGunAsset('" + gunName + "') 失败: " + ex.Message);
+            }
+            return null;
+        }
+
+        // 战斗 HUD 头顶名牌：本地玩家 + 所有远端玩家（倒地/存活都显示，离线尸体不显示）
+        public void CollectPlayerNameTags(List<NameTagInfo> outList)
+        {
+            if (outList == null) return;
+            outList.Clear();
+            if (_phase != CoopPhase.Active) return;
+            if (_role == CoopRole.Host)
+            {
+                PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
+                LobbyMember host = FindHostMember();
+                if (local != null && host != null && host.LifeState != CoopLifeState.Offline)
+                {
+                    outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = host.Name, IsLocal = true });
+                }
+                for (int i = 0; i < _members.Count; i++)
+                {
+                    LobbyMember m = _members[i];
+                    if (m.IsHost || !m.InBattleConnected || m.Avatar == null || m.LifeState == CoopLifeState.Offline) continue;
+                    outList.Add(new NameTagInfo { WorldPos = m.Avatar.transform.position, Name = m.Name, IsLocal = false });
+                }
+            }
+            else if (_role == CoopRole.Client)
+            {
+                PlayerController local = _localPlayer != null ? _localPlayer : PlayerController.Instance;
+                for (int i = 0; i < _parsedSnapshotPlayers.Count; i++)
+                {
+                    SnapshotPlayer sp = _parsedSnapshotPlayers[i];
+                    if (sp.LifeState == CoopLifeState.Offline) continue;
+                    if (sp.PlayerId == LocalPlayerId)
+                    {
+                        if (local != null) outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = string.IsNullOrEmpty(sp.Name) ? LocalName : sp.Name, IsLocal = true });
+                    }
+                    else
+                    {
+                        CoopProxyAvatar av;
+                        if (_clientAvatars.TryGetValue(sp.PlayerId, out av) && av != null)
+                        {
+                            outList.Add(new NameTagInfo { WorldPos = av.transform.position, Name = sp.Name, IsLocal = false });
+                        }
+                    }
+                }
+            }
+        }
+
         public static Sprite FindCharacterPortrait(string charName)
         {
             try
@@ -420,6 +550,7 @@ namespace LMaxLanCoop
             _endedUntil = 0f;
             _lingerToIdle = false;
             _lingerReason = "";
+            _lobbyGraceUntil = 0f;
             _clientInBattleScene = false;
             _clientWorldPrepared = false;
             _clientWaitSceneLoad = false;
@@ -576,18 +707,12 @@ namespace LMaxLanCoop
             _members.Add(host);
             RebuildLobbyViews();
 
-            // 发现端口已有其它实例占用时不再叠加绑定（Windows 的 ReuseAddress 会让单播查询被后绑定的套接字抢走）
-            if (!IsUdpPortLikelyBusy(_discoveryPort))
+            // 发现服务本身已启用 ReuseAddress；同一台电脑多开时多个实例都绑定发现端口并广播房间。
+            // 之前用 IsUdpPortLikelyBusy 拦住后开实例，导致双开时后开的一侧看不到房间、先开的一侧也看不到它。
+            _advertiser = new LobbyDiscoveryService(true, _discoveryPort);
+            if (!_advertiser.Start())
             {
-                _advertiser = new LobbyDiscoveryService(true, _discoveryPort);
-                if (!_advertiser.Start())
-                {
-                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 房间广播端口 " + _discoveryPort + " 启动失败，其他机器可能无法发现本房间（仍可通过 IP 直连）");
-                }
-            }
-            else
-            {
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 发现端口 " + _discoveryPort + " 已被占用，本实例不广播房间（仍可扫描并加入其它房间）");
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 房间广播端口 " + _discoveryPort + " 启动失败，其他机器可能无法发现本房间（仍可通过 IP 直连）");
             }
             _browser = new LobbyDiscoveryService(false, _discoveryPort);
             _browser.Start();
@@ -1013,6 +1138,17 @@ namespace LMaxLanCoop
             _peer.SendReliable(m.EndPoint, MsgType.LobbyState, BuildLobbyStatePayload());
         }
 
+        private void SendReliableToAllGuests(MsgType type, byte[] payload)
+        {
+            if (_peer == null || _role != CoopRole.Host) return;
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost || m.EndPoint == null) continue;
+                _peer.SendReliable(m.EndPoint, type, payload);
+            }
+        }
+
         private void BroadcastRoomClosedToGuests(byte reason)
         {
             if (_peer == null || _role != CoopRole.Host) return;
@@ -1101,15 +1237,14 @@ namespace LMaxLanCoop
 
             if (_phase == CoopPhase.Failed) return;
 
-            // 结算/返回标题的尾巴：只收 Ack/消息，到期后清理
+            // 结算尾巴：继续收包处理（重玩回大厅 / 心跳 / Goodbye / 可靠层 ACK）；
+            // 只有短暂 linger 路径（例如房主关闭房间/退出）到期后才清理。结算界面停留期间保持会话不断开。
             if (_phase == CoopPhase.Ended)
             {
-                PollNetworkOnly(now);
-                if (now >= _endedUntil)
+                ProcessNetworkEvents(now);
+                if (_lingerToIdle && now >= _endedUntil)
                 {
-                    bool toIdle = _lingerToIdle;
-                    string reason = _lingerReason;
-                    StopSessionInternal(reason, false);
+                    StopSessionInternal(_lingerReason, false);
                 }
                 return;
             }
@@ -1135,6 +1270,32 @@ namespace LMaxLanCoop
             }
 
             // 1. 网络事件
+            ProcessNetworkEvents(now);
+
+            // 2. 房间发现轮询
+            PollDiscovery(now);
+
+            // 3. 各阶段驱动
+            switch (_phase)
+            {
+                case CoopPhase.Lobby:
+                    UpdateLobby(now);
+                    break;
+                case CoopPhase.Connecting:
+                    UpdateConnecting(now);
+                    break;
+                case CoopPhase.LoadingBattle:
+                    UpdateLoadingBattle(now);
+                    break;
+                case CoopPhase.Active:
+                    UpdateActive(now);
+                    break;
+            }
+        }
+
+        // 统一的网络收包事件循环（正常阶段与结算停留阶段共用）
+        private void ProcessNetworkEvents(float now)
+        {
             _events.Clear();
             _peer?.Poll(_events);
             for (int i = 0; i < _events.Count; i++)
@@ -1162,26 +1323,6 @@ namespace LMaxLanCoop
                     LanCoopPlugin.Log?.LogError("[LMaxLanCoop] 处理 " + ev.Type + " 异常: " + ex);
                 }
             }
-
-            // 2. 房间发现轮询
-            PollDiscovery(now);
-
-            // 3. 各阶段驱动
-            switch (_phase)
-            {
-                case CoopPhase.Lobby:
-                    UpdateLobby(now);
-                    break;
-                case CoopPhase.Connecting:
-                    UpdateConnecting(now);
-                    break;
-                case CoopPhase.LoadingBattle:
-                    UpdateLoadingBattle(now);
-                    break;
-                case CoopPhase.Active:
-                    UpdateActive(now);
-                    break;
-            }
         }
 
         private void PollNetworkOnly(float now)
@@ -1198,7 +1339,9 @@ namespace LMaxLanCoop
             {
                 float timeout = Mathf.Max(1.5f, LanCoopPlugin.PeerTimeout);
                 bool changed = false;
-                for (int i = _members.Count - 1; i >= 1; i--)
+                // 重新回到大厅的超时宽限：等客户端完成场景切换并开始发心跳
+                bool inGrace = now < _lobbyGraceUntil;
+                for (int i = _members.Count - 1; i >= 1 && !inGrace; i--)
                 {
                     LobbyMember m = _members[i];
                     if (m.EndPoint == null) continue;
@@ -1455,7 +1598,17 @@ namespace LMaxLanCoop
                     if (_role == CoopRole.Host) HandleSetReady(payload, from);
                     break;
                 case MsgType.Heartbeat:
-                    // LastPacketAt 已在事件循环里按 From 更新
+                    // 主机回一个轻量应答：客户端以此刷新主机存活计时，大厅静置不会误判断线
+                    if (_role == CoopRole.Host && from != null && _peer != null)
+                    {
+                        _peer.SendFast(from, MsgType.Heartbeat, Array.Empty<byte>());
+                    }
+                    break;
+                case MsgType.ReturnToLobby:
+                    if (_role == CoopRole.Client) HandleReturnToLobby();
+                    break;
+                case MsgType.ReturnToLobbyRequest:
+                    if (_role == CoopRole.Host) HandleReturnToLobbyRequest(from);
                     break;
             }
         }
@@ -2045,6 +2198,160 @@ namespace LMaxLanCoop
                 CacheClientBuildIfNeeded();
             }
             StopSessionInternal(reason, false);
+        }
+
+        // ---------------- 结算后重玩 / 全员返回大厅 ----------------
+
+        // Harmony 拦截原版 PlayerDeadState.OnClickRetry / PlayerSurvivedState.OnClickRetry 后转到这里。
+        // 返回 true 表示已接管（联机结算中），原版重开逻辑不再执行。
+        public bool HandleRetryClick()
+        {
+            if (_phase != CoopPhase.Ended) return false;
+            if (_role == CoopRole.Host)
+            {
+                HostReturnToLobbyAfterRun("结算后重玩");
+                return true;
+            }
+            if (_role == CoopRole.Client)
+            {
+                // 客户端只请求房主，由房主统一广播 ReturnToLobby，避免各自重载场景后房间状态分叉
+                SendToHostReliable(MsgType.ReturnToLobbyRequest, Array.Empty<byte>());
+                _statusText = "正在返回多人游戏房间…";
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端结算界面点击重玩，已请求房主返回大厅");
+                return true;
+            }
+            return false;
+        }
+
+        private void HandleReturnToLobbyRequest(IPEndPoint from)
+        {
+            if (_role != CoopRole.Host || _phase != CoopPhase.Ended) return;
+            LobbyMember m = FindMemberByEndPoint(from);
+            if (m == null || m.IsHost) return;
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 收到成员 " + m.Name + " 的重玩请求，全员返回房间");
+            HostReturnToLobbyAfterRun("会员请求重玩");
+        }
+
+        // 房主发起：保留同一房间会话（发现端口、成员端点、房间号都不变），清掉战斗对象后切回标题页，
+        // 由 CoopLobbyUi 的“联机会话存活即显示全屏大厅”逻辑直接展示房间。
+        private void HostReturnToLobbyAfterRun(string reason)
+        {
+            if (_role != CoopRole.Host) return;
+            float now = Time.unscaledTime;
+            if (_peer != null)
+            {
+                byte[] payload;
+                using (MemoryStream ms = new MemoryStream())
+                using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(LocalPlayerId);
+                    w.Write(reason ?? "");
+                    payload = ms.ToArray();
+                }
+                // 先把“回大厅”通知发出去（可靠包会在后续帧重发，直到对端 ACK 或会话销毁）
+                SendReliableToAllGuests(MsgType.ReturnToLobby, payload);
+            }
+
+            ResetSessionToLobbyAfterRun();
+            _lobbyGraceUntil = now + 12f;
+            for (int i = 1; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                m.LastPacketAt = now;
+                m.Ready = true;
+                m.LocalPaused = false;
+                m.InBattleConnected = false;
+                m.PendingBattleJoin = false;
+                m.LifeState = CoopLifeState.Alive;
+                m.Pos = Vector3.zero;
+                m.Facing = 0f;
+                m.Aim = Vector2.right;
+                m.ReviveProgress = 0f;
+                m.NetFiringUntil = 0f;
+            }
+            _phase = CoopPhase.Lobby;
+            _statusText = "房间已就绪，等待房主开始";
+            UpdateHostAdvertisement();
+            RebuildLobbyViews();
+            BroadcastLobbyState();
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 房主结算后返回大厅: " + reason + "，成员数 " + _members.Count);
+            TransitionToTitleForLobby();
+        }
+
+        private void HandleReturnToLobby()
+        {
+            if (_role != CoopRole.Client) return;
+            if (_phase != CoopPhase.Ended && _phase != CoopPhase.Active) return;
+            float now = Time.unscaledTime;
+            ResetSessionToLobbyAfterRun();
+            _phase = CoopPhase.Lobby;
+            _lastHostPacketAt = now;
+            _nextHeartbeatAt = now;
+            _statusText = "已返回房间，等待房主开始";
+            _browser?.SetAdvertisement(null);
+            PollDiscovery(now);
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端收到返回大厅通知，回到多人游戏房间");
+            TransitionToTitleForLobby();
+        }
+
+        // 清理一局战斗残留（傀儡/代理体/拾取缓存/结算标志），但保留网络层、成员列表与身份字段
+        private void ResetSessionToLobbyAfterRun()
+        {
+            CleanupSessionObjects();
+            _pendingBattleJoin = false;
+            _clientInBattleScene = false;
+            _clientWorldPrepared = false;
+            _clientWaitSceneLoad = false;
+            _autoReconnecting = false;
+            _runEndedSent = false;
+            _clientEndedApplied = false;
+            _lingerToIdle = false;
+            _endedUntil = 0f;
+            _hostDowned = false;
+            _hostReviveProgress = 0f;
+            _hostHp = 0;
+            _hostMaxHp = 0;
+            _hostShp = 0;
+            _localDowned = false;
+            _snapLocalOnNextSnapshot = false;
+            _nextSnapshotAt = 0f;
+            _lastSentTimer = 0f;
+            _lastSentTimeLimit = -1f;
+            _hostSceneReadyFrames = 0;
+            _frameId = 0;
+            _nextNetId = 1;
+            _enemyNetIds.Clear();
+            _bulletNetIds.Clear();
+            _objectTagMap.Clear();
+            _projectileTags.Clear();
+            _lastPoolItemCount = -1;
+            _nextPoolRefreshAt = 0f;
+            LastEnemyCount = 0;
+            LastBulletCount = 0;
+            LastSnapshotBytes = 0;
+            FireRequestsAccepted = 0;
+            FireRequestsRejected = 0;
+            CoopPause.ResetForSession();
+            _lastSentAggregatePause = false;
+        }
+
+        // 走原版 TransitionToTitleState：它会隐藏结算 UI、等 1.5 秒、恢复时间并加载 TitleScreen
+        private void TransitionToTitleForLobby()
+        {
+            GameController gc = FindObjectOfType<GameController>();
+            if (gc != null)
+            {
+                try
+                {
+                    gc.ChangeState<TransitionToTitleState>();
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 切回标题页失败，降级直载 TitleScreen: " + ex.Message);
+                }
+            }
+            SceneManager.LoadScene("TitleScreen", LoadSceneMode.Single);
         }
 
         private void HandleRename(byte[] payload, IPEndPoint from)

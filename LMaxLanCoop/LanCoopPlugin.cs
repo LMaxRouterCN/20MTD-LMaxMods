@@ -32,7 +32,7 @@ namespace LMaxLanCoop
         internal static string ConfiguredIp = "127.0.0.1";
         internal static int DiscoveryPort = 47821;
         internal static float PeerTimeout = 5f;
-        internal static bool SharedCamera = true;
+        internal static bool SharedCamera = false; // 0.4.0：默认关闭共享镜头，每个玩家看自己的镜头
         internal static float SharedCameraPadding = 1.8f;
         internal static float SharedCameraMaxZoom = 1.75f;
         internal static bool AutoReconnect = true;
@@ -49,6 +49,10 @@ namespace LMaxLanCoop
         internal static float AutoStartDelay = 0f;    // 自动测试：房主凑齐 2 人后延迟多少秒再自动开始（留时间截大厅图）
         internal static float AutoJoinDelay = 0f;     // 自动测试：客户端发现房间后延迟多少秒再加入（留时间截房间列表）
         internal static bool AutoOpenRename = false;  // 自动测试：房主大厅凑齐 2 人后打开改名弹窗供截图检查
+        internal static int AutoCharIndex = -1;       // 自动测试：强制选择排序后的第 N 个角色（验证远端外观不同）
+        internal static int AutoGunIndex = -1;        // 自动测试：强制选择排序后的第 N 把枪
+        internal static float AutoFailDelay = -1f;    // 自动测试：战斗开始后 N 秒强制判负（验证全灭后重玩回大厅）
+        internal static float AutoRetryDelay = -1f;   // 自动测试：结算界面出现后 N 秒自动点“重玩”
 
         private float _nextGunCatalogScanAt;
 
@@ -73,7 +77,7 @@ namespace LMaxLanCoop
             ConfigEntry<float> inputCfg = Config.Bind("Network", "InputRate", 20f, "客户端每秒上传的输入次数。");
             ConfigEntry<float> peerTimeoutCfg = Config.Bind("Network", "PeerTimeout", 5f, "主机判定成员掉线/离线尸体的超时秒数。");
             ConfigEntry<bool> hudCfg = Config.Bind("UI", "ShowHud", true, "是否显示战斗内的联机状态面板与救援条提示。");
-            ConfigEntry<bool> sharedCamCfg = Config.Bind("Camera", "SharedCamera", true, "联机时让镜头跟随所有玩家包围盒并按距离自动拉远；关闭后保持原版单人镜头。");
+            ConfigEntry<bool> sharedCamCfg = Config.Bind("Camera", "SharedCamera", false, "已停用：0.4.0 起每个玩家始终使用自己的原版镜头，不再共享/拉远镜头（保留配置项仅为兼容旧配置文件）。");
             ConfigEntry<float> sharedCamPadCfg = Config.Bind("Camera", "SharedCameraPadding", 1.8f, "共享镜头在玩家外围预留的世界单位边距。");
             ConfigEntry<float> sharedCamZoomCfg = Config.Bind("Camera", "SharedCameraMaxZoom", 1.75f, "共享镜头相对原版 orthographicSize 的最大放大倍数。");
             ConfigEntry<bool> autoReconnectCfg = Config.Bind("Network", "AutoReconnect", true, "客户端与主机失联后，是否在同一局战斗内自动重试连接直到 ReconnectTimeout 秒。");
@@ -91,7 +95,9 @@ namespace LMaxLanCoop
             InputRate = Mathf.Clamp(inputCfg.Value, 5f, 60f);
             PeerTimeout = Mathf.Clamp(peerTimeoutCfg.Value, 1f, 60f);
             ShowHud = hudCfg.Value;
-            SharedCamera = sharedCamCfg.Value;
+            // 强制关闭共享镜头：旧配置文件里可能仍是 true，这里不读它，保证每个人始终看自己的角色。
+            _ = sharedCamCfg.Value;
+            SharedCamera = false;
             SharedCameraPadding = Mathf.Clamp(sharedCamPadCfg.Value, 0f, 10f);
             SharedCameraMaxZoom = Mathf.Clamp(sharedCamZoomCfg.Value, 1f, 4f);
             AutoReconnect = autoReconnectCfg.Value;
@@ -143,14 +149,29 @@ namespace LMaxLanCoop
                 {
                     AutoOpenRename = a.Substring("--lmaxmp-autorename=".Length).Trim() == "1";
                 }
+                else if (a.StartsWith("--lmaxmp-auto-char-index=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(a.Substring("--lmaxmp-auto-char-index=".Length), out int ci)) AutoCharIndex = ci;
+                }
+                else if (a.StartsWith("--lmaxmp-auto-gun-index=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(a.Substring("--lmaxmp-auto-gun-index=".Length), out int gi)) AutoGunIndex = gi;
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-fail-after=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-fail-after=".Length), out float fd)) AutoFailDelay = Mathf.Clamp(fd, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-retry-after=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-retry-after=".Length), out float rd)) AutoRetryDelay = Mathf.Clamp(rd, 0f, 600f);
+                }
             }
 
             CoopPatches.Apply();
             CoopSession session = CoopSession.Ensure();
             session.Configure(ConfiguredPort, ConfiguredIp);
             session.ConfigureDiscovery(DiscoveryPort);
-            // 共享镜头组件常驻在会话对象上，内部按会话是否激活与配置开关决定是否接管 Camera.main。
-            if (session.GetComponent<CoopSharedCamera>() == null) session.gameObject.AddComponent<CoopSharedCamera>();
+            // 共享镜头已在 0.4.0 停用：不再挂 CoopSharedCamera，摄像机完全由各自本地玩家控制。
 
             GameObject uiGo = new GameObject("LMaxLanCoopUi");
             DontDestroyOnLoad(uiGo);
@@ -182,6 +203,9 @@ namespace LMaxLanCoop
         private Texture2D _barFillTex;
         private Font _font;
         private readonly List<ReviveBarInfo> _bars = new List<ReviveBarInfo>();
+        private readonly List<NameTagInfo> _nameTags = new List<NameTagInfo>();
+        private GUIStyle _nameStyle;
+        private GUIStyle _nameShadowStyle;
         private readonly List<Vector3> _tempAnchors = new List<Vector3>();
 
         private void Update()
@@ -252,6 +276,24 @@ namespace LMaxLanCoop
                 _boxStyle = new GUIStyle(GUI.skin.box);
                 _boxStyle.normal.background = _bgTex;
             }
+            if (_nameStyle == null)
+            {
+                _nameStyle = new GUIStyle(GUI.skin.label)
+                {
+                    font = _font,
+                    fontSize = 14,
+                    fontStyle = FontStyle.Bold,
+                    richText = false,
+                    wordWrap = false,
+                    alignment = TextAnchor.MiddleCenter,
+                };
+                _nameStyle.normal.textColor = new Color(1f, 0.96f, 0.86f, 1f);
+            }
+            if (_nameShadowStyle == null)
+            {
+                _nameShadowStyle = new GUIStyle(_nameStyle);
+                _nameShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
+            }
         }
 
         private void OnGUI()
@@ -310,6 +352,26 @@ namespace LMaxLanCoop
                 }
             }
 
+            // 2.5 玩家头顶名牌（本地 + 远端存活/倒地玩家；本局战斗中一直显示，不受 ShowHud 开关影响）
+            _nameTags.Clear();
+            s.CollectPlayerNameTags(_nameTags);
+            if (cam != null)
+            {
+                for (int i = 0; i < _nameTags.Count; i++)
+                {
+                    NameTagInfo t = _nameTags[i];
+                    if (string.IsNullOrEmpty(t.Name)) continue;
+                    Vector3 tsp = cam.WorldToScreenPoint(t.WorldPos + new Vector3(0f, 1.25f, 0f));
+                    if (tsp.z <= 0f) continue;
+                    float nw = 240f;
+                    float nh = 22f;
+                    float nx = tsp.x - nw * 0.5f;
+                    float ny = Screen.height - tsp.y - nh;
+                    GUI.Label(new Rect(nx + 1.5f, ny + 1.5f, nw, nh), t.Name, _nameShadowStyle);
+                    GUI.Label(new Rect(nx, ny, nw, nh), t.Name, _nameStyle);
+                }
+            }
+
             if (!LanCoopPlugin.ShowHud) return;
 
             // 3. 左上状态面板
@@ -352,6 +414,29 @@ namespace LMaxLanCoop
                 yield return null;
             float t0 = Time.unscaledTime;
             while (Time.unscaledTime - t0 < 1.5f) yield return null;
+            // 自动测试：按排序索引换角色/枪，验证“看别人不再和自己一样”
+            if (LanCoopPlugin.AutoCharIndex >= 0)
+            {
+                CharacterData[] cs = Resources.FindObjectsOfTypeAll<CharacterData>();
+                Array.Sort(cs, (x, y) => string.CompareOrdinal(x != null ? x.name : "", y != null ? y.name : ""));
+                if (cs.Length > 0)
+                {
+                    CharacterData pick = cs[Mathf.Clamp(LanCoopPlugin.AutoCharIndex, 0, cs.Length - 1)];
+                    Loadout.CharacterSelection = pick;
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] force character=" + pick.name + " index=" + Mathf.Clamp(LanCoopPlugin.AutoCharIndex, 0, cs.Length - 1) + "/" + cs.Length);
+                }
+            }
+            if (LanCoopPlugin.AutoGunIndex >= 0)
+            {
+                GunData[] gs = Resources.FindObjectsOfTypeAll<GunData>();
+                Array.Sort(gs, (x, y) => string.CompareOrdinal(x != null ? x.name : "", y != null ? y.name : ""));
+                if (gs.Length > 0)
+                {
+                    GunData pick = gs[Mathf.Clamp(LanCoopPlugin.AutoGunIndex, 0, gs.Length - 1)];
+                    Loadout.GunSelection = pick;
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] force gun=" + pick.name + " index=" + Mathf.Clamp(LanCoopPlugin.AutoGunIndex, 0, gs.Length - 1) + "/" + gs.Length);
+                }
+            }
 
             if (!string.IsNullOrEmpty(LanCoopPlugin.AutoUiStage))
             {
@@ -423,7 +508,14 @@ namespace LMaxLanCoop
                 if (Time.unscaledTime >= nextLog)
                 {
                     nextLog = Time.unscaledTime + 2f;
-                    LanCoopPlugin.Log.LogInfo("[AutoTest] host lobby players=" + s.ConnectedLobbyPlayerCount + " canStart=" + s.CanStartLobby);
+                    IReadOnlyList<RoomInfo> rooms = s.Rooms;
+                    string roomList = "";
+                    for (int ri = 0; ri < rooms.Count; ri++)
+                    {
+                        RoomInfo rinfo = rooms[ri];
+                        if (rinfo != null) roomList += (ri > 0 ? "," : "") + rinfo.Key + (s.IsOwnRoom(rinfo) ? "(own)" : "");
+                    }
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] host lobby players=" + s.ConnectedLobbyPlayerCount + " canStart=" + s.CanStartLobby + " rooms=" + rooms.Count + "[" + roomList + "]");
                 }
                 if (s.ConnectedLobbyPlayerCount >= 2 && !openedRename && LanCoopPlugin.AutoOpenRename)
                 {
@@ -524,8 +616,31 @@ namespace LMaxLanCoop
         private IEnumerator MonitorBattle(CoopSession s)
         {
             float nextLog = 0f;
+            float battleStartAt = -1f;
+            float endedAt = -1f;
+            bool failTriggered = false;
+            bool retryTriggered = false;
             while (true)
             {
+                // 自动测试：全灭 → 结算 → 点重玩 → 回多人房间
+                if (battleStartAt < 0f && (s.IsHostActive || s.IsClientActive)) battleStartAt = Time.unscaledTime;
+                if (!failTriggered && LanCoopPlugin.AutoFailDelay >= 0f && s.IsHostActive && battleStartAt >= 0f
+                    && Time.unscaledTime - battleStartAt >= LanCoopPlugin.AutoFailDelay)
+                {
+                    failTriggered = true;
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] forcing battle fail for retry test");
+                    s.DebugForceFailBattleForTest();
+                }
+                if (s.Phase == CoopPhase.Ended)
+                {
+                    if (endedAt < 0f) endedAt = Time.unscaledTime;
+                    if (!retryTriggered && LanCoopPlugin.AutoRetryDelay >= 0f && Time.unscaledTime - endedAt >= LanCoopPlugin.AutoRetryDelay)
+                    {
+                        retryTriggered = true;
+                        bool handled = s.HandleRetryClick();
+                        LanCoopPlugin.Log.LogInfo("[AutoTest] auto retry click handled=" + handled + " role=" + s.Role);
+                    }
+                }
                 if (Time.unscaledTime >= nextLog)
                 {
                     nextLog = Time.unscaledTime + 2f;
@@ -540,7 +655,7 @@ namespace LMaxLanCoop
                         battleInfo = " hp=" + hp + "/" + maxHp + " lvl=" + lvl;
                     }
                     LanCoopPlugin.Log.LogInfo("[AutoTest] monitor role=" + s.Role + " phase=" + s.Phase + " scene=" + SceneManager.GetActiveScene().name
-                        + " players=" + s.ConnectedLobbyPlayerCount + " enemies=" + s.LastEnemyCount + " puppets=" + s.ClientEnemyPuppetCount
+                        + " players=" + s.ConnectedLobbyPlayerCount + " canStart=" + s.CanStartLobby + " enemies=" + s.LastEnemyCount + " puppets=" + s.ClientEnemyPuppetCount
                         + " hostHp=" + s.HostHp + "/" + s.HostMaxHp + " status=" + s.StatusText + battleInfo);
                 }
                 yield return new WaitForSecondsRealtime(2f);

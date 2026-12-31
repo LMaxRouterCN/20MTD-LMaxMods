@@ -263,6 +263,30 @@ namespace LMaxLanCoop
         }
     }
 
+    // 结算界面“重玩”按钮：联机结算中（Ended）拦截原版单人重开，改走房主统一发起的返回多人游戏大厅。
+    // 原版 private void OnClickRetry() 直接切 TransitionToRetryState 重载 Battle；联机下必须保留房间会话。
+    [HarmonyPatch(typeof(PlayerDeadState), "OnClickRetry")]
+    internal static class PlayerDeadState_OnClickRetry_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.HandleRetryClick();
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerSurvivedState), "OnClickRetry")]
+    internal static class PlayerSurvivedState_OnClickRetry_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.HandleRetryClick();
+        }
+    }
+
     // 敌人索敌改为“最近的存活玩家”：主机本地玩家或任意存活客户端代理体（N 人多目标）。
     // 其余行为逐行对齐原版 AIController.FixedUpdate，只在选 followTransform 时做替换。
     [HarmonyPatch(typeof(AIController), "FixedUpdate")]
