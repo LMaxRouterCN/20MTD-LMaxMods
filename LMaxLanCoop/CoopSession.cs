@@ -2015,6 +2015,8 @@ namespace LMaxLanCoop
                 _lobbyMapName = r.ReadString();
             }
             _phase = CoopPhase.LoadingBattle;
+            // 0.4.4：新一局是全新开局，清掉上一局遗留的“退出前构筑”缓存；真正的中途重连走 Welcome(inBattle) 不经过这里，仍可恢复构筑
+            ClearCachedBuild();
             _clientWaitSceneLoad = true;
             _clientInBattleScene = false;
             _clientWorldPrepared = false;

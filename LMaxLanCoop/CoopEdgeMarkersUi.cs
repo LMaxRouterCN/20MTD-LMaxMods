@@ -23,13 +23,15 @@ namespace LMaxLanCoop
             public bool LastHasPortrait;
         }
 
-        private const float MarkerWidth = 96f;
-        private const float MarkerHeight = 74f;
+        // 0.4.4：出屏队友头像整体缩小（原 54px 头像在 1080p 以下窗口里几乎占了 1/9 屏高，用户反馈“人物圆圈太大”）
+        private const float MarkerWidth = 76f;
+        private const float MarkerHeight = 58f;
         // 头像圆心在标记根节点内的局部坐标（根节点 pivot 在左下角）
-        private const float AvatarLocalX = 48f;
-        private const float AvatarLocalY = 50f;
-        private const float ScreenMarginX = 52f;
-        private const float ScreenMarginY = 54f;
+        private const float AvatarLocalX = 38f;
+        private const float AvatarLocalY = 40f;
+        // 边距：0.4.4 实测 44px 时底部标记的名字会压在原版底部操作提示上，抬高到 68 让名字落在提示条上方；X 48 保证名字不被屏幕左右边裁切
+        private const float ScreenMarginX = 48f;
+        private const float ScreenMarginY = 68f;
 
         private Canvas _canvas;
         private readonly Dictionary<uint, MarkerView> _views = new Dictionary<uint, MarkerView>();
@@ -116,7 +118,7 @@ namespace LMaxLanCoop
             borderRt.anchorMin = Vector2.zero;
             borderRt.anchorMax = Vector2.zero;
             borderRt.pivot = new Vector2(0.5f, 0.5f);
-            borderRt.sizeDelta = new Vector2(54f, 54f);
+            borderRt.sizeDelta = new Vector2(40f, 40f);
             borderRt.anchoredPosition = new Vector2(AvatarLocalX, AvatarLocalY);
             v.Border = borderGo.AddComponent<Image>();
             v.Border.sprite = CircleSprite;
@@ -130,7 +132,7 @@ namespace LMaxLanCoop
             maskRt.anchorMin = Vector2.zero;
             maskRt.anchorMax = Vector2.zero;
             maskRt.pivot = new Vector2(0.5f, 0.5f);
-            maskRt.sizeDelta = new Vector2(48f, 48f);
+            maskRt.sizeDelta = new Vector2(36f, 36f);
             maskRt.anchoredPosition = new Vector2(AvatarLocalX, AvatarLocalY);
             Image maskImage = maskGo.AddComponent<Image>();
             maskImage.sprite = CircleSprite;
@@ -157,11 +159,11 @@ namespace LMaxLanCoop
             textRt.anchorMin = Vector2.zero;
             textRt.anchorMax = Vector2.zero;
             textRt.pivot = new Vector2(0.5f, 0f);
-            textRt.sizeDelta = new Vector2(MarkerWidth, 20f);
+            textRt.sizeDelta = new Vector2(MarkerWidth, 18f);
             textRt.anchoredPosition = new Vector2(AvatarLocalX, 0f);
             v.Name = textGo.AddComponent<Text>();
             v.Name.font = MarkerFont;
-            v.Name.fontSize = 13;
+            v.Name.fontSize = 12;
             v.Name.alignment = TextAnchor.LowerCenter;
             v.Name.horizontalOverflow = HorizontalWrapMode.Overflow;
             v.Name.verticalOverflow = VerticalWrapMode.Overflow;

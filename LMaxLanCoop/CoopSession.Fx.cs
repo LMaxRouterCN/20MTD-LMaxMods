@@ -85,6 +85,11 @@ namespace LMaxLanCoop
             if (tpl.GetComponentInChildren<Projectile>(true) != null) return false;
             if (tpl.GetComponentInChildren<Pickup>(true) != null) return false;
             if (tpl.GetComponentInChildren<MoveComponent2D>(true) != null) return false;
+            // 0.4.4：AreaProjectile 等“按轨迹飞行的弹体类池对象”（如 PF_SporeFlowerProjectile）没有 Projectile/MoveComponent2D，
+            // 之前会被误判成纯特效：房客收到后只在原地按静态特效回放，看起来就是原地留了一团火/孢子光球。
+            // 这类对象由快照里的弹体木偶按轨迹同步（_projectileTags 按 tag 含 Projectile 收录），绝不能再按静态特效广播。
+            if (tpl.GetComponentInChildren<AreaProjectile>(true) != null) return false;
+            if (!string.IsNullOrEmpty(tag) && tag.IndexOf("Projectile", StringComparison.OrdinalIgnoreCase) >= 0) return false;
             bool visual = tpl.GetComponentInChildren<Renderer>(true) != null
                 || tpl.GetComponentInChildren<ParticleSystem>(true) != null
                 || tpl.GetComponentInChildren<TMP_Text>(true) != null;

@@ -57,6 +57,8 @@ namespace LMaxLanCoop
         private int _skillProjectilesForwarded;
         private int _skillSummonHitsSent;
         private int _skillSummonHitsApplied;
+        // 0.4.4：主机侧统计“房客技能伤害场实际打中敌人”的次数（前若干条写日志，便于回归验证技能真的生效）
+        private int _skillFieldHitsApplied;
         private float _nextSkillFieldSendAt;
         private int _lastSentSkillFieldCount;
         private int _knockbacksSent;
@@ -79,6 +81,7 @@ namespace LMaxLanCoop
             _skillProjectilesForwarded = 0;
             _skillSummonHitsSent = 0;
             _skillSummonHitsApplied = 0;
+            _skillFieldHitsApplied = 0;
             _knockbacksSent = 0;
             _knockbacksApplied = 0;
         }
@@ -540,6 +543,9 @@ namespace LMaxLanCoop
                         Health h = ai.GetComponent<Health>();
                         if (h == null || h.isDead) continue;
                         h.HPChange(-e.Damage);
+                        _skillFieldHitsApplied++;
+                        if (_skillFieldHitsApplied <= 8)
+                            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] skill field hit applied from " + (e.Member != null ? e.Member.Name : "?") + " enemy=" + id + " dmg=" + e.Damage);
                     }
                 }
                 // 离开伤害场的敌人从“已在场内”表移除，下次再进来会重新触发一次

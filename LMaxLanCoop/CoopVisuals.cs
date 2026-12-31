@@ -485,6 +485,20 @@ namespace LMaxLanCoop
             }
         }
 
+        // 0.4.4：克隆弹体没有 Projectile 脚本，原版 Projectile.SetSize 在主机上按弹体大小写入 trail.widthMultiplier 的那一步会丢失；
+        // 模板里残留的是预制体默认宽度，结果房客画面上的拖尾又细又长（像一根白色发丝）。
+        // 快照里的 sx/sy 就是主机弹体的 lossyScale（即 size），这里用同样的 size 还原主机上的 widthMultiplier。
+        private void ApplyTrailWidth()
+        {
+            if (_trails == null || _trails.Count == 0) return;
+            float size = Mathf.Max(0.01f, Mathf.Max(Mathf.Abs(_targetScale.x), Mathf.Abs(_targetScale.y)));
+            for (int i = 0; i < _trails.Count; i++)
+            {
+                TrailRenderer tr = _trails[i];
+                if (tr != null) tr.widthMultiplier = size;
+            }
+        }
+
         // 给自动托管目标桥使用的近似世界半径（按当前根节点缩放换算）。
         public float TargetRadius
         {
@@ -548,6 +562,8 @@ namespace LMaxLanCoop
         {
             _targetRot = Quaternion.Euler(0f, 0f, rotationZ);
             _targetScale = new Vector3(scaleX, scaleY, 1f);
+            // 0.4.4：每次新状态都按主机弹体大小重写拖尾宽度，首帧激活前就已生效，避免模板默认宽度拉出细长白线
+            ApplyTrailWidth();
             _snapPos = pos;
             _snapVelocity = new Vector3(velocity.x, velocity.y, 0f);
             _maxExtrapolateSeconds = Mathf.Max(0f, maxExtrapolateSeconds);
@@ -713,6 +729,21 @@ namespace LMaxLanCoop
                 }
             }
             puppet.SetBaseRadius(baseRadius);
+            // 0.4.4：给敌方木偶挂一个只供本地技能索敌用的触发器碰撞体（Enemy 层、无刚体、不参与物理阻挡）。
+            // 原版 SporeFlower/TentacleSummon 等技能用 Physics2D.OverlapCircle 在 Enemy 层找目标；房客本地没有真实怪物，
+            // 木偶又剥掉了全部碰撞体，导致房客的孢子花一直找不到目标、技能等于没效果。有了这个触发器，本地技能就能按原版逻辑出手。
+            if (!_isBullet && !pickupTag)
+            {
+                try
+                {
+                    CircleCollider2D scout = go.AddComponent<CircleCollider2D>();
+                    scout.isTrigger = true;
+                    scout.radius = Mathf.Max(0.05f, baseRadius);
+                    int enemyLayer = LayerMask.NameToLayer("Enemy");
+                    if (enemyLayer >= 0) go.layer = enemyLayer;
+                }
+                catch { }
+            }
             return puppet;
         }
 

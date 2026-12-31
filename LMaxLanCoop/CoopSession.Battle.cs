@@ -1888,6 +1888,17 @@ namespace LMaxLanCoop
             return null;
         }
 
+        // 0.4.4：清空客户端“退出前构筑”缓存。缓存只用于“同一局战斗中掉线/放弃后重新加入”时恢复等级与词条；
+        // 房主发起新一局（StartBattle）时必须清掉，否则上一局选过的升级/等级会被 ApplyCachedBuildToLocal 原样装到新一局开局。
+        private void ClearCachedBuild()
+        {
+            _hasCachedBuild = false;
+            _cachedBuildRoom = "";
+            _cachedPerkNames.Clear();
+            _cachedLevel = 1;
+            _cachedXp = 0f;
+        }
+
         private void CacheClientBuildIfNeeded()
         {
             if (_role != CoopRole.Client) return;

@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.3，联机协议 v6）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.4，联机协议 v6）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -33,6 +33,12 @@
    - 倒地期间禁止开枪、角色/枪械染灰，并隐藏守护/护盾/被动特效；被救起或复活后原样恢复。房客在暂停菜单点“放弃”会直接走离开流程回选枪界面，不再播放死亡动画后透明。
    - 房客击退怪物：开火请求携带原枪械击退参数由主机权威结算；怪物击中房客时主机上报击退方向，客户端本地以衰减冲量表现（`EnemyKnockbackForce` / `KnockbackDamping`）。
    - 房客角色技能桥：伤害场（`HarmfulOnContact`）、召唤/技能弹体（`Projectile` 及召唤物走 `ProjectileFactory`）、召唤武器碰撞（`WeaponSummon`，如卡坦娜魔剑、瑞文乌鸦）会由房客上报、主机对真实敌人权威结算伤害与击退。
+8. 0.4.4 修复（房客表现第二波）：
+   - **拖尾异常**：`NetPuppet`（木偶）同步主机弹体缩放时同步设置各 `TrailRenderer.widthMultiplier`，修复房客视角孢子枪等带拖尾弹体被拉成横跨半屏的细白线。
+   - **原地残留“一团火”**：`ClassifyFxTag` 不再把挂有 `AreaProjectile` 或对象池标签含 `Projectile` 的对象误判为静态特效（如 `PF_SporeFlowerProjectile` 被当成 FX 在发射点原地回放 2 秒），这类对象只走弹体/实体木偶同步。
+   - **第一局的升级第二局还在**：新增 `ClearCachedBuild()`，主机发 `StartBattle` 开局时清空房客侧“放弃/离线前构筑缓存”；同一局中途掉线重连仍走 `HandleWelcome inBattle=1` 恢复缓存，不受影响。
+   - **房客本地技能无效果**：`PuppetPool.Create` 为敌方木偶根节点补一个位于 `Enemy` 层的触发器 `CircleCollider2D`（不参与物理阻挡，只供本地技能做 `Physics2D` 查询），修复依赖 `OverlapCircle` 找敌人的召唤物/技能（如魔法水枪被动孢子花）在房客本地永远找不到目标的问题；本地技能命中后照常经 `SkillField` 上报主机对真实敌人结算。
+   - **出屏头像过大 / 压字**：`CoopEdgeMarkersUi` 头像 54→40px、圆形裁剪 48→36px、名字字号 13→12，整体标记缩到 76×58；边距 X=48、Y=68，避免底部标记名字压到原版操作提示条。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -106,14 +112,14 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.3）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.4）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
 | `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录 |
 | `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属与飞行结算、房主退出结束、房客退出/重连 |
 | `CoopSession.Skills.cs` | 0.4.3 房客技能桥（伤害场/技能弹体/WeaponSummon 命中）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集 |
-| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v5/v6 沿用） |
+| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v5/v6 沿用）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象，避免弹体被误当静态特效原地回放 |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收 |
 | `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收；0.4.3 加入敌人击退速度读取 |
 | `CoopEdgeMarkersUi.cs` | 0.4.3 队友出屏边缘标记：ScreenSpaceOverlay Canvas + 运行时圆盘 Sprite 的圆形裁剪头像 + 名字 |
@@ -122,7 +128,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
-| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`、带速度外推与纠正衰减的表现组件 `NetPuppet` |
+| `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet` |
 | `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
