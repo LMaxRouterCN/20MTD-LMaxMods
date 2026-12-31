@@ -1,99 +1,158 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text;
 using flanne;
 using flanne.Core;
-using flanne.PerkSystem;
+using flanne.Pickups;
 using flanne.Player;
-using HarmonyLib;
+using flanne.TitleScreen;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
 namespace LMaxLanCoop
 {
-    internal enum CoopRole { None, Host, Client }
-    internal enum CoopPhase { Idle, Listening, Connecting, Active, Failed }
-
-    // 联机会话核心：主机权威世界快照 + 客户端输入/开火请求。
-    // 主机：保持原版完整模拟，额外生成客户端玩家的代理体并接收其输入与开火请求。
-    // 客户端：保留自己的本地玩家与 UI，但关闭本地刷怪、用主机快照的木偶替换整个世界。
-    internal sealed class CoopSession : MonoBehaviour
+    /// <summary>
+    /// 联机会话核心（0.4.0 / 协议 v3，partial：大厅、连接、网络分发）。
+    /// 主机：开局加载 Battle 前先进入多人游戏大厅，充当权威世界；可同时服务任意数量客户端。
+    /// 客户端：通过局域网发现房间 → 双击加入 → 在大厅等待房主开始 → 进入战斗后本地只保留自己的角色模拟，
+    /// 世界、怪物、掉落与其它玩家均由主机快照驱动。
+    /// </summary>
+    internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 2;
+        public const int ProtocolVersion = 3;
 
         public static CoopSession Instance;
 
-        private readonly UdpPeer _peer = new UdpPeer();
+        private UdpPeer _peer;
+        private LobbyDiscoveryService _advertiser;
+        private LobbyDiscoveryService _browser;
         private readonly List<NetEvent> _events = new List<NetEvent>();
+
         private CoopRole _role = CoopRole.None;
         private CoopPhase _phase = CoopPhase.Idle;
         private int _port = 47820;
+        private int _discoveryPort = 47821;
         private string _connectIp = "127.0.0.1";
-        private float _nextSnapshotAt;
-        private float _nextInputAt;
-        private float _nextHelloAt;
-        private float _lastPeerPacketAt;
-        private float _sessionStartAt;
-        private uint _frameId;
-        private bool _runEndedSent;
-        private bool _clientEndedApplied;
         private string _statusText = "未启动";
         private string _lastError;
 
-        private PlayerController _localPlayer;
-        private CoopProxyAvatar _remoteAvatar;
-        private Vector3 _hostAvatarPos;
-        private float _hostAvatarFacing = 1f;
-        private Vector2 _hostAvatarAim = Vector2.right;
-        private int _hostHp;
-        private int _hostMaxHp;
-        private int _hostShp;
+        private static uint s_localPlayerId;
+        public static uint LocalPlayerId
+        {
+            get
+            {
+                if (s_localPlayerId == 0)
+                {
+                    // 进程级唯一 ID：用 Guid 切 32 位，避免多开时 UnityEngine.Random 种子相同造成 ID 冲突
+                    byte[] gb = System.Guid.NewGuid().ToByteArray();
+                    uint id = BitConverter.ToUInt32(gb, 0) ^ BitConverter.ToUInt32(gb, 4) ^ BitConverter.ToUInt32(gb, 8) ^ BitConverter.ToUInt32(gb, 12);
+                    if (id == 0) id = 1;
+                    s_localPlayerId = id;
+                }
+                return s_localPlayerId;
+            }
+        }
 
-        // 客户端木偶管理
-        private readonly Dictionary<int, NetPuppet> _enemyPuppets = new Dictionary<int, NetPuppet>();
-        private readonly Dictionary<int, NetPuppet> _bulletPuppets = new Dictionary<int, NetPuppet>();
-        private PuppetPool _enemyPool;
-        private PuppetPool _bulletPool;
-        private readonly List<int> _staleIds = new List<int>();
-        private readonly HashSet<int> _seenIds = new HashSet<int>();
+        // ---------------- 大厅数据 ----------------
+        private readonly List<LobbyMember> _members = new List<LobbyMember>();
+        private readonly List<LobbyPlayerView> _lobbyViews = new List<LobbyPlayerView>();
+        private readonly List<RoomInfo> _rooms = new List<RoomInfo>();
+        private uint _hostPlayerId;
+        private int _selectedModeIdx;
+        private int _selectedMapIdx;
+        private string _lobbyModeName = "";
+        private string _lobbyMapName = "";
+        private string _localName = "";
+        private bool _clientLocalReady = true;
+        private float _nextHeartbeatAt;
+        private float _nextSnapAdvertAt;
 
-        // 主机对象池到网络标识的映射
-        private readonly Dictionary<int, int> _enemyNetIds = new Dictionary<int, int>();
-        private readonly Dictionary<int, int> _bulletNetIds = new Dictionary<int, int>();
-        private readonly Dictionary<int, string> _objectTagMap = new Dictionary<int, string>();
-        private readonly List<string> _projectileTags = new List<string>();
-        private int _nextNetId = 1;
-        private float _nextPoolRefreshAt;
-        private int _lastPoolItemCount = -1;
-        private bool _loggedMissingPool;
-        // 会话开始时绑定的战斗场景句柄：重试/重开关卡时会变，用来强制结束旧会话，避免旧代理体被销毁后仍显示“联机中”。
-        private int _boundSceneHandle = -1;
-        // 主机缓存客户端最后一次 Hello 的外观/初始状态：代理体意外缺失时可按缓存重建，重复 Hello 也不会重置暂停状态。
-        private bool _hasHello;
-        private Vector3 _helloPos;
-        private float _helloFacing = 1f;
-        private Vector2 _helloAim = Vector2.right;
-        private int _helloHp, _helloMaxHp, _helloMaxShp, _helloShp;
-        private string _helloGunTag = "unknown";
+        // 加入他人房间失败时尝试恢复自己原来的大厅（模式/地图索引，-1 表示不恢复）
+        private int _fallbackMode = -1;
+        private int _fallbackMap = -1;
 
-        // 客户端自动重连：保留同一局战斗与本地 Socket，只重置协议层并在窗口期内重发 Hello。
-        private bool _autoReconnecting;
+        // 结算/返回标题的可靠消息尾巴：短暂保留套接字直到可靠消息发出/确认或被新会话替换
+        private float _endedUntil;
+        private bool _lingerToIdle;
+        private string _lingerReason = "";
+
+        // ---------------- 客户端握手/重连 ----------------
+        private bool _clientInBattleScene;
+        private bool _clientWorldPrepared;
+        private bool _clientWaitSceneLoad;
+        private bool _pendingBattleJoin;
+        private float _nextBattleJoinAt;
+        private float _connectAttemptAt;
         private float _reconnectDeadline;
-        private bool _hasJoinedEver;
-        private bool _applyHostPerksOnNextSync;
-        // 仅测试用：模拟客户端网络中断到指定时间（期间不轮询也不发包），用于验证主机超时回监听与客户端自动重连。
-        private float _simulatedOfflineUntil;
+        private bool _autoReconnecting;
+        private bool _hasJoinedBattleEver;
+        private float _lastHostPacketAt;
+        private float _nextHelloAt;
+        private float _nextInputAt;
+        private float _lastHostTimer;
+        private float _lastHostTimeLimit = -1f;
+
+        // 客户端离开战斗前缓存的本地构筑（用于重新加入同一房间时恢复等级/经验/词条）
+        private bool _hasCachedBuild;
+        private string _cachedBuildRoom = "";
+        private int _cachedLevel = 1;
+        private float _cachedXp;
+        private readonly List<string> _cachedPerkNames = new List<string>();
+
+        public CoopRole Role => _role;
+        public CoopPhase Phase => _phase;
+        public string StatusText => _statusText;
+        public string LastError => _lastError;
+        public int Port => _port;
+        public string ConnectIp => _connectIp;
+        public int DiscoveryPort => _discoveryPort;
+        public string LocalName => EnsureLocalName();
+        public int LobbyModeIndex => _selectedModeIdx;
+        public int LobbyMapIndex => _selectedMapIdx;
+        public string LobbyModeName => _lobbyModeName;
+        public string LobbyMapName => _lobbyMapName;
+        public uint HostPlayerId => _hostPlayerId;
+
+        public bool IsHostActive => _role == CoopRole.Host && _phase == CoopPhase.Active;
+        public bool IsClientActive => _role == CoopRole.Client && _phase == CoopPhase.Active;
+        public bool IsActive => IsHostActive || IsClientActive;
+        public bool IsClientConnecting => _role == CoopRole.Client && _phase == CoopPhase.Connecting;
+        // 客户端已准备好本地战斗世界（含刚加载完等待 BattleResume 的短暂阶段），用于关闭本地刷怪/计时/原版受击
+        public bool IsClientBattle => _role == CoopRole.Client && _clientWorldPrepared;
+        // 本地进入联机战斗阶段（主机 Active/LoadingBattle 或客户端已准备战斗世界）：原版拾取物自动吸附一律关闭，由主机统一判定
+        public bool ShouldBlockVanillaPickup => (_role == CoopRole.Host && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle))
+            || (_role == CoopRole.Client && _clientWorldPrepared);
+        public bool IsHostInLobby => _role == CoopRole.Host && _phase == CoopPhase.Lobby;
+        public bool IsClientInLobby => _role == CoopRole.Client && _phase == CoopPhase.Lobby;
+        public bool IsInLobby => IsHostInLobby || IsClientInLobby;
+        public bool IsClientInBattleConnecting => _role == CoopRole.Client && _phase == CoopPhase.Connecting && _autoReconnecting;
+        public bool IsLoadingBattle => _phase == CoopPhase.LoadingBattle;
+
+        public IReadOnlyList<LobbyPlayerView> LobbyPlayers => _lobbyViews;
+        public IReadOnlyList<RoomInfo> Rooms => _rooms;
+
+        // 兼容 0.3.0 HUD 的只读属性（0.4 多人化后只返回主机本地视角）
+        public int LastEnemyCount { get; private set; }
+        public int LastBulletCount { get; private set; }
+        public int LastSnapshotBytes { get; private set; }
+        public int FireRequestsAccepted { get; private set; }
+        public int FireRequestsRejected { get; private set; }
+        public int ClientEnemyPuppetCount => _enemyPuppets.Count;
+        public int ClientBulletPuppetCount => _bulletPuppets.Count;
+        public int HostHp => _hostHp;
+        public int HostMaxHp => _hostMaxHp;
+        public int HostShp => _hostShp;
 
         // 主机已加载 GunData → 弹体 prefab 的索引（懒构建），用于全枪型弹体池解析。
         private Dictionary<string, GameObject> _gunBulletIndex;
         private bool _gunBulletIndexBuilt;
-        // 在主菜单阶段抓取的全部枪械弹体目录：静态引用既能跨场景保留资源，也避免战斗场景只加载了当前枪的数据。
         private static readonly Dictionary<string, GameObject> s_gunBulletCatalog = new Dictionary<string, GameObject>(StringComparer.Ordinal);
         private static int s_gunCatalogLoggedCount;
 
-        // 在标题界面（TitleScreen）GunMenu 已把全部 GunData 加载进内存，一次扫描即可缓存全枪型弹体目录；静态引用保持资源不被卸载。
         public static void CaptureGunCatalog()
         {
             try
@@ -110,43 +169,14 @@ namespace LMaxLanCoop
                 if (s_gunBulletCatalog.Count != before && s_gunBulletCatalog.Count != s_gunCatalogLoggedCount)
                 {
                     s_gunCatalogLoggedCount = s_gunBulletCatalog.Count;
-                    LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] captured gun bullet catalog size=" + s_gunCatalogLoggedCount);
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] captured gun bullet catalog size=" + s_gunCatalogLoggedCount);
                 }
             }
             catch (Exception ex)
             {
-                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] capture gun catalog failed: " + ex.Message);
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] capture gun catalog failed: " + ex.Message);
             }
         }
-
-        private static readonly FieldInfo PlayerXpField = typeof(PlayerXP).GetField("xp", BindingFlags.Instance | BindingFlags.NonPublic);
-        private static readonly PropertyInfo PlayerXpToLevelProp = typeof(PlayerXP).GetProperty("xpToLevel", BindingFlags.Instance | BindingFlags.NonPublic);
-        private static readonly PropertyInfo PlayerLevelProp = typeof(PlayerXP).GetProperty("level", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        private static readonly FieldInfo EquippedPerksField = typeof(PlayerPerks).GetField("_equippedPerks", BindingFlags.Instance | BindingFlags.NonPublic);
-
-        // 供 HUD 读取的统计
-        public int LastEnemyCount { get; private set; }
-        public int LastBulletCount { get; private set; }
-        public int LastSnapshotBytes { get; private set; }
-        public int FireRequestsAccepted { get; private set; }
-        public int FireRequestsRejected { get; private set; }
-        public int ClientEnemyPuppetCount => _enemyPuppets.Count;
-        public int ClientBulletPuppetCount => _bulletPuppets.Count;
-        public int HostHp => _hostHp;
-        public int HostMaxHp => _hostMaxHp;
-        public int HostShp => _hostShp;
-        public CoopRole Role => _role;
-        public CoopPhase Phase => _phase;
-        public string StatusText => _statusText;
-        public string LastError => _lastError;
-        public int Port => _port;
-        public string ConnectIp => _connectIp;
-
-        public bool IsHostActive => _role == CoopRole.Host && _phase == CoopPhase.Active;
-        public bool IsClientActive => _role == CoopRole.Client && _phase == CoopPhase.Active;
-        public bool IsActive => IsHostActive || IsClientActive;
-        public bool IsClientConnecting => _role == CoopRole.Client && _phase == CoopPhase.Connecting;
-        public CoopProxyAvatar RemoteAvatar => _remoteAvatar;
 
         public static CoopSession Ensure()
         {
@@ -162,107 +192,245 @@ namespace LMaxLanCoop
             Instance = this;
             _enemyPool = new PuppetPool(false);
             _bulletPool = new PuppetPool(true);
+            _pickupPool = new PuppetPool(false);
+            EnsureLocalName();
         }
 
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
             CleanupSessionObjects();
-            _peer.Dispose();
+            DisposeNetwork();
         }
 
         public void Configure(int port, string connectIp)
         {
-            _port = port;
-            _connectIp = connectIp;
+            _port = Mathf.Clamp(port, 1, 65535);
+            _connectIp = string.IsNullOrEmpty(connectIp) ? "127.0.0.1" : connectIp;
         }
 
-        public bool CanStartFromHere(out string reason)
+        public void ConfigureDiscovery(int discoveryPort)
         {
-            if (_role != CoopRole.None && _phase != CoopPhase.Idle && _phase != CoopPhase.Failed)
-            {
-                reason = "会话已在进行中";
-                return false;
-            }
-            PlayerController pc = PlayerController.Instance;
-            if (pc == null || pc.playerHealth == null || SceneManager.GetActiveScene().name != "Battle")
-            {
-                reason = "需要先进入一局战斗";
-                return false;
-            }
-            if (pc.playerHealth.hp <= 0)
-            {
-                reason = "玩家已死亡";
-                return false;
-            }
-            reason = null;
-            return true;
+            _discoveryPort = Mathf.Clamp(discoveryPort, 1, 65535);
         }
 
-        public bool StartHost()
+        // ---------------- 本地身份/构筑显示 ----------------
+
+        private string EnsureLocalName()
         {
-            if (!CanStartFromHere(out string reason)) { _lastError = reason; _statusText = reason; return false; }
-            ResetStateForNewSession();
+            if (string.IsNullOrEmpty(_localName))
+            {
+                _localName = PlayerPrefs.GetString("LMaxLanCoop.PlayerName", "");
+                if (string.IsNullOrEmpty(_localName))
+                {
+                    string user = Environment.UserName;
+                    _localName = string.IsNullOrEmpty(user) ? "玩家" : user;
+                }
+            }
+            return _localName;
+        }
+
+        public void SetLocalName(string name)
+        {
+            EnsureLocalName();
+            name = SanitizeName(name);
+            if (name == _localName) return;
+            _localName = name;
+            PlayerPrefs.SetString("LMaxLanCoop.PlayerName", _localName);
+            PlayerPrefs.Save();
+            if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
+            {
+                LobbyMember host = FindHostMember();
+                if (host != null)
+                {
+                    host.Name = _localName;
+                    BroadcastLobbyState();
+                    UpdateHostAdvertisement();
+                }
+            }
+            else if (_role == CoopRole.Client && _phase == CoopPhase.Lobby)
+            {
+                using (MemoryStream ms = new MemoryStream())
+                using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(LocalPlayerId);
+                    w.Write(_localName);
+                    SendToHostReliable(MsgType.Rename, ms.ToArray());
+                }
+            }
+        }
+
+        private static string SanitizeName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "玩家";
+            name = name.Trim();
+            if (name.Length > 16) name = name.Substring(0, 16);
+            return name.Length == 0 ? "玩家" : name;
+        }
+
+        public string GetSelectedCharName()
+        {
             try
             {
-                _peer.AllowRemoteAdopt = true;
-                _peer.BindAny(_port);
+                CharacterData cd = Loadout.CharacterSelection;
+                if (cd != null)
+                {
+                    string n = cd.nameString;
+                    if (!string.IsNullOrEmpty(n)) return n;
+                    return cd.name;
+                }
             }
-            catch (Exception ex)
-            {
-                _phase = CoopPhase.Failed;
-                _lastError = "端口绑定失败: " + ex.Message;
-                _statusText = _lastError;
-                LanCoopPlugin.Log.LogError("[LMaxLanCoop] " + _lastError);
-                return false;
-            }
-            _role = CoopRole.Host;
-            _phase = CoopPhase.Listening;
-            _boundSceneHandle = SceneManager.GetActiveScene().handle;
-            _sessionStartAt = Time.unscaledTime;
-            _statusText = "主机已开启，等待客户端连接（UDP " + _port + "）";
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host listening on UDP " + _port);
-            return true;
+            catch { }
+            return "夏娜";
         }
 
-        public bool StartClient(string ip)
+        public string GetSelectedGunName()
         {
-            if (!CanStartFromHere(out string reason)) { _lastError = reason; _statusText = reason; return false; }
-            if (!string.IsNullOrEmpty(ip)) _connectIp = ip;
-            ResetStateForNewSession();
             try
             {
-                _peer.AllowRemoteAdopt = false;
-                _peer.BindAny(0);
-                _peer.SetRemote(_connectIp, _port);
+                GunData gd = Loadout.GunSelection;
+                if (gd != null)
+                {
+                    string n = gd.nameString;
+                    if (!string.IsNullOrEmpty(n)) return n;
+                    return gd.name;
+                }
             }
-            catch (Exception ex)
-            {
-                _phase = CoopPhase.Failed;
-                _lastError = "客户端初始化失败: " + ex.Message;
-                _statusText = _lastError;
-                LanCoopPlugin.Log.LogError("[LMaxLanCoop] " + _lastError);
-                return false;
-            }
-            _role = CoopRole.Client;
-            _phase = CoopPhase.Connecting;
-            _boundSceneHandle = SceneManager.GetActiveScene().handle;
-            _sessionStartAt = Time.unscaledTime;
-            _nextHelloAt = 0f;
-            _statusText = "正在连接主机 " + _connectIp + ":" + _port + " ...";
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client connecting to " + _connectIp + ":" + _port);
-            return true;
+            catch { }
+            return "手枪";
         }
 
-        private void ResetStateForNewSession()
+        public string GetSelectedGunTag()
         {
-            _peer.Dispose();
-            // UdpPeer 的 Socket 被关闭后内部状态需要新实例承载，因此用一个可重置的包装方法。
-            _peer.Reset();
+            try
+            {
+                GunData gd = Loadout.GunSelection;
+                if (gd != null && !string.IsNullOrEmpty(gd.bulletOPTag)) return gd.bulletOPTag;
+            }
+            catch { }
+            return "unknown";
+        }
+
+        public static Sprite FindCharacterPortrait(string charName)
+        {
+            try
+            {
+                CharacterData[] all = Resources.FindObjectsOfTypeAll<CharacterData>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    CharacterData cd = all[i];
+                    if (cd == null) continue;
+                    if (cd.nameString == charName || cd.name == charName)
+                    {
+                        return cd.portrait != null ? cd.portrait : cd.icon;
+                    }
+                }
+                if (Loadout.CharacterSelection != null)
+                {
+                    return Loadout.CharacterSelection.portrait != null ? Loadout.CharacterSelection.portrait : Loadout.CharacterSelection.icon;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static Sprite FindGunIcon(string gunName)
+        {
+            try
+            {
+                GunData[] all = Resources.FindObjectsOfTypeAll<GunData>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    GunData gd = all[i];
+                    if (gd != null && (gd.nameString == gunName || gd.name == gunName)) return gd.icon;
+                }
+                if (Loadout.GunSelection != null) return Loadout.GunSelection.icon;
+            }
+            catch { }
+            return null;
+        }
+
+        public string GetLocalLanIp()
+        {
+            try
+            {
+                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                string fallback = null;
+                for (int i = 0; i < nics.Length; i++)
+                {
+                    NetworkInterface ni = nics[i];
+                    if (ni == null || ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string s = ua.Address.ToString();
+                        if (s.StartsWith("169.254.")) continue;
+                        if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 || ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet)
+                        {
+                            return s;
+                        }
+                        if (fallback == null) fallback = s;
+                    }
+                }
+                if (!string.IsNullOrEmpty(fallback)) return fallback;
+            }
+            catch { }
+            return "127.0.0.1";
+        }
+
+        public string CurrentEndpointText
+        {
+            get
+            {
+                if (_role == CoopRole.Host) return GetLocalLanIp() + ":" + _port;
+                return _connectIp + ":" + _port;
+            }
+        }
+
+        // ---------------- 网络对象生命周期 ----------------
+
+        private void DisposeNetwork()
+        {
+            try { _advertiser?.Dispose(); } catch { }
+            _advertiser = null;
+            try { _browser?.Dispose(); } catch { }
+            _browser = null;
+            try { _peer?.Dispose(); } catch { }
+            _peer = null;
+        }
+
+        private void ResetForNewSession()
+        {
+            DisposeNetwork();
             CleanupSessionObjects();
+            _members.Clear();
+            _lobbyViews.Clear();
+            _rooms.Clear();
             _role = CoopRole.None;
             _phase = CoopPhase.Idle;
             _lastError = null;
+            _hostPlayerId = 0;
+            _selectedModeIdx = 0;
+            _selectedMapIdx = 0;
+            _lobbyModeName = "";
+            _lobbyMapName = "";
+            _clientLocalReady = true;
+            _endedUntil = 0f;
+            _lingerToIdle = false;
+            _lingerReason = "";
+            _clientInBattleScene = false;
+            _clientWorldPrepared = false;
+            _clientWaitSceneLoad = false;
+            _pendingBattleJoin = false;
+            _autoReconnecting = false;
+            _hasJoinedBattleEver = false;
+            _lastHostPacketAt = 0f;
+            _lastHostTimer = 0f;
+            _lastHostTimeLimit = -1f;
+            _hostDowned = false;
+            _hostReviveProgress = 0f;
             _runEndedSent = false;
             _clientEndedApplied = false;
             _frameId = 0;
@@ -275,19 +443,12 @@ namespace LMaxLanCoop
             _nextPoolRefreshAt = 0f;
             _loggedMissingPool = false;
             _boundSceneHandle = -1;
-            _hasHello = false;
-            _helloPos = Vector3.zero;
-            _helloFacing = 1f;
-            _helloAim = Vector2.right;
-            _helloHp = _helloMaxHp = _helloMaxShp = _helloShp = 0;
-            _helloGunTag = "unknown";
-            _autoReconnecting = false;
-            _reconnectDeadline = 0f;
-            _hasJoinedEver = false;
-            _applyHostPerksOnNextSync = false;
-            _simulatedOfflineUntil = 0f;
             _gunBulletIndex = null;
             _gunBulletIndexBuilt = false;
+            _localPlayer = null;
+            _localBaseline = null;
+            _pendingPickups.Clear();
+            _pickupSeenIds.Clear();
             LastEnemyCount = 0;
             LastBulletCount = 0;
             LastSnapshotBytes = 0;
@@ -295,692 +456,1220 @@ namespace LMaxLanCoop
             FireRequestsRejected = 0;
         }
 
-        public void StopSession(string reason)
+        private void StopSessionInternal(string reason, bool sendGoodbye)
         {
-            if (_role == CoopRole.None && _phase == CoopPhase.Idle) return;
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] stop session: " + reason);
-            try { _peer.SendReliable(MsgType.Goodbye, Array.Empty<byte>()); } catch { }
-            _peer.Dispose();
-            _peer.Reset();
+            if (sendGoodbye && _role == CoopRole.Client && _peer != null)
+            {
+                try { _peer.SendReliable(MsgType.Goodbye, Array.Empty<byte>()); } catch { }
+            }
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] stop session: " + reason);
+            DisposeNetwork();
             CleanupSessionObjects();
+            _members.Clear();
+            _lobbyViews.Clear();
+            _rooms.Clear();
             _role = CoopRole.None;
             _phase = CoopPhase.Idle;
             _autoReconnecting = false;
+            _clientInBattleScene = false;
+            _clientWorldPrepared = false;
+            _clientWaitSceneLoad = false;
+            _pendingBattleJoin = false;
+            _hostDowned = false;
+            _hostReviveProgress = 0f;
+            _pendingPickups.Clear();
+            _pickupSeenIds.Clear();
             _statusText = "已断开: " + reason;
             CoopPause.ResetForSession();
         }
 
-        // 主机对端断线：保留战斗与 UDP 端口，只清理客户端代理体和协议状态，回到 Listening 等待任意客户端重新加入。
-        private void ReturnHostToListening(string reason)
+        // 兼容旧调用：按当前角色/阶段选择正确的退出语义
+        public void StopSession(string reason)
         {
-            if (_role != CoopRole.Host) return;
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host lost client (" + reason + "), keep listening for reconnect on UDP " + _port);
-            if (_remoteAvatar != null)
+            if (_role == CoopRole.Host && _phase == CoopPhase.Active)
             {
-                Destroy(_remoteAvatar.gameObject);
-                _remoteAvatar = null;
-            }
-            _hasHello = false;
-            CoopPause.OnPeerLost();
-            _peer.ClearRemoteKeepSocket();
-            _peer.AllowRemoteAdopt = true;
-            _phase = CoopPhase.Listening;
-            _sessionStartAt = Time.unscaledTime;
-            _lastPeerPacketAt = _sessionStartAt;
-            _nextSnapshotAt = 0f;
-            _runEndedSent = false;
-            _statusText = "客户端已断开，主机继续战斗并等待重连（UDP " + _port + "）";
-        }
-
-        // 客户端失联：不结束本局战斗，重置协议层后在窗口期内持续重发 Hello，等待主机 Welcome。
-        private void BeginClientAutoReconnect(float now, string reason)
-        {
-            if (_role != CoopRole.Client) return;
-            _autoReconnecting = true;
-            _reconnectDeadline = now + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout);
-            _sessionStartAt = now;
-            _lastPeerPacketAt = now;
-            _nextHelloAt = 0f;
-            _phase = CoopPhase.Connecting;
-            _peer.ResetProtocolState();
-            if (_remoteAvatar != null)
-            {
-                Destroy(_remoteAvatar.gameObject);
-                _remoteAvatar = null;
-            }
-            ReleaseAllPuppets();
-            _clientEndedApplied = false;
-            _statusText = "连接中断，正在自动重连...";
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client lost connection (" + reason + "), auto reconnect window="
-                + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout).ToString("F1") + "s");
-        }
-
-        // 单次 Hello 握手 5 秒无响应：重置可靠层序号后立刻开启下一轮握手，直到到达重连截止时间。
-        private void RestartClientReconnectAttempt(float now)
-        {
-            _peer.ResetProtocolState();
-            _sessionStartAt = now;
-            _nextHelloAt = 0f;
-            int left = Mathf.Max(0, Mathf.CeilToInt(_reconnectDeadline - now));
-            _statusText = "正在自动重连...（剩余 " + left + " 秒）";
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client reconnect attempt timed out, retrying (remaining " + left + "s)");
-        }
-
-        // 只读查询：共享相机在当前帧是否有两个可用的世界坐标锚点。
-        public bool TryGetSharedCameraPlayers(out Vector3 a, out Vector3 b)
-        {
-            a = Vector3.zero;
-            b = Vector3.zero;
-            if (!IsActive) return false;
-            PlayerController local = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
-            if (local == null || _remoteAvatar == null) return false;
-            a = local.transform.position;
-            b = _remoteAvatar.transform.position;
-            return true;
-        }
-
-        // 仅自动化测试：让客户端假装断网若干秒，用于覆盖主机超时回 Listening 与客户端自动重连全链路。
-        public void DebugSimulateClientNetworkDrop(float seconds)
-        {
-            if (!IsClientActive) return;
-            _simulatedOfflineUntil = Time.unscaledTime + Mathf.Max(0.5f, seconds);
-            _peer.BlockTraffic = true;
-            _statusText = "测试模拟断网 " + seconds.ToString("F1") + " 秒";
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client simulated network drop for " + seconds.ToString("F1") + "s");
-        }
-
-        // 仅自动化测试：遍历已加载/可加载的全部 GunData，验证每个弹体 tag 都能解析到可用的主机弹体池。
-        public string DebugVerifyAllGunPools()
-        {
-            EnsureGunBulletIndex();
-            ObjectPooler op = ObjectPooler.SharedInstance;
-            int total = 0;
-            int ok = 0;
-            string failed = "";
-            foreach (var kv in _gunBulletIndex)
-            {
-                total++;
-                bool hasPool = op != null && op.itemDictionary.TryGetValue(kv.Key, out ObjectPoolItem item)
-                    && item != null && item.objectToPool != null && item.objectToPool.GetComponent<Projectile>() != null;
-                if (hasPool || (kv.Value != null && kv.Value.GetComponent<Projectile>() != null)) ok++;
-                else failed += (failed.Length > 0 ? "," : "") + kv.Key;
-            }
-            return "gunPools=" + ok + "/" + total + (failed.Length > 0 ? " failed=" + failed : "");
-        }
-
-        private void CleanupSessionObjects()
-        {
-            if (_remoteAvatar != null)
-            {
-                Destroy(_remoteAvatar.gameObject);
-                _remoteAvatar = null;
-            }
-            ReleaseAllPuppets();
-            _enemyPool?.DestroyAll();
-            _bulletPool?.DestroyAll();
-        }
-
-        private void ReleaseAllPuppets()
-        {
-            foreach (var kv in _enemyPuppets) _enemyPool?.Release(kv.Value);
-            _enemyPuppets.Clear();
-            foreach (var kv in _bulletPuppets) _bulletPool?.Release(kv.Value);
-            _bulletPuppets.Clear();
-        }
-
-        // 只读目标桥：把客户端当前同步到的敌人木偶位置/半径交给 CoopTargetFeed（供自动托管模组可选接入）。
-        public int CollectClientEnemyTargets(List<Vector3> centers, List<float> radii)
-        {
-            if (!IsClientActive || centers == null || radii == null) return 0;
-            int count = 0;
-            foreach (var kv in _enemyPuppets)
-            {
-                NetPuppet puppet = kv.Value;
-                if (puppet == null || !puppet.gameObject.activeInHierarchy) continue;
-                centers.Add(puppet.transform.position);
-                radii.Add(puppet.TargetRadius);
-                count++;
-            }
-            return count;
-        }
-
-        private void Update()
-        {
-            if (_role == CoopRole.None && _phase == CoopPhase.Idle) return;
-            // 战斗场景被重建（死亡后重试/重开等）时旧会话里的代理体与木偶都已随旧场景销毁，
-            // 必须在同一帧立刻结束会话，不能等 PlayerController.Instance 短暂为空的时机。
-            if (_boundSceneHandle != -1 && SceneManager.GetActiveScene().handle != _boundSceneHandle)
-            {
-                StopSession("战斗场景已重建");
+                HostEndBattleAndClose(reason ?? "主机退出");
                 return;
             }
-            float now = Time.unscaledTime;
-
-            // 仅自动化测试用：模拟客户端断网窗口，窗口内不读包也不发包；结束后立即触发自动重连。
-            if (_simulatedOfflineUntil > 0f)
+            if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
             {
-                if (now < _simulatedOfflineUntil) return;
-                _simulatedOfflineUntil = 0f;
-                _peer.BlockTraffic = false;
-                if (_role == CoopRole.Client && _phase == CoopPhase.Active)
-                {
-                    BeginClientAutoReconnect(now, "测试模拟断网结束");
-                }
+                LeaveLobby();
+                return;
             }
-
-            // 1. 收取网络事件
-            _events.Clear();
-            _peer.Poll(_events);
-            for (int i = 0; i < _events.Count; i++)
+            if (_role == CoopRole.Client && _clientInBattleScene && _clientWorldPrepared && _phase == CoopPhase.Active)
             {
-                NetEvent ev = _events[i];
-                if (ev.Type == 0)
+                CacheClientBuildIfNeeded();
+            }
+            StopSessionInternal(reason ?? "已断开", true);
+        }
+
+        public void HandleManualDisconnect()
+        {
+            if (_role == CoopRole.None && _phase == CoopPhase.Idle) return;
+            if (_role == CoopRole.Host && _phase == CoopPhase.Active)
+            {
+                // 房主手动退出直接结束整局：广播失败结算并通知房间关闭
+                HostEndBattleAndClose("房主退出，对局结束");
+                return;
+            }
+            if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
+            {
+                LeaveLobby();
+                return;
+            }
+            if (_role == CoopRole.Client && _clientInBattleScene && _clientWorldPrepared)
+            {
+                // 房客主动退出：变成不可救的离线尸体，主机保留退出前状态等待重连
+                CacheClientBuildIfNeeded();
+            }
+            StopSessionInternal("手动断开", true);
+        }
+
+        // ---------------- 大厅：主机入口 ----------------
+
+        /// <summary>进入多人游戏大厅并自动创建房间（主机身份）。</summary>
+        public bool EnterLobbyAsHost(int modeIndex, int mapIndex)
+        {
+            ResetForNewSession();
+            _role = CoopRole.Host;
+            _phase = CoopPhase.Lobby;
+            _selectedModeIdx = Mathf.Clamp(modeIndex, 0, 2);
+            _selectedMapIdx = Mathf.Clamp(mapIndex, 0, 2);
+            _lobbyModeName = CoopBattleMap.ModeName(_selectedModeIdx);
+            _lobbyMapName = CoopBattleMap.MapName(_selectedMapIdx);
+            _hostPlayerId = LocalPlayerId;
+            _localName = EnsureLocalName();
+
+            _peer = new UdpPeer(true, true);
+            // 同一台电脑多开时，后进入大厅的实例会遇到配置端口被占用：自动改用临时端口开自己的房间（仍可扫描并双击加入主机房间）
+            bool portBusy = IsUdpPortLikelyBusy(_port);
+            bool bound = !portBusy && _peer.BindAny(_port);
+            if (!bound)
+            {
+                if (_peer.BindAny(0))
                 {
-                    _lastPeerPacketAt = now;
-                    if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleSnapshot(ev.Payload);
+                    _port = _peer.BoundPort;
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 默认端口被占用，本实例改用临时端口 " + _port + " 开房");
                 }
                 else
                 {
-                    _lastPeerPacketAt = now;
-                    HandleMessage(ev.Type, ev.Payload);
-                }
-            }
-
-            // 2. 会话阶段驱动
-            if (_phase == CoopPhase.Connecting)
-            {
-                if (now >= _nextHelloAt)
-                {
-                    _peer.SendReliable(MsgType.Hello, BuildHelloPayload());
-                    _nextHelloAt = now + 0.35f;
-                }
-                if (now - _sessionStartAt > 5f)
-                {
-                    if (_autoReconnecting && LanCoopPlugin.AutoReconnect && now < _reconnectDeadline)
-                    {
-                        RestartClientReconnectAttempt(now);
-                        return;
-                    }
-                    if (_autoReconnecting)
-                    {
-                        StopSession("重连超时：主机无响应（" + _connectIp + ":" + _port + "）");
-                        return;
-                    }
                     _phase = CoopPhase.Failed;
-                    _lastError = "连接超时：主机无响应（" + _connectIp + ":" + _port + "）";
+                    _lastError = "UDP 端口绑定失败";
                     _statusText = _lastError;
-                    LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] " + _lastError);
-                    _peer.Dispose();
-                    _peer.Reset();
+                    LanCoopPlugin.Log?.LogError("[LMaxLanCoop] " + _lastError);
+                    return false;
                 }
-                return;
             }
 
-            if (_phase == CoopPhase.Listening)
+            LobbyMember host = new LobbyMember
             {
-                // 主机等待 Hello；没有其他周期工作
-                if (now - _sessionStartAt > 3600f)
-                {
-                    StopSession("等待连接超时");
-                }
-                return;
-            }
+                PlayerId = LocalPlayerId,
+                Name = _localName,
+                CharName = GetSelectedCharName(),
+                GunName = GetSelectedGunName(),
+                GunTag = GetSelectedGunTag(),
+                Ready = true,
+                IsHost = true,
+                LastPacketAt = Time.unscaledTime,
+            };
+            _members.Clear();
+            _members.Add(host);
+            RebuildLobbyViews();
 
-            if (_phase != CoopPhase.Active) return;
-
-            // 离开战斗场景（重试/返回主菜单）时结束会话
-            if (PlayerController.Instance == null || SceneManager.GetActiveScene().name != "Battle")
+            // 发现端口已有其它实例占用时不再叠加绑定（Windows 的 ReuseAddress 会让单播查询被后绑定的套接字抢走）
+            if (!IsUdpPortLikelyBusy(_discoveryPort))
             {
-                StopSession("已离开战斗场景");
-                return;
+                _advertiser = new LobbyDiscoveryService(true, _discoveryPort);
+                if (!_advertiser.Start())
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 房间广播端口 " + _discoveryPort + " 启动失败，其他机器可能无法发现本房间（仍可通过 IP 直连）");
+                }
             }
-
-            if (now - _lastPeerPacketAt > 6f)
+            else
             {
-                if (_role == CoopRole.Host)
-                {
-                    // 主机不再直接结束整局：继续自己的战斗并保留 UDP 监听，客户端可重新 Hello 中途加入/重连。
-                    ReturnHostToListening("客户端超时（6 秒未收到数据）");
-                    return;
-                }
-                if (_role == CoopRole.Client && LanCoopPlugin.AutoReconnect)
-                {
-                    BeginClientAutoReconnect(now, "主机超时（6 秒未收到数据）");
-                    return;
-                }
-                StopSession("对端超时（6 秒未收到数据）");
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 发现端口 " + _discoveryPort + " 已被占用，本实例不广播房间（仍可扫描并加入其它房间）");
+            }
+            _browser = new LobbyDiscoveryService(false, _discoveryPort);
+            _browser.Start();
+            UpdateHostAdvertisement();
+
+            _statusText = "多人游戏大厅：已创建房间（UDP " + _port + "，发现端口 " + _discoveryPort + "）";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host lobby created mode=" + _lobbyModeName + " map=" + _lobbyMapName + " port=" + _port + " discovery=" + _discoveryPort);
+            return true;
+        }
+
+        /// <summary>房主在大厅点击“返回”：通知房客房间关闭并短暂保留套接字后回到标题选择页。</summary>
+        public void LeaveLobby()
+        {
+            if (_role != CoopRole.Host || _phase != CoopPhase.Lobby) return;
+            BroadcastRoomClosedToGuests(0);
+            _phase = CoopPhase.Ended;
+            _endedUntil = Time.unscaledTime + 0.8f;
+            _lingerToIdle = true;
+            _lingerReason = "房主返回标题";
+            if (_advertiser != null) _advertiser.SetAdvertisement(null);
+            _statusText = "房间已关闭";
+        }
+
+        /// <summary>客户端在大厅/战斗点击返回或退出：发送 Goodbye 并立刻停止会话。</summary>
+        public void LeaveLobbyOrBattle()
+        {
+            if (_role == CoopRole.Client && _phase == CoopPhase.Lobby)
+            {
+                StopSessionInternal("离开房间", true);
                 return;
             }
+            if (_role == CoopRole.Client && _clientInBattleScene && _clientWorldPrepared)
+            {
+                CacheClientBuildIfNeeded();
+                StopSessionInternal("离开房间", true);
+                return;
+            }
+            StopSessionInternal("离开房间", true);
+        }
 
+        // ---------------- 大厅：客户端连接/房间切换 ----------------
+
+        /// <summary>双击局域网房间列表中的某房间：若自己正在开房则先关闭自己的房间，再连接该房间。</summary>
+        public bool JoinRoom(RoomInfo room)
+        {
+            if (room == null || room.HostEndPoint == null) return false;
+            // 记下自己原来的模式/地图：加入失败时尝试重建自己的大厅
+            if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
+            {
+                _fallbackMode = _selectedModeIdx;
+                _fallbackMap = _selectedMapIdx;
+            }
+            else if (_role == CoopRole.Client && _phase == CoopPhase.Lobby)
+            {
+                _fallbackMode = _selectedModeIdx;
+                _fallbackMap = _selectedMapIdx;
+            }
+            CloseCurrentBeforeReconnect(room.HostEndPoint.Address.ToString(), room.HostEndPoint.Port);
+            return true;
+        }
+
+        private void CloseCurrentBeforeReconnect(string ip, int port)
+        {
             if (_role == CoopRole.Host)
             {
-                // 代理体若因异常被销毁（但会话仍 Active），用缓存的 Hello 信息重建，避免一直显示“客户端代理体未就绪”。
-                if (_remoteAvatar == null && _hasHello)
+                // 关闭自己的房间并通知还在等待的房客
+                BroadcastRoomClosedToGuests(0);
+            }
+            DisposeNetwork();
+            CleanupSessionObjects();
+            _members.Clear();
+            _lobbyViews.Clear();
+            _rooms.Clear();
+            _autoReconnecting = false;
+            _clientInBattleScene = false;
+            _clientWorldPrepared = false;
+            _clientWaitSceneLoad = false;
+            _pendingBattleJoin = false;
+
+            _connectIp = string.IsNullOrEmpty(ip) ? "127.0.0.1" : ip;
+            _port = Mathf.Clamp(port, 1, 65535);
+            _role = CoopRole.Client;
+            _phase = CoopPhase.Connecting;
+            _peer = new UdpPeer(false, false);
+            if (!_peer.BindAny(0))
+            {
+                _phase = CoopPhase.Failed;
+                _lastError = "客户端本地 UDP 端口绑定失败";
+                _statusText = _lastError;
+                return;
+            }
+            _peer.SetRemote(_connectIp, _port);
+            _nextHelloAt = 0f;
+            _connectAttemptAt = Time.unscaledTime;
+            _sessionJoinStartAt = Time.unscaledTime;
+            _reconnectDeadline = 0f;
+            _lastHostPacketAt = Time.unscaledTime;
+            _lastError = null;
+            _statusText = "正在加入房间 " + _connectIp + ":" + _port + " ...";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client joining room " + _connectIp + ":" + _port);
+        }
+
+        // ---------------- 大厅：房间扫描与发现 ----------------
+
+        private void UpdateHostAdvertisement()
+        {
+            if (_advertiser == null) return;
+            if (_role != CoopRole.Host) return;
+            if (_phase == CoopPhase.Ended || _phase == CoopPhase.Idle)
+            {
+                _advertiser.SetAdvertisement(null);
+                return;
+            }
+            LobbyMember host = FindHostMember();
+            RoomAdvertisement adv = new RoomAdvertisement
+            {
+                GamePort = _port,
+                HostName = host != null ? host.Name : _localName,
+                HostCharName = host != null ? host.CharName : GetSelectedCharName(),
+                HostGunName = host != null ? host.GunName : GetSelectedGunName(),
+                ModeName = _lobbyModeName,
+                MapName = _lobbyMapName,
+                PlayerCount = CountVisibleMembers(),
+                IsPlaying = _phase != CoopPhase.Lobby,
+                InstanceId = LocalPlayerId.ToString(),
+            };
+            _advertiser.SetAdvertisement(adv);
+        }
+
+        private int CountVisibleMembers()
+        {
+            int n = 0;
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost || m.EndPoint != null) n++;
+            }
+            return Mathf.Max(1, n);
+        }
+
+        public bool IsOwnRoom(RoomInfo r)
+        {
+            if (r == null || r.HostEndPoint == null) return false;
+            if (_role != CoopRole.Host) return false;
+            // 优先用实例 ID 判重：同一台电脑的回环/局域网双路径广播回复会被合并为同一条房间
+            if (!string.IsNullOrEmpty(r.InstanceId) && r.InstanceId == LocalPlayerId.ToString()) return true;
+            LobbyMember host = FindHostMember();
+            return r.HostEndPoint.Port == _port && host != null && r.HostName == host.Name;
+        }
+
+        private void StartBrowser()
+        {
+            if (_browser != null) return;
+            _browser = new LobbyDiscoveryService(false, _discoveryPort);
+            _browser.Start();
+        }
+
+        private void PollDiscovery(float now)
+        {
+            if (_browser != null && (_phase == CoopPhase.Lobby || _role == CoopRole.Host && _phase == CoopPhase.Lobby))
+            {
+                _browser.Poll(now, _rooms);
+            }
+            if (_advertiser != null && _role == CoopRole.Host)
+            {
+                if (now >= _nextSnapAdvertAt)
                 {
-                    EnsureHostProxyFromHello();
+                    _nextSnapAdvertAt = now + 1f;
+                    UpdateHostAdvertisement();
                 }
-                if (now >= _nextSnapshotAt)
+                _advertiser.Poll(now, null);
+            }
+        }
+
+        // 用一个不带 ReuseAddress 的临时套接字探测端口是否已被本机其它进程占用
+        private static bool IsUdpPortLikelyBusy(int port)
+        {
+            try
+            {
+                using (Socket probe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
                 {
-                    _nextSnapshotAt = now + 1f / Mathf.Max(1f, LanCoopPlugin.SnapshotRate);
-                    SendSnapshot();
+                    probe.Bind(new IPEndPoint(IPAddress.Any, port));
+                    return false;
+                }
+            }
+            catch (SocketException)
+            {
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // ---------------- 大厅：主机端成员/状态 ----------------
+
+        private LobbyMember FindHostMember()
+        {
+            for (int i = 0; i < _members.Count; i++)
+            {
+                if (_members[i].IsHost) return _members[i];
+            }
+            return null;
+        }
+
+        private LobbyMember FindMemberById(uint pid)
+        {
+            for (int i = 0; i < _members.Count; i++)
+            {
+                if (_members[i].PlayerId == pid) return _members[i];
+            }
+            return null;
+        }
+
+        private LobbyMember FindMemberByEndPoint(IPEndPoint ep)
+        {
+            if (ep == null) return null;
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m != null && m.EndPoint != null && m.EndPoint.Port == ep.Port && m.EndPoint.Address.Equals(ep.Address)) return m;
+            }
+            return null;
+        }
+
+        private void RebuildLobbyViews()
+        {
+            _lobbyViews.Clear();
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (!m.IsHost && m.EndPoint == null && !m.HasSavedRecord) continue;
+                // 大厅中只展示在线成员；主机端用于 UI 时过滤掉离线尸体记录
+                if (_phase == CoopPhase.Lobby && !m.IsHost && m.EndPoint == null) continue;
+                LobbyPlayerView v = new LobbyPlayerView
+                {
+                    PlayerId = m.PlayerId,
+                    Name = m.Name,
+                    CharName = m.CharName,
+                    GunName = m.GunName,
+                    Ready = m.Ready,
+                    IsHost = m.IsHost,
+                    LifeState = m.LifeState,
+                };
+                _lobbyViews.Add(v);
+            }
+        }
+
+        public bool CanStartLobby
+        {
+            get
+            {
+                if (_role != CoopRole.Host || _phase != CoopPhase.Lobby) return false;
+                int connected = 0;
+                for (int i = 0; i < _members.Count; i++)
+                {
+                    LobbyMember m = _members[i];
+                    if (!m.IsHost && m.EndPoint == null) continue;
+                    connected++;
+                    if (!m.Ready) return false;
+                }
+                return connected >= 2;
+            }
+        }
+
+        public int ConnectedLobbyPlayerCount
+        {
+            get
+            {
+                // 客户端的大厅成员表由主机 LobbyState 下发到 _lobbyViews，本地 _members 不维护成员列表
+                if (_role == CoopRole.Client) return _lobbyViews.Count;
+                int n = 0;
+                for (int i = 0; i < _members.Count; i++)
+                {
+                    LobbyMember m = _members[i];
+                    if (m.IsHost || m.EndPoint != null) n++;
+                }
+                return n;
+            }
+        }
+
+        public void SetLocalReady(bool ready)
+        {
+            if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
+            {
+                LobbyMember host = FindHostMember();
+                if (host != null)
+                {
+                    host.Ready = ready;
+                    RebuildLobbyViews();
+                    BroadcastLobbyState();
+                }
+                return;
+            }
+            if (_role == CoopRole.Client && _phase == CoopPhase.Lobby)
+            {
+                _clientLocalReady = ready;
+                using (MemoryStream ms = new MemoryStream())
+                using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(LocalPlayerId);
+                    w.Write((byte)(ready ? 1 : 0));
+                    SendToHostReliable(MsgType.SetReady, ms.ToArray());
+                }
+                // 本地先行反映，主机 LobbyState 回来后再以主机为准
+                for (int i = 0; i < _lobbyViews.Count; i++)
+                {
+                    if (_lobbyViews[i].PlayerId == LocalPlayerId) _lobbyViews[i].Ready = ready;
+                }
+            }
+        }
+
+        public bool IsLocalReadyInLobby
+        {
+            get
+            {
+                for (int i = 0; i < _lobbyViews.Count; i++)
+                {
+                    if (_lobbyViews[i].PlayerId == LocalPlayerId) return _lobbyViews[i].Ready;
+                }
+                return _clientLocalReady;
+            }
+        }
+
+        /// <summary>房主开始游戏：校验全员准备后向所有客户端广播 StartBattle 并加载战斗场景。</summary>
+        public bool StartBattleFromLobby()
+        {
+            if (!CanStartLobby)
+            {
+                _lastError = "需要至少 2 名玩家且全部已准备";
+                return false;
+            }
+            if (!CoopBattleMap.ApplyToSelected(_selectedModeIdx, _selectedMapIdx))
+            {
+                _lastError = "无法解析所选模式与地图";
+                return false;
+            }
+            _phase = CoopPhase.LoadingBattle;
+            byte[] startPayload = BuildStartBattlePayload();
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost || m.EndPoint == null) continue;
+                m.InBattleConnected = false;
+                m.PendingBattleJoin = false;
+                m.LifeState = CoopLifeState.Alive;
+                m.Avatar = null;
+                _peer.SendReliable(m.EndPoint, MsgType.StartBattle, startPayload);
+            }
+            UpdateHostAdvertisement();
+            _statusText = "房主已开始游戏，正在加载战斗场景...";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host starting battle mode=" + _lobbyModeName + " map=" + _lobbyMapName + " players=" + _members.Count);
+
+            // 收起标题界面并走原版加载流程
+            TitleScreenController tsc = FindObjectOfType<TitleScreenController>();
+            if (tsc != null)
+            {
+                try
+                {
+                    if (tsc.selectPanel != null) tsc.selectPanel.Hide();
+                    if (tsc.gunMenu != null) tsc.gunMenu.Hide();
+                    tsc.ChangeState<WaitToLoadIntoBattleState>();
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 通过标题控制器加载战斗失败，直接切场景: " + ex.Message);
+                    SceneManager.LoadScene("Battle", LoadSceneMode.Single);
+                }
+            }
+            else
+            {
+                SceneManager.LoadScene("Battle", LoadSceneMode.Single);
+            }
+            return true;
+        }
+
+        private byte[] BuildStartBattlePayload()
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(ProtocolVersion);
+                w.Write(_selectedModeIdx);
+                w.Write(_selectedMapIdx);
+                w.Write(_lobbyModeName ?? "");
+                w.Write(_lobbyMapName ?? "");
+                return ms.ToArray();
+            }
+        }
+
+        // ---------------- 大厅：广播 ----------------
+
+        private void SendToHostReliable(MsgType type, byte[] payload)
+        {
+            if (_peer == null || _role != CoopRole.Client) return;
+            _peer.SendReliable(type, payload);
+        }
+
+        private void SendToHostFast(MsgType type, byte[] payload)
+        {
+            if (_peer == null || _role != CoopRole.Client) return;
+            _peer.SendFast(type, payload);
+        }
+
+        private void BroadcastLobbyState()
+        {
+            if (_role != CoopRole.Host || _peer == null) return;
+            RebuildLobbyViews();
+            byte[] payload = BuildLobbyStatePayload();
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost || m.EndPoint == null) continue;
+                _peer.SendReliable(m.EndPoint, MsgType.LobbyState, payload);
+            }
+            UpdateHostAdvertisement();
+        }
+
+        private void SendLobbyStateTo(LobbyMember m)
+        {
+            if (m == null || m.IsHost || m.EndPoint == null || _peer == null) return;
+            _peer.SendReliable(m.EndPoint, MsgType.LobbyState, BuildLobbyStatePayload());
+        }
+
+        private void BroadcastRoomClosedToGuests(byte reason)
+        {
+            if (_peer == null || _role != CoopRole.Host) return;
+            byte[] payload = { reason };
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost) continue;
+                if (m.EndPoint != null) _peer.SendReliable(m.EndPoint, MsgType.RoomClosed, payload);
+            }
+        }
+
+        private byte[] BuildLobbyStatePayload()
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                WriteLobbyStateBody(w);
+                return ms.ToArray();
+            }
+        }
+
+        private void WriteLobbyStateBody(BinaryWriter w)
+        {
+            w.Write(ProtocolVersion);
+            w.Write(_hostPlayerId);
+            w.Write(_selectedModeIdx);
+            w.Write(_selectedMapIdx);
+            w.Write(_lobbyModeName ?? "");
+            w.Write(_lobbyMapName ?? "");
+            w.Write((byte)(CanStartLobby ? 1 : 0));
+            int count = 0;
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (!m.IsHost && m.EndPoint == null) continue;
+                count++;
+            }
+            w.Write((ushort)count);
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (!m.IsHost && m.EndPoint == null) continue;
+                w.Write(m.PlayerId);
+                w.Write(m.Name ?? "");
+                w.Write(m.CharName ?? "");
+                w.Write(m.GunName ?? "");
+                w.Write((byte)(m.Ready ? 1 : 0));
+                w.Write((byte)(m.IsHost ? 1 : 0));
+            }
+        }
+
+        private static void ReadLobbyStateBody(BinaryReader r, out uint hostPid, out int modeIdx, out int mapIdx,
+            out string modeName, out string mapName, out bool canStart, List<LobbyPlayerView> views)
+        {
+            r.ReadInt32(); // protocol
+            hostPid = r.ReadUInt32();
+            modeIdx = r.ReadInt32();
+            mapIdx = r.ReadInt32();
+            modeName = r.ReadString();
+            mapName = r.ReadString();
+            canStart = r.ReadByte() != 0;
+            int count = Mathf.Clamp(r.ReadUInt16(), 0, 256);
+            views.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                LobbyPlayerView v = new LobbyPlayerView
+                {
+                    PlayerId = r.ReadUInt32(),
+                    Name = r.ReadString(),
+                    CharName = r.ReadString(),
+                    GunName = r.ReadString(),
+                    Ready = r.ReadByte() != 0,
+                    IsHost = r.ReadByte() != 0,
+                };
+                views.Add(v);
+            }
+        }
+
+        // ---------------- 主循环 ----------------
+
+        private void Update()
+        {
+            float now = Time.unscaledTime;
+            if (_role == CoopRole.None && _phase == CoopPhase.Idle) return;
+
+            if (_phase == CoopPhase.Failed) return;
+
+            // 结算/返回标题的尾巴：只收 Ack/消息，到期后清理
+            if (_phase == CoopPhase.Ended)
+            {
+                PollNetworkOnly(now);
+                if (now >= _endedUntil)
+                {
+                    bool toIdle = _lingerToIdle;
+                    string reason = _lingerReason;
+                    StopSessionInternal(reason, false);
+                }
+                return;
+            }
+
+            // 场景变化检测（客户端离开战斗 / 主机离开战斗）
+            if (_role == CoopRole.Client && _clientInBattleScene && _clientWorldPrepared
+                && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle || _phase == CoopPhase.Connecting))
+            {
+                if (SceneManager.GetActiveScene().handle != _boundSceneHandle)
+                {
+                    CacheClientBuildIfNeeded();
+                    StopSessionInternal("客户端离开战斗场景", true);
+                    return;
+                }
+            }
+            if (_role == CoopRole.Host && _phase == CoopPhase.Active)
+            {
+                if (SceneManager.GetActiveScene().name != "Battle" || PlayerController.Instance == null)
+                {
+                    HostNotifyLeftBattleAndEnd("房主离开战斗场景");
+                    return;
+                }
+            }
+
+            // 1. 网络事件
+            _events.Clear();
+            _peer?.Poll(_events);
+            for (int i = 0; i < _events.Count; i++)
+            {
+                NetEvent ev = _events[i];
+                if (_role == CoopRole.Client) _lastHostPacketAt = now;
+                if (_role == CoopRole.Host && ev.From != null)
+                {
+                    LobbyMember fm = FindMemberByEndPoint(ev.From);
+                    if (fm != null) fm.LastPacketAt = now;
+                }
+                try
+                {
+                    if (ev.Type == MsgType.Snapshot)
+                    {
+                        if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleSnapshot(ev.Payload, now);
+                    }
+                    else
+                    {
+                        HandleMessage(ev.Type, ev.Payload, ev.From, now);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogError("[LMaxLanCoop] 处理 " + ev.Type + " 异常: " + ex);
+                }
+            }
+
+            // 2. 房间发现轮询
+            PollDiscovery(now);
+
+            // 3. 各阶段驱动
+            switch (_phase)
+            {
+                case CoopPhase.Lobby:
+                    UpdateLobby(now);
+                    break;
+                case CoopPhase.Connecting:
+                    UpdateConnecting(now);
+                    break;
+                case CoopPhase.LoadingBattle:
+                    UpdateLoadingBattle(now);
+                    break;
+                case CoopPhase.Active:
+                    UpdateActive(now);
+                    break;
+            }
+        }
+
+        private void PollNetworkOnly(float now)
+        {
+            _events.Clear();
+            _peer?.Poll(_events);
+            // 结算尾巴只关心可靠层 Ack（Poll 内部已经处理），其他事件忽略即可
+            _events.Clear();
+        }
+
+        private void UpdateLobby(float now)
+        {
+            if (_role == CoopRole.Host)
+            {
+                float timeout = Mathf.Max(1.5f, LanCoopPlugin.PeerTimeout);
+                bool changed = false;
+                for (int i = _members.Count - 1; i >= 1; i--)
+                {
+                    LobbyMember m = _members[i];
+                    if (m.EndPoint == null) continue;
+                    if (now - m.LastPacketAt > timeout)
+                    {
+                        LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 大厅成员超时移除: " + m.Name + " (" + m.EndPoint + ")");
+                        _peer?.RemoveRemote(m.EndPoint);
+                        if (m.LocalPaused) { m.LocalPaused = false; }
+                        _members.RemoveAt(i);
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    BroadcastLobbyState();
                 }
             }
             else if (_role == CoopRole.Client)
             {
+                // 大厅心跳，避免主机误判超时
+                if (now >= _nextHeartbeatAt)
+                {
+                    _nextHeartbeatAt = now + 1f;
+                    SendLobbyHeartbeat();
+                }
+                // 主机若长时间完全没有消息也视为掉线（例如异常断网）
+                float timeout = Mathf.Max(3f, LanCoopPlugin.PeerTimeout * 2f);
+                if (now - _lastHostPacketAt > timeout)
+                {
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端在大厅与主机失联，返回连接流程");
+                    TryFallbackOrIdle("与主机连接中断");
+                }
+            }
+        }
+
+        private void SendLobbyHeartbeat()
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(LocalPlayerId);
+                SendToHostFast(MsgType.Heartbeat, ms.ToArray());
+            }
+        }
+
+        private void UpdateConnecting(float now)
+        {
+            if (_role != CoopRole.Client) return;
+            if (now >= _nextHelloAt)
+            {
+                _nextHelloAt = now + 0.35f;
+                _peer?.SendReliable(MsgType.Hello, BuildHelloPayload());
+            }
+            // 单次握手尝试 4 秒无响应：重置可靠层序号后重发（主机可能刚重启/端口还没就绪）
+            if (now - _connectAttemptAt > 4f)
+            {
+                _connectAttemptAt = now;
+                _peer?.ResetProtocolState();
+                _nextHelloAt = 0f;
+                if (_autoReconnecting)
+                {
+                    int left = Mathf.Max(0, Mathf.CeilToInt(_reconnectDeadline - now));
+                    _statusText = "战斗重连中...（剩余 " + left + " 秒）";
+                }
+                // 每次尝试也持续发心跳
+                SendLobbyHeartbeat();
+            }
+            if (_autoReconnecting)
+            {
+                if (!LanCoopPlugin.AutoReconnect || now >= _reconnectDeadline)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 战斗重连超时，停止会话");
+                    StopSessionInternal("重连超时：无法联系主机", false);
+                }
+            }
+            else
+            {
+                // 从大厅双击加入他人房间：总超时 6 秒
+                if (now - _sessionJoinStartAt > 6f)
+                {
+                    TryFallbackOrIdle("加入房间超时: " + _connectIp + ":" + _port);
+                }
+            }
+        }
+
+        private float _sessionJoinStartAt;
+        private void SetJoinStartTime(float t) { _sessionJoinStartAt = t; _connectAttemptAt = t; }
+
+        private void TryFallbackOrIdle(string error)
+        {
+            _lastError = error;
+            int fm = _fallbackMode;
+            int fmp = _fallbackMap;
+            _fallbackMode = -1;
+            _fallbackMap = -1;
+            if (fm >= 0 && fmp >= 0 && SceneManager.GetActiveScene().name == "TitleScreen")
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] " + error + "，恢复自己的大厅");
+                EnterLobbyAsHost(fm, fmp);
+            }
+            else
+            {
+                StopSessionInternal(error, true);
+                _lastError = error;
+                _phase = CoopPhase.Failed;
+                _statusText = error;
+            }
+        }
+
+        private void UpdateLoadingBattle(float now)
+        {
+            if (_role == CoopRole.Host)
+            {
+                UpdateHostLoadBattle(now);
+                return;
+            }
+            if (_role != CoopRole.Client) return;
+
+            // 客户端：等待场景加载完成
+            if (_clientWaitSceneLoad)
+            {
+                if (SceneManager.GetActiveScene().name == "Battle"
+                    && PlayerController.Instance != null
+                    && PlayerController.Instance.playerHealth != null
+                    && FindObjectOfType<GameController>() != null)
+                {
+                    _sceneReadyFrameCount++;
+                    if (_sceneReadyFrameCount >= 3)
+                    {
+                        InitializeClientBattleWorld();
+                    }
+                }
+                else
+                {
+                    _sceneReadyFrameCount = 0;
+                }
+            }
+            if (_clientWorldPrepared)
+            {
+                if (now >= _nextBattleJoinAt)
+                {
+                    _nextBattleJoinAt = now + 4f;
+                    SendBattleJoin();
+                }
+                if (now >= _nextHeartbeatAt)
+                {
+                    _nextHeartbeatAt = now + 1f;
+                    SendLobbyHeartbeat();
+                }
+                // 如果主机一直不回 BattleResume，超过 PeerTimeout*2 后认为连接失效并进入重连
+                if (now - _lastHostPacketAt > Mathf.Max(6f, LanCoopPlugin.PeerTimeout * 2f))
+                {
+                    if (LanCoopPlugin.AutoReconnect)
+                    {
+                        BeginClientBattleReconnect(now, "等待战斗同步超时");
+                    }
+                    else
+                    {
+                        StopSessionInternal("等待战斗同步超时", true);
+                    }
+                }
+            }
+        }
+
+        private int _sceneReadyFrameCount;
+
+        private void UpdateActive(float now)
+        {
+            if (_role == CoopRole.Host)
+            {
+                UpdateHostBattle(now);
+            }
+            else if (_role == CoopRole.Client)
+            {
+                if (now - _lastHostPacketAt > Mathf.Max(2f, LanCoopPlugin.PeerTimeout))
+                {
+                    if (LanCoopPlugin.AutoReconnect)
+                    {
+                        BeginClientBattleReconnect(now, "主机超时（" + LanCoopPlugin.PeerTimeout.ToString("F1") + " 秒未收到数据）");
+                    }
+                    else
+                    {
+                        StopSessionInternal("与主机连接超时", true);
+                    }
+                    return;
+                }
                 if (now >= _nextInputAt)
                 {
                     _nextInputAt = now + 1f / Mathf.Max(1f, LanCoopPlugin.InputRate);
                     SendInput();
                 }
+                // 定期缓存客户端本地构筑（等级/经验/词条），用于离开战斗后重新加入同一房间时恢复
+                if (now >= _nextBuildCacheAt)
+                {
+                    _nextBuildCacheAt = now + 0.5f;
+                    CacheClientBuildIfNeeded();
+                }
             }
         }
 
-        // ---------------- 消息构造 ----------------
+        // ---------------- 消息分发 ----------------
 
-        private static void WriteVec(BinaryWriter w, Vector2 v)
+        private void HandleMessage(MsgType type, byte[] payload, IPEndPoint from, float now)
         {
-            w.Write(v.x); w.Write(v.y);
+            switch (type)
+            {
+                case MsgType.Hello:
+                    if (_role == CoopRole.Host) HandleHello(payload, from, now);
+                    break;
+                case MsgType.Welcome:
+                    if (_role == CoopRole.Client) HandleWelcome(payload, now);
+                    break;
+                case MsgType.Input:
+                    if (_role == CoopRole.Host && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle)) HandleInput(payload, from);
+                    break;
+                case MsgType.Fire:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleFire(payload, from);
+                    break;
+                case MsgType.Pause:
+                    if (_role == CoopRole.Host) HandleClientPauseReport(payload, from, now);
+                    else if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleHostPauseAggregate(payload);
+                    break;
+                case MsgType.RunEnded:
+                    if (_role == CoopRole.Client && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle)) HandleRunEnded(payload);
+                    break;
+                case MsgType.Goodbye:
+                    if (_role == CoopRole.Host) HandleGoodbye(from, now);
+                    break;
+                case MsgType.LobbyState:
+                    if (_role == CoopRole.Client && _phase == CoopPhase.Lobby) HandleLobbyState(payload);
+                    break;
+                case MsgType.StartBattle:
+                    if (_role == CoopRole.Client) HandleStartBattle(payload, now);
+                    break;
+                case MsgType.BattleJoin:
+                    if (_role == CoopRole.Host) HandleBattleJoin(payload, from, now);
+                    break;
+                case MsgType.BattleResume:
+                    if (_role == CoopRole.Client) HandleBattleResume(payload, now);
+                    break;
+                case MsgType.PickupAward:
+                    if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandlePickupAward(payload);
+                    break;
+                case MsgType.RevivePlayer:
+                    if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleRevivePlayer();
+                    break;
+                case MsgType.RoomClosed:
+                    if (_role == CoopRole.Client) HandleRoomClosed(payload);
+                    break;
+                case MsgType.Rename:
+                    if (_role == CoopRole.Host) HandleRename(payload, from);
+                    break;
+                case MsgType.SetReady:
+                    if (_role == CoopRole.Host) HandleSetReady(payload, from);
+                    break;
+                case MsgType.Heartbeat:
+                    // LastPacketAt 已在事件循环里按 From 更新
+                    break;
+            }
         }
 
-        private static Vector2 ReadVec(BinaryReader r)
-        {
-            float x = r.ReadSingle();
-            float y = r.ReadSingle();
-            return new Vector2(x, y);
-        }
+        // ---------------- Hello / Welcome ----------------
 
         private byte[] BuildHelloPayload()
         {
+            EnsureLocalName();
             PlayerController p = PlayerController.Instance;
             PlayerHealth ph = p != null ? p.playerHealth : null;
+            bool inBattle = _clientInBattleScene && _clientWorldPrepared
+                && SceneManager.GetActiveScene().name == "Battle" && p != null;
+            string charName = inBattle && p.loadedCharacter != null ? (string.IsNullOrEmpty(p.loadedCharacter.nameString) ? p.loadedCharacter.name : p.loadedCharacter.nameString) : GetSelectedCharName();
+            string gunName = GetSelectedGunName();
+            string gunTag = "unknown";
+            try
+            {
+                if (inBattle && p.gun != null && p.gun.gunData != null && !string.IsNullOrEmpty(p.gun.gunData.bulletOPTag)) gunTag = p.gun.gunData.bulletOPTag;
+                else gunTag = GetSelectedGunTag();
+            }
+            catch { }
+
             using (MemoryStream ms = new MemoryStream())
             using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
             {
                 w.Write(ProtocolVersion);
-                Vector3 pos = p != null ? p.transform.position : Vector3.zero;
-                w.Write(pos.x); w.Write(pos.y);
-                w.Write(GetLocalFacing());
-                WriteVec(w, GetLocalAimDir());
-                w.Write(ph != null ? ph.hp : 3);
-                w.Write(ph != null ? ph.maxHP : 3);
-                w.Write(ph != null ? ph.maxSHP : 3);
-                w.Write(ph != null ? ph.shp : 0);
-                string gunTag = "unknown";
-                try { gunTag = p != null && p.gun != null && p.gun.gunData != null ? p.gun.gunData.bulletOPTag : "unknown"; } catch { }
+                w.Write(LocalPlayerId);
+                w.Write(_localName ?? "");
+                w.Write(charName ?? "");
+                w.Write(gunName ?? "");
                 w.Write(gunTag ?? "unknown");
-                return ms.ToArray();
-            }
-        }
-
-        private byte[] BuildWelcomePayload()
-        {
-            PlayerController p = PlayerController.Instance;
-            PlayerHealth ph = p != null ? p.playerHealth : null;
-            GameTimer timer = GameTimer.SharedInstance;
-            using (MemoryStream ms = new MemoryStream())
-            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-            {
-                w.Write(ProtocolVersion);
+                w.Write((byte)(_clientLocalReady ? 1 : 0));
+                w.Write((byte)(inBattle ? 1 : 0));
                 Vector3 pos = p != null ? p.transform.position : Vector3.zero;
                 w.Write(pos.x); w.Write(pos.y);
                 w.Write(GetLocalFacing());
                 WriteVec(w, GetLocalAimDir());
-                w.Write(timer != null ? timer.timer : 0f);
-                w.Write(timer != null ? timer.timeLimit : -1f);
                 w.Write(ph != null ? ph.hp : 3);
                 w.Write(ph != null ? ph.maxHP : 3);
-                w.Write(ph != null ? ph.shp : 0);
-                return ms.ToArray();
-            }
-        }
-
-        // 中途加入追赶：主机把自己的等级、经验与当前已选词条名列表发给客户端。
-        private byte[] BuildSyncStatePayload()
-        {
-            PlayerController p = _localPlayer != null ? _localPlayer : PlayerController.Instance;
-            PlayerXP xp = p != null ? p.GetComponentInChildren<PlayerXP>() : null;
-            int level = xp != null ? xp.level : 1;
-            float xpValue = 0f;
-            if (xp != null && PlayerXpField != null)
-            {
-                try { xpValue = (float)PlayerXpField.GetValue(xp); } catch { }
-            }
-            List<string> perkNames = CollectPerkNames(p != null ? p.playerPerks : null);
-            using (MemoryStream ms = new MemoryStream())
-            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-            {
-                w.Write(ProtocolVersion);
-                w.Write(level);
-                w.Write(xpValue);
-                w.Write(perkNames.Count);
-                for (int i = 0; i < perkNames.Count; i++) w.Write(perkNames[i] ?? string.Empty);
-                return ms.ToArray();
-            }
-        }
-
-        private static string NormalizeAssetName(string assetName)
-        {
-            if (string.IsNullOrEmpty(assetName)) return string.Empty;
-            string n = assetName;
-            int idx = n.IndexOf(" (Clone)", StringComparison.Ordinal);
-            if (idx >= 0) n = n.Substring(0, idx);
-            idx = n.IndexOf("(Clone)", StringComparison.Ordinal);
-            if (idx >= 0) n = n.Substring(0, idx);
-            return n.Trim();
-        }
-
-        private static List<string> CollectPerkNames(PlayerPerks perks)
-        {
-            List<string> names = new List<string>();
-            if (perks == null || EquippedPerksField == null) return names;
-            try
-            {
-                List<Powerup> equipped = EquippedPerksField.GetValue(perks) as List<Powerup>;
-                if (equipped != null)
-                {
-                    for (int i = 0; i < equipped.Count; i++)
-                    {
-                        Powerup pu = equipped[i];
-                        if (pu == null) continue;
-                        string n = NormalizeAssetName(pu.name);
-                        if (!string.IsNullOrEmpty(n)) names.Add(n);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] collect perks failed: " + ex.Message);
-            }
-            return names;
-        }
-
-        private static Powerup FindPowerupAsset(string normalizedName)
-        {
-            if (string.IsNullOrEmpty(normalizedName)) return null;
-            Powerup[] all = Resources.FindObjectsOfTypeAll<Powerup>();
-            for (int i = 0; i < all.Length; i++)
-            {
-                Powerup pu = all[i];
-                if (pu != null && NormalizeAssetName(pu.name) == normalizedName) return pu;
-            }
-            Powerup[] loaded = Resources.LoadAll<Powerup>("");
-            for (int i = 0; i < loaded.Length; i++)
-            {
-                Powerup pu = loaded[i];
-                if (pu != null && NormalizeAssetName(pu.name) == normalizedName) return pu;
-            }
-            return null;
-        }
-
-        private byte[] BuildInputPayload()
-        {
-            PlayerController p = PlayerController.Instance;
-            PlayerHealth ph = p != null ? p.playerHealth : null;
-            using (MemoryStream ms = new MemoryStream())
-            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-            {
-                Vector3 pos = p != null ? p.transform.position : Vector3.zero;
-                w.Write(pos.x); w.Write(pos.y);
-                w.Write(GetLocalFacing());
-                WriteVec(w, GetLocalAimDir());
-                w.Write(ph != null ? ph.maxHP : 3);
                 w.Write(ph != null ? ph.maxSHP : 3);
+                w.Write(ph != null ? ph.shp : 0);
+                w.Write((byte)(_localDowned ? 1 : 0));
                 return ms.ToArray();
             }
         }
 
-        private void SendInput()
+        private sealed class HelloData
         {
-            _peer.SendFast(MsgType.Input, BuildInputPayload());
+            public uint PlayerId;
+            public string Name, CharName, GunName, GunTag;
+            public bool Ready;
+            public bool InBattleScene;
+            public Vector3 Pos;
+            public float Facing;
+            public Vector2 Aim;
+            public int Hp, MaxHp, MaxShp, Shp;
+            public bool Downed;
         }
 
-        private void SendSnapshot()
-        {
-            PlayerController p = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
-            if (p == null) return;
-            PlayerHealth ph = p.playerHealth;
-            GameTimer timer = GameTimer.SharedInstance;
-            RefreshPoolCaches();
-
-            using (MemoryStream ms = new MemoryStream(8192))
-            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-            {
-                w.Write(++_frameId);
-                w.Write(timer != null ? timer.timer : 0f);
-                w.Write(timer != null ? timer.timeLimit : -1f);
-                Vector3 hp = p.transform.position;
-                w.Write(hp.x); w.Write(hp.y);
-                w.Write(GetLocalFacing());
-                WriteVec(w, GetLocalAimDir());
-                w.Write(ph != null ? ph.hp : 0);
-                w.Write(ph != null ? ph.maxHP : 0);
-                w.Write(ph != null ? ph.shp : 0);
-                w.Write((byte)(ph != null && ph.hp > 0 ? 1 : 0));
-
-                if (_remoteAvatar != null)
-                {
-                    _remoteAvatar.MarkSnapshotHealth();
-                    w.Write(_remoteAvatar.LastHp);
-                    w.Write(_remoteAvatar.LastMaxHp);
-                    w.Write(_remoteAvatar.LastShp);
-                    w.Write((byte)(_remoteAvatar.IsAlive ? 1 : 0));
-                }
-                else
-                {
-                    w.Write(0); w.Write(0); w.Write(0); w.Write((byte)0);
-                }
-
-                // 敌人
-                List<AIComponent> enemies = AIController.SharedInstance != null ? AIController.SharedInstance.enemies : null;
-                int enemyCount = 0;
-                if (enemies != null)
-                {
-                    for (int i = 0; i < enemies.Count; i++)
-                    {
-                        AIComponent ai = enemies[i];
-                        if (ai != null && ai.gameObject.activeInHierarchy && _objectTagMap.ContainsKey(ai.gameObject.GetInstanceID())) enemyCount++;
-                    }
-                }
-                w.Write((ushort)Mathf.Min(enemyCount, ushort.MaxValue));
-                int written = 0;
-                if (enemies != null)
-                {
-                    for (int i = 0; i < enemies.Count && written < enemyCount; i++)
-                    {
-                        AIComponent ai = enemies[i];
-                        if (ai == null || !ai.gameObject.activeInHierarchy) continue;
-                        if (!_objectTagMap.TryGetValue(ai.gameObject.GetInstanceID(), out string tag)) continue;
-                        Transform t = ai.transform;
-                        int netId = GetNetId(ai.gameObject, _enemyNetIds);
-                        w.Write(netId);
-                        w.Write(tag);
-                        w.Write(t.position.x); w.Write(t.position.y);
-                        w.Write(t.rotation.eulerAngles.z);
-                        w.Write(t.localScale.x); w.Write(t.localScale.y);
-                        written++;
-                    }
-                }
-                LastEnemyCount = written;
-
-                // 弹体/投射物（对象池里的枪弹与部分敌方弹体）
-                int bulletCount = 0;
-                ObjectPooler op = ObjectPooler.SharedInstance;
-                if (op != null)
-                {
-                    for (int ti = 0; ti < _projectileTags.Count; ti++)
-                    {
-                        string tag = _projectileTags[ti];
-                        if (!op.pooledObjectsDictionary.TryGetValue(tag, out List<GameObject> objs)) continue;
-                        for (int j = 0; j < objs.Count; j++)
-                        {
-                            GameObject go = objs[j];
-                            if (go != null && go.activeInHierarchy) bulletCount++;
-                        }
-                    }
-                }
-                w.Write((ushort)Mathf.Min(bulletCount, ushort.MaxValue));
-                int bWritten = 0;
-                if (op != null)
-                {
-                    for (int ti = 0; ti < _projectileTags.Count && bWritten < bulletCount; ti++)
-                    {
-                        string tag = _projectileTags[ti];
-                        if (!op.pooledObjectsDictionary.TryGetValue(tag, out List<GameObject> objs)) continue;
-                        for (int j = 0; j < objs.Count && bWritten < bulletCount; j++)
-                        {
-                            GameObject go = objs[j];
-                            if (go == null || !go.activeInHierarchy) continue;
-                            Transform t = go.transform;
-                            int netId = GetNetId(go, _bulletNetIds);
-                            w.Write(netId);
-                            w.Write(tag);
-                            w.Write(t.position.x); w.Write(t.position.y);
-                            w.Write(t.rotation.eulerAngles.z);
-                            w.Write(t.localScale.x); w.Write(t.localScale.y);
-                            bWritten++;
-                        }
-                    }
-                }
-                LastBulletCount = bWritten;
-
-                byte[] payload = ms.ToArray();
-                LastSnapshotBytes = payload.Length;
-                _peer.SendSnapshot(_frameId, payload);
-            }
-        }
-
-        private int GetNetId(GameObject go, Dictionary<int, int> map)
-        {
-            int instanceId = go.GetInstanceID();
-            if (!map.TryGetValue(instanceId, out int netId))
-            {
-                netId = _nextNetId++;
-                map[instanceId] = netId;
-            }
-            return netId;
-        }
-
-        // 定期扫描对象池：建立 运行时对象 -> 池标签 映射，并找出所有弹体池标签。
-        private void RefreshPoolCaches()
-        {
-            float now = Time.unscaledTime;
-            ObjectPooler op = ObjectPooler.SharedInstance;
-            if (op == null) return;
-            if (now < _nextPoolRefreshAt && _lastPoolItemCount == op.itemDictionary.Count) return;
-            _nextPoolRefreshAt = now + 1f;
-            _lastPoolItemCount = op.itemDictionary.Count;
-            _projectileTags.Clear();
-            _objectTagMap.Clear();
-            foreach (var kv in op.itemDictionary)
-            {
-                string tag = kv.Key;
-                ObjectPoolItem item = kv.Value;
-                if (item == null || item.objectToPool == null) continue;
-                bool isProjectile = item.objectToPool.GetComponent<Projectile>() != null
-                    || tag.IndexOf("Projectile", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (isProjectile) _projectileTags.Add(tag);
-                if (op.pooledObjectsDictionary.TryGetValue(tag, out List<GameObject> list))
-                {
-                    for (int i = 0; i < list.Count; i++)
-                    {
-                        if (list[i] != null) _objectTagMap[list[i].GetInstanceID()] = tag;
-                    }
-                }
-            }
-        }
-
-        // ---------------- 消息处理 ----------------
-
-        private void HandleMessage(MsgType type, byte[] payload)
-        {
-            try
-            {
-                switch (type)
-                {
-                    case MsgType.Hello: if (_role == CoopRole.Host) HandleHello(payload); break;
-                    case MsgType.Welcome: if (_role == CoopRole.Client) HandleWelcome(payload); break;
-                    case MsgType.Input: if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleInput(payload); break;
-                    case MsgType.Fire: if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleFire(payload); break;
-                    case MsgType.Xp: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleXp(payload); break;
-                    case MsgType.SyncState: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleSyncState(payload); break;
-                    case MsgType.Pause: CoopPause.HandleRemotePause(payload.Length > 0 && payload[0] != 0); break;
-                    case MsgType.RunEnded: if (_role == CoopRole.Client && _phase == CoopPhase.Active) HandleRunEnded(payload); break;
-                    case MsgType.Goodbye:
-                        if (_role == CoopRole.Host && _phase == CoopPhase.Active) ReturnHostToListening("客户端离开");
-                        else StopSession("对端离开了会话");
-                        break;
-                }
-            }
-            catch (Exception ex)
-            {
-                LanCoopPlugin.Log.LogError("[LMaxLanCoop] handle " + type + " failed: " + ex);
-            }
-        }
-
-        private void HandleHello(byte[] payload)
+        private static HelloData ParseHello(byte[] payload)
         {
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
                 int proto = r.ReadInt32();
-                if (proto != ProtocolVersion)
-                {
-                    LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] protocol mismatch client=" + proto + " host=" + ProtocolVersion);
-                    return;
-                }
+                if (proto != ProtocolVersion) return null;
+                HelloData d = new HelloData();
+                d.PlayerId = r.ReadUInt32();
+                if (d.PlayerId == 0) d.PlayerId = (uint)UnityEngine.Random.Range(1, int.MaxValue);
+                d.Name = r.ReadString();
+                d.CharName = r.ReadString();
+                d.GunName = r.ReadString();
+                d.GunTag = r.ReadString();
+                d.Ready = r.ReadByte() != 0;
+                d.InBattleScene = r.ReadByte() != 0;
                 float x = r.ReadSingle(), y = r.ReadSingle();
-                float facing = r.ReadSingle();
-                Vector2 aim = ReadVec(r);
-                int hp = r.ReadInt32(), maxHp = r.ReadInt32(), maxShp = r.ReadInt32(), shp = r.ReadInt32();
-                string gunTag = r.ReadString();
-
-                // 缓存最后一次 Hello：重复收到 Hello 时不能重置暂停状态/代理体血量，只补发 Welcome。
-                _helloPos = new Vector3(x, y, 0f);
-                _helloFacing = facing;
-                _helloAim = aim;
-                _helloHp = hp;
-                _helloMaxHp = maxHp;
-                _helloMaxShp = maxShp;
-                _helloShp = shp;
-                _helloGunTag = gunTag ?? "unknown";
-                _hasHello = true;
-
-                if (_phase != CoopPhase.Active)
-                {
-                    if (EnsureHostProxyFromHello() != null)
-                    {
-                        _phase = CoopPhase.Active;
-                        _lastPeerPacketAt = Time.unscaledTime;
-                        _nextSnapshotAt = 0f;
-                        CoopPause.ResetForSession();
-                        _statusText = "已连接：客户端加入（枪池 " + _helloGunTag + "）";
-                        LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host accepted client. pos=" + _helloPos.ToString("F2") + " hp=" + hp + "/" + maxHp + " gunPool=" + _helloGunTag);
-                        // 握手成功后紧接着补发主机进度/已知词条；可靠层保证它排在 Welcome 之后到达。
-                        _peer.SendReliable(MsgType.Welcome, BuildWelcomePayload());
-                        _peer.SendReliable(MsgType.SyncState, BuildSyncStatePayload());
-                        return;
-                    }
-                }
-                _peer.SendReliable(MsgType.Welcome, BuildWelcomePayload());
+                d.Pos = new Vector3(x, y, 0f);
+                d.Facing = r.ReadSingle();
+                d.Aim = ReadVec(r);
+                d.Hp = r.ReadInt32();
+                d.MaxHp = r.ReadInt32();
+                d.MaxShp = r.ReadInt32();
+                d.Shp = r.ReadInt32();
+                d.Downed = r.ReadByte() != 0;
+                return d;
             }
         }
 
-        private CoopProxyAvatar EnsureHostProxyFromHello()
+        private void HandleHello(byte[] payload, IPEndPoint from, float now)
         {
-            if (_remoteAvatar != null) return _remoteAvatar;
-            if (!_hasHello) return null;
+            HelloData d = ParseHello(payload);
+            if (d == null)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 忽略协议版本不一致的 Hello");
+                return;
+            }
             _localPlayer = _localPlayer != null ? _localPlayer : PlayerController.Instance;
-            if (_localPlayer == null) return null;
-            _remoteAvatar = CoopProxyAvatar.Create(_localPlayer, _helloPos, true, "NetProxy_Client");
-            _remoteAvatar.InitHostHealth(_helloHp, _helloMaxHp, _helloMaxShp, _helloShp);
-            _remoteAvatar.ApplyPeerInput(_helloPos, _helloFacing, _helloAim, _helloMaxHp, _helloMaxShp);
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host created/recreated client proxy from cached hello");
-            return _remoteAvatar;
+            LobbyMember member = FindMemberById(d.PlayerId);
+            bool newMember = member == null;
+            if (newMember)
+            {
+                member = new LobbyMember { PlayerId = d.PlayerId };
+                _members.Add(member);
+            }
+            member.Name = SanitizeName(d.Name);
+            member.CharName = d.CharName ?? "夏娜";
+            member.GunName = d.GunName ?? "手枪";
+            member.GunTag = string.IsNullOrEmpty(d.GunTag) ? "unknown" : d.GunTag;
+            member.EndPoint = new IPEndPoint(from.Address, from.Port);
+            member.LastPacketAt = now;
+
+            if (_phase == CoopPhase.Lobby)
+            {
+                if (newMember) member.Ready = d.Ready;
+                else member.Ready = d.Ready;
+                RebuildLobbyViews();
+                // 先发 Welcome（大厅状态内嵌），再广播给所有人
+                SendWelcomeLobby(member);
+                BroadcastLobbyState();
+                _statusText = "多人游戏大厅：已创建房间（" + ConnectedLobbyPlayerCount + " 人）";
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host accepted lobby hello from " + member.Name + " (" + member.EndPoint + ")");
+                return;
+            }
+
+            if (_phase == CoopPhase.LoadingBattle || _phase == CoopPhase.Active)
+            {
+                // 战斗阶段收到 Hello：重连或中途加入
+                bool isExisting = !newMember;
+                if (!isExisting)
+                {
+                    // 中途新加入：先用 Hello 的初始状态建档
+                    member.LifeState = d.Downed ? CoopLifeState.Downed : CoopLifeState.Alive;
+                    member.MaxHp = Mathf.Clamp(d.MaxHp, 1, 20);
+                    member.Hp = member.LifeState == CoopLifeState.Alive ? Mathf.Clamp(d.Hp, 1, member.MaxHp) : 0;
+                    member.MaxShp = Mathf.Clamp(d.MaxShp, 0, 20 - member.MaxHp);
+                    member.Shp = Mathf.Clamp(d.Shp, 0, member.MaxShp);
+                    member.Pos = d.Pos;
+                    member.Facing = d.Facing;
+                    member.Aim = d.Aim;
+                    member.Ready = true;
+                    member.HasSavedRecord = false;
+                    member.InBattleConnected = false;
+                }
+                else
+                {
+                    // 已有成员：保留退出前记录（HasSavedRecord 或当前存活状态）；若他在 6 秒超时前快速重连则状态仍有效
+                    if (member.LifeState == CoopLifeState.Offline && !member.HasSavedRecord)
+                    {
+                        // 理论上 MarkMemberOffline 会设置 HasSavedRecord；兜底设为存活
+                        member.HasSavedRecord = true;
+                        member.SavedLifeState = CoopLifeState.Alive;
+                        member.SavedHp = Mathf.Max(1, member.Hp);
+                        member.SavedMaxHp = Mathf.Max(1, member.MaxHp);
+                        member.SavedShp = member.Shp;
+                        member.SavedMaxShp = member.MaxShp;
+                        member.SavedPos = member.Pos;
+                        member.SavedFacing = member.Facing;
+                        member.SavedAim = member.Aim;
+                    }
+                    member.InBattleConnected = false;
+                }
+                member.LocalPaused = false;
+                CoopPause.OnHostMemberPauseChanged(now, reason: "成员重连");
+                SendWelcomeBattle(member, isExisting);
+                if (_phase == CoopPhase.Active) UpdateHostAdvertisement();
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host battle hello from " + member.Name + " existing=" + isExisting + " state=" + member.LifeState + " saved=" + member.HasSavedRecord);
+            }
         }
 
-        private void HandleWelcome(byte[] payload)
+        private byte[] BuildLobbyWelcomePayload()
         {
-            if (_phase == CoopPhase.Active) return;
+            byte[] lobby = BuildLobbyStatePayload();
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(ProtocolVersion);
+                w.Write(_hostPlayerId);
+                w.Write((byte)0); // inBattle = 0
+                w.Write(lobby.Length);
+                w.Write(lobby);
+                return ms.ToArray();
+            }
+        }
+
+        private void SendWelcomeLobby(LobbyMember member)
+        {
+            if (member == null || member.EndPoint == null) return;
+            _peer.SendReliable(member.EndPoint, MsgType.Welcome, BuildLobbyWelcomePayload());
+        }
+
+        private void SendWelcomeBattle(LobbyMember member, bool resumed)
+        {
+            if (member == null || member.EndPoint == null) return;
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(ProtocolVersion);
+                w.Write(_hostPlayerId);
+                w.Write((byte)1); // inBattle = 1
+                w.Write(_selectedModeIdx);
+                w.Write(_selectedMapIdx);
+                w.Write(_lobbyModeName ?? "");
+                w.Write(_lobbyMapName ?? "");
+                w.Write((byte)(resumed ? 1 : 0));
+                w.Write(_lastSentTimer);
+                w.Write(_lastSentTimeLimit);
+                _peer.SendReliable(member.EndPoint, MsgType.Welcome, ms.ToArray());
+            }
+        }
+
+        private void HandleWelcome(byte[] payload, float now)
+        {
+            if (_role != CoopRole.Client) return;
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
@@ -992,100 +1681,183 @@ namespace LMaxLanCoop
                     _statusText = _lastError;
                     return;
                 }
-                float x = r.ReadSingle(), y = r.ReadSingle();
-                float facing = r.ReadSingle();
-                Vector2 aim = ReadVec(r);
-                float timer = r.ReadSingle(), timeLimit = r.ReadSingle();
-                _hostHp = r.ReadInt32(); _hostMaxHp = r.ReadInt32(); _hostShp = r.ReadInt32();
-
-                bool firstJoin = !_hasJoinedEver;
-                bool wasReconnect = _autoReconnecting;
-                _hasJoinedEver = true;
-                _autoReconnecting = false;
-                _reconnectDeadline = 0f;
-                _applyHostPerksOnNextSync = firstJoin;
-                _clientEndedApplied = false;
-                _localPlayer = PlayerController.Instance;
-                _hostAvatarPos = new Vector3(x, y, 0f);
-                _hostAvatarFacing = facing;
-                _hostAvatarAim = aim;
-                _phase = CoopPhase.Active;
-                _lastPeerPacketAt = Time.unscaledTime;
-                _nextInputAt = 0f;
-                CoopPause.ResetForSession();
-
-                if (_remoteAvatar == null && _localPlayer != null)
+                _hostPlayerId = r.ReadUInt32();
+                byte inBattle = r.ReadByte();
+                _lastHostPacketAt = now;
+                if (inBattle == 0)
                 {
-                    _remoteAvatar = CoopProxyAvatar.Create(_localPlayer, _hostAvatarPos, false, "NetProxy_Host");
-                    _remoteAvatar.ApplyRemotePose(_hostAvatarPos, _hostAvatarFacing, _hostAvatarAim, true);
+                    int len = r.ReadInt32();
+                    byte[] lobbyPayload = r.ReadBytes(len);
+                    HandleLobbyState(lobbyPayload);
+                    _localInLobbyConnected = true;
+                    _fallbackMode = -1;
+                    _fallbackMap = -1;
+                    StartBrowser();
+                    _statusText = "已加入 " + _connectIp + ":" + _port + " 的多人游戏大厅";
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client entered lobby host=" + _connectIp + ":" + _port);
+                    return;
                 }
 
-                PrepareClientWorld(timer, timeLimit);
-                _statusText = wasReconnect
-                    ? "已重连：客户端（主机 " + _connectIp + ":" + _port + "）"
-                    : "已连接：客户端（主机 " + _connectIp + ":" + _port + "）";
-                LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client " + (wasReconnect ? "reconnected" : "connected")
-                    + ". hostPos=" + _hostAvatarPos.ToString("F2") + " timer=" + timer + " limit=" + timeLimit);
+                // 战斗阶段 Welcome：可能是新加入（需要加载 Battle）或重连（场景已在）
+                _selectedModeIdx = r.ReadInt32();
+                _selectedMapIdx = r.ReadInt32();
+                _lobbyModeName = r.ReadString();
+                _lobbyMapName = r.ReadString();
+                bool resumed = r.ReadByte() != 0;
+                _lastHostTimer = r.ReadSingle();
+                _lastHostTimeLimit = r.ReadSingle();
+
+                bool alreadyInBattle = _clientInBattleScene && _clientWorldPrepared
+                    && SceneManager.GetActiveScene().name == "Battle" && PlayerController.Instance != null;
+                _autoReconnecting = false;
+                _clientEndedApplied = false;
+                _pendingBattleJoin = false;
+                _nextBattleJoinAt = now;
+                if (alreadyInBattle)
+                {
+                    // 同一局战斗内重连：保留场景、本地角色与视觉，只需重新上报 BattleJoin 等待主机恢复
+                    _phase = CoopPhase.LoadingBattle;
+                    _clientWaitSceneLoad = false;
+                    _nextHeartbeatAt = 0f;
+                    _statusText = "战斗重连：正在恢复同步...";
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client battle reconnect welcome (already in scene) resumed=" + resumed);
+                }
+                else
+                {
+                    // 新加入或退回标题后重新加入：加载战斗场景
+                    _phase = CoopPhase.LoadingBattle;
+                    _clientWaitSceneLoad = true;
+                    _clientInBattleScene = false;
+                    _clientWorldPrepared = false;
+                    _sceneReadyFrameCount = 0;
+                    _fallbackMode = -1;
+                    _fallbackMap = -1;
+                    _selectedModeIdx = Mathf.Clamp(_selectedModeIdx, 0, 2);
+                    _selectedMapIdx = Mathf.Clamp(_selectedMapIdx, 0, 2);
+                    CoopBattleMap.ApplyToSelected(_selectedModeIdx, _selectedMapIdx);
+                    _statusText = "已被房主带入战斗，正在加载...";
+                    LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client loading battle from host welcome mode=" + _lobbyModeName + " map=" + _lobbyMapName + " resumed=" + resumed);
+                    LoadBattleFromTitle();
+                }
             }
         }
 
-        private void HandleSyncState(byte[] payload)
+        private bool _localInLobbyConnected;
+
+        private void LoadBattleFromTitle()
         {
+            TitleScreenController tsc = FindObjectOfType<TitleScreenController>();
+            if (tsc != null)
+            {
+                try
+                {
+                    if (tsc.selectPanel != null) tsc.selectPanel.Hide();
+                    if (tsc.gunMenu != null) tsc.gunMenu.Hide();
+                    tsc.ChangeState<WaitToLoadIntoBattleState>();
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 客户端标题控制器加载战斗失败: " + ex.Message);
+                }
+            }
+            SceneManager.LoadScene("Battle", LoadSceneMode.Single);
+        }
+
+        private void HandleLobbyState(byte[] payload)
+        {
+            List<LobbyPlayerView> views = new List<LobbyPlayerView>();
+            uint hostPid; int modeIdx, mapIdx; string modeName, mapName; bool canStart;
+            using (MemoryStream ms = new MemoryStream(payload))
+            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
+            {
+                ReadLobbyStateBody(r, out hostPid, out modeIdx, out mapIdx, out modeName, out mapName, out canStart, views);
+            }
+            _hostPlayerId = hostPid;
+            _selectedModeIdx = Mathf.Clamp(modeIdx, 0, 2);
+            _selectedMapIdx = Mathf.Clamp(mapIdx, 0, 2);
+            _lobbyModeName = modeName ?? "";
+            _lobbyMapName = mapName ?? "";
+            _lobbyViews.Clear();
+            _lobbyViews.AddRange(views);
+            for (int i = 0; i < _lobbyViews.Count; i++)
+            {
+                if (_lobbyViews[i].PlayerId == LocalPlayerId) _clientLocalReady = _lobbyViews[i].Ready;
+            }
+            if (_role == CoopRole.Client && _phase == CoopPhase.Connecting)
+            {
+                // 极端情况：LobbyState 比 Welcome 先到（都在可靠有序流内，正常不会发生）
+                _phase = CoopPhase.Lobby;
+            }
+        }
+
+        // ---------------- 开始战斗 / 加入战斗 / 恢复 ----------------
+
+        private void HandleStartBattle(byte[] payload, float now)
+        {
+            if (_role != CoopRole.Client || _phase != CoopPhase.Lobby) return;
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
                 int proto = r.ReadInt32();
                 if (proto != ProtocolVersion) return;
-                int hostLevel = r.ReadInt32();
-                float hostXp = r.ReadSingle();
-                int count = Mathf.Clamp(r.ReadInt32(), 0, 512);
-                List<string> names = new List<string>(count);
-                for (int i = 0; i < count; i++) names.Add(r.ReadString());
-
-                bool applyPerks = _applyHostPerksOnNextSync;
-                _applyHostPerksOnNextSync = false;
-
-                PlayerController p = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
-                if (p == null) return;
-                PlayerXP xp = p.GetComponentInChildren<PlayerXP>();
-                if (xp != null && PlayerLevelProp != null && PlayerXpField != null)
-                {
-                    float localXp = 0f;
-                    try { localXp = (float)PlayerXpField.GetValue(xp); } catch { }
-                    if (hostLevel > xp.level || (hostLevel == xp.level && hostXp > localXp + 0.01f))
-                    {
-                        // 只补齐等级/经验数值并通知 HUD 刷新；故意不触发 OnLevelChanged，避免中途加入者被弹窗轰炸。
-                        PlayerLevelProp.SetValue(xp, hostLevel, null);
-                        PlayerXpField.SetValue(xp, hostXp);
-                        float toNext = 0f;
-                        if (PlayerXpToLevelProp != null) toNext = (float)PlayerXpToLevelProp.GetValue(xp, null);
-                        if (xp.OnXPToLevelChanged != null) xp.OnXPToLevelChanged.Invoke(toNext);
-                        if (xp.OnXPChanged != null) xp.OnXPChanged.Invoke(hostXp);
-                        LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client caught up progress level=" + hostLevel + " xp=" + hostXp.ToString("F1"));
-                    }
-                }
-
-                if (!applyPerks || p.playerPerks == null) return;
-                int equipped = 0;
-                int missing = 0;
-                for (int i = 0; i < names.Count; i++)
-                {
-                    Powerup asset = FindPowerupAsset(names[i]);
-                    if (asset != null)
-                    {
-                        p.playerPerks.Equip(asset);
-                        equipped++;
-                    }
-                    else
-                    {
-                        missing++;
-                    }
-                }
-                LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client catch-up perks equipped=" + equipped + " missing=" + missing + " hostPerkCount=" + names.Count);
+                _selectedModeIdx = Mathf.Clamp(r.ReadInt32(), 0, 2);
+                _selectedMapIdx = Mathf.Clamp(r.ReadInt32(), 0, 2);
+                _lobbyModeName = r.ReadString();
+                _lobbyMapName = r.ReadString();
             }
+            _phase = CoopPhase.LoadingBattle;
+            _clientWaitSceneLoad = true;
+            _clientInBattleScene = false;
+            _clientWorldPrepared = false;
+            _sceneReadyFrameCount = 0;
+            _clientEndedApplied = false;
+            _hasJoinedBattleEver = false;
+            _lastHostPacketAt = now;
+            // 离开大厅：停止浏览扫描（战斗重连后的房间列表由界面自己处理）
+            try { _browser?.Dispose(); } catch { }
+            _browser = null;
+            _rooms.Clear();
+            CoopBattleMap.ApplyToSelected(_selectedModeIdx, _selectedMapIdx);
+            _statusText = "房主开始了游戏，正在加载战斗...";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client received StartBattle mode=" + _lobbyModeName + " map=" + _lobbyMapName);
+            LoadBattleFromTitle();
         }
 
-        // 客户端进入联机会话：停用本地刷怪器与本地既有敌人，禁止本地计时器推进（由主机快照驱动）。
+        private void InitializeClientBattleWorld()
+        {
+            PlayerController p = PlayerController.Instance;
+            if (p == null || p.playerHealth == null) return;
+            _localPlayer = p;
+            _boundSceneHandle = SceneManager.GetActiveScene().handle;
+            _clientWaitSceneLoad = false;
+            _clientInBattleScene = true;
+            _clientWorldPrepared = true;
+            _sceneReadyFrameCount = 0;
+
+            // 清掉上一局残留的木偶与代理体（Battle 场景重建后旧对象已被销毁）
+            ReleaseAllPuppetsForSceneReset();
+            DestroyClientAvatars();
+
+            float limit = _lastHostTimeLimit > 0f ? _lastHostTimeLimit : 0f;
+            PrepareClientWorld(0f, limit);
+            // 基线必须在应用缓存构筑之前捕获：复活清空升级要回到真正的裸装开局
+            _localBaseline = CoopBuildBaseline.Capture(p);
+            if (_hasCachedBuild && _cachedBuildRoom == (_connectIp + ":" + _port))
+            {
+                ApplyCachedBuildToLocal();
+            }
+            _localDowned = false;
+            _snapLocalOnNextSnapshot = true;
+            _nextBattleJoinAt = 0f;
+            _nextHeartbeatAt = 0f;
+            _clientEndedApplied = false;
+            _hasJoinedBattleEver = true;
+            _nextBuildCacheAt = 0f;
+            _statusText = "战斗已加载，正在向主机报到...";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client battle world prepared, sending BattleJoin");
+        }
+
         private void PrepareClientWorld(float timer, float timeLimit)
         {
             HordeSpawner[] spawners = FindObjectsOfType<HordeSpawner>();
@@ -1108,390 +1880,305 @@ namespace LMaxLanCoop
                     if (enemies[i] != null && enemies[i].gameObject.activeSelf) enemies[i].gameObject.SetActive(false);
                 }
             }
+            // 客户端本地不处理原版拾取物：全部隐藏，改由主机统一判定并下发奖励
+            Pickup[] pickups = FindObjectsOfType<Pickup>();
+            for (int i = 0; i < pickups.Length; i++)
+            {
+                if (pickups[i] != null) pickups[i].gameObject.SetActive(false);
+            }
             GameTimer gt = GameTimer.SharedInstance;
             if (gt != null)
             {
-                gt.timeLimit = timeLimit;
+                if (timeLimit > 0f) gt.timeLimit = timeLimit;
                 CoopPatches.SetGameTimer(gt, timer);
             }
+            CoopPause.ResetForSession();
         }
 
-        private void HandleInput(byte[] payload)
+        private void SendBattleJoin()
         {
-            if (_remoteAvatar == null || !IsHostActive) return;
-            using (MemoryStream ms = new MemoryStream(payload))
-            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
-            {
-                float x = r.ReadSingle(), y = r.ReadSingle();
-                float facing = r.ReadSingle();
-                Vector2 aim = ReadVec(r);
-                int maxHp = r.ReadInt32();
-                int maxShp = r.ReadInt32();
-                _remoteAvatar.ApplyPeerInput(new Vector3(x, y, 0f), facing, aim, maxHp, maxShp);
-            }
-        }
-
-        private void HandleSnapshot(byte[] payload)
-        {
-            using (MemoryStream ms = new MemoryStream(payload))
-            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
-            {
-                r.ReadUInt32(); // frameId（分片层已经保证递增）
-                float timer = r.ReadSingle();
-                float timeLimit = r.ReadSingle();
-
-                float hx = r.ReadSingle(), hy = r.ReadSingle();
-                float hFacing = r.ReadSingle();
-                Vector2 hAim = ReadVec(r);
-                _hostHp = r.ReadInt32(); _hostMaxHp = r.ReadInt32(); _hostShp = r.ReadInt32();
-                bool hostAlive = r.ReadByte() != 0;
-
-                int proxyHp = r.ReadInt32(), proxyMaxHp = r.ReadInt32(), proxyShp = r.ReadInt32();
-                bool proxyAlive = r.ReadByte() != 0;
-
-                int enemyCount = r.ReadUInt16();
-                _seenIds.Clear();
-                for (int i = 0; i < enemyCount; i++)
-                {
-                    int netId = r.ReadInt32();
-                    string tag = r.ReadString();
-                    float x = r.ReadSingle(), y = r.ReadSingle();
-                    float rot = r.ReadSingle();
-                    float sx = r.ReadSingle(), sy = r.ReadSingle();
-                    _seenIds.Add(netId);
-                    if (!_enemyPuppets.TryGetValue(netId, out NetPuppet puppet))
-                    {
-                        puppet = _enemyPool.Acquire(tag);
-                        _enemyPuppets[netId] = puppet;
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, true);
-                    }
-                    else
-                    {
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, false);
-                    }
-                }
-                _staleIds.Clear();
-                foreach (var kv in _enemyPuppets) if (!_seenIds.Contains(kv.Key)) _staleIds.Add(kv.Key);
-                for (int i = 0; i < _staleIds.Count; i++)
-                {
-                    if (_enemyPuppets.TryGetValue(_staleIds[i], out NetPuppet stale))
-                    {
-                        _enemyPool.Release(stale);
-                        _enemyPuppets.Remove(_staleIds[i]);
-                    }
-                }
-
-                int bulletCount = r.ReadUInt16();
-                _seenIds.Clear();
-                for (int i = 0; i < bulletCount; i++)
-                {
-                    int netId = r.ReadInt32();
-                    string tag = r.ReadString();
-                    float x = r.ReadSingle(), y = r.ReadSingle();
-                    float rot = r.ReadSingle();
-                    float sx = r.ReadSingle(), sy = r.ReadSingle();
-                    _seenIds.Add(netId);
-                    if (!_bulletPuppets.TryGetValue(netId, out NetPuppet puppet))
-                    {
-                        puppet = _bulletPool.Acquire(tag);
-                        _bulletPuppets[netId] = puppet;
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, true);
-                    }
-                    else
-                    {
-                        puppet.SetState(new Vector3(x, y, 0f), rot, sx, sy, false);
-                    }
-                }
-                _staleIds.Clear();
-                foreach (var kv in _bulletPuppets) if (!_seenIds.Contains(kv.Key)) _staleIds.Add(kv.Key);
-                for (int i = 0; i < _staleIds.Count; i++)
-                {
-                    if (_bulletPuppets.TryGetValue(_staleIds[i], out NetPuppet stale))
-                    {
-                        _bulletPool.Release(stale);
-                        _bulletPuppets.Remove(_staleIds[i]);
-                    }
-                }
-
-                // 主机头像
-                if (_remoteAvatar != null)
-                {
-                    _remoteAvatar.ApplyRemotePose(new Vector3(hx, hy, 0f), hFacing, hAim, false);
-                }
-
-                // 同步时间：客户端本地 GameTimer.Update 已被补丁停掉，这里直接写入权威值。
-                GameTimer gt = GameTimer.SharedInstance;
-                if (gt != null)
-                {
-                    gt.timeLimit = timeLimit;
-                    CoopPatches.SetGameTimer(gt, timer);
-                }
-
-                // 同步客户端自己的血量/护盾（主机权威）
-                PlayerController p = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
-                PlayerHealth ph = p != null ? p.playerHealth : null;
-                if (ph != null && !_clientEndedApplied)
-                {
-                    int oldHp = ph.hp;
-                    int oldShp = ph.shp;
-                    int clampedHp = Mathf.Clamp(proxyHp, 0, ph.maxHP);
-                    if (clampedHp != ph.hp) ph.hp = clampedHp;
-                    if (proxyShp != ph.shp) ph.shp = proxyShp;
-                    if ((clampedHp < oldHp || ph.shp < oldShp) && ph.onHurt != null) ph.onHurt.Invoke();
-                }
-                if (!proxyAlive && !_clientEndedApplied)
-                {
-                    // 主机侧代理体死亡事件通常已经由 RunEnded 可靠消息到达；此处只做兜底。
-                }
-            }
-        }
-
-        private void HandleXp(byte[] payload)
-        {
-            if (payload.Length < 4) return;
-            float amount = BitConverter.ToSingle(payload, 0);
-            PlayerController p = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
+            PlayerController p = _localPlayer != null ? _localPlayer : PlayerController.Instance;
             if (p == null) return;
+            PlayerHealth ph = p.playerHealth;
             PlayerXP xp = p.GetComponentInChildren<PlayerXP>();
-            if (xp != null) xp.GainXP(amount);
-        }
-
-        private void HandleRunEnded(byte[] payload)
-        {
-            if (_clientEndedApplied) return;
-            bool survived = payload.Length > 0 && payload[0] == 1;
-            _clientEndedApplied = true;
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] client received RunEnded survived=" + survived);
-            PlayerController p = PlayerController.Instance;
-            if (p == null) return;
-            if (survived)
-            {
-                GameController gc = FindObjectOfType<GameController>();
-                if (gc != null && !(gc.CurrentState is PlayerSurvivedState))
-                {
-                    gc.ChangeState<PlayerSurvivedState>();
-                }
-            }
-            else
-            {
-                if (p.playerHealth != null && p.playerHealth.hp > 0)
-                {
-                    p.playerHealth.AutoKill();
-                }
-            }
-        }
-
-        // ---------------- 对外钩子 ----------------
-
-        // 主机拾取 XP 后把经验同步给客户端（MVP 采用共享经验）。
-        public void OnHostXpPickup(float amount)
-        {
-            if (!IsHostActive || amount <= 0f) return;
-            byte[] payload = BitConverter.GetBytes(amount);
-            _peer.SendReliable(MsgType.Xp, payload);
-        }
-
-        // 客户端拦截自己的开火：把弹体配方发给主机，由主机权威生成与命中。
-        public bool TrySendClientFire(ProjectileRecipe recipe, Vector2 direction, Vector3 position, float damageMultiplier, bool isSecondary)
-        {
-            if (!IsClientActive || recipe == null) return false;
-            if (string.IsNullOrEmpty(recipe.objectPoolTag)) return false;
-            // 只拦截属于本地玩家的子弹；本地其他来源（如果有）仍走原逻辑。
-            PlayerController local = _localPlayer != null ? _localPlayer : (_localPlayer = PlayerController.Instance);
-            if (local == null || recipe.owner != local.gameObject) return false;
+            _localDowned = _localDowned;
             using (MemoryStream ms = new MemoryStream())
             using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                w.Write(recipe.objectPoolTag);
-                w.Write(recipe.damage);
-                w.Write(recipe.projectileSpeed);
-                w.Write(recipe.size);
-                w.Write(recipe.knockback);
-                w.Write(recipe.bounce);
-                w.Write(recipe.piercing);
-                w.Write(direction.x); w.Write(direction.y);
-                w.Write(position.x); w.Write(position.y); w.Write(position.z);
-                w.Write(damageMultiplier);
-                w.Write((byte)(isSecondary ? 1 : 0));
-                _peer.SendReliable(MsgType.Fire, ms.ToArray());
+                w.Write(ProtocolVersion);
+                w.Write(LocalPlayerId);
+                Vector3 pos = p.transform.position;
+                w.Write(pos.x); w.Write(pos.y);
+                w.Write(GetLocalFacing());
+                WriteVec(w, GetLocalAimDir());
+                w.Write(ph != null ? ph.hp : 1);
+                w.Write(ph != null ? ph.maxHP : 3);
+                w.Write(ph != null ? ph.maxSHP : 3);
+                w.Write(ph != null ? ph.shp : 0);
+                w.Write((byte)(_localDowned ? 1 : 0));
+                w.Write(xp != null ? xp.level : 1);
+                _peer.SendReliable(MsgType.BattleJoin, ms.ToArray());
             }
-            return true;
+            _pendingBattleJoin = false;
         }
 
-        private void HandleFire(byte[] payload)
+        private void HandleBattleResume(byte[] payload, float now)
         {
-            ProjectileFactory pf = ProjectileFactory.SharedInstance;
-            if (pf == null) return;
+            if (_role != CoopRole.Client) return;
+            if (_phase != CoopPhase.LoadingBattle && _phase != CoopPhase.Connecting) return;
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
-                string tag = r.ReadString();
-                ProjectileRecipe recipe = new ProjectileRecipe
-                {
-                    damage = r.ReadSingle(),
-                    projectileSpeed = r.ReadSingle(),
-                    size = r.ReadSingle(),
-                    knockback = r.ReadSingle(),
-                    bounce = r.ReadInt32(),
-                    piercing = r.ReadInt32(),
-                };
-                Vector2 dir = ReadVec(r);
-                float px = r.ReadSingle(), py = r.ReadSingle(), pz = r.ReadSingle();
-                float damageMultiplier = r.ReadSingle();
-                bool isSecondary = r.ReadByte() != 0;
-
-                string resolved = ResolveProjectilePoolTag(tag);
-                if (resolved == null)
-                {
-                    FireRequestsRejected++;
-                    if (!_loggedMissingPool)
-                    {
-                        _loggedMissingPool = true;
-                        LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] cannot resolve client bullet pool '" + tag + "', fire request dropped");
-                    }
-                    return;
-                }
-                recipe.objectPoolTag = resolved;
-                recipe.owner = _remoteAvatar != null ? _remoteAvatar.gameObject : gameObject;
-                if (dir.sqrMagnitude < 0.0001f) dir = Vector2.right;
-                Projectile proj = pf.SpawnProjectile(recipe, dir, new Vector3(px, py, pz), damageMultiplier, isSecondary);
-                if (proj != null) FireRequestsAccepted++;
-                else FireRequestsRejected++;
+                int proto = r.ReadInt32();
+                if (proto != ProtocolVersion) return;
+                float timer = r.ReadSingle();
+                float timeLimit = r.ReadSingle();
+                _lastHostTimer = timer;
+                _lastHostTimeLimit = timeLimit;
             }
+            _phase = CoopPhase.Active;
+            _lastHostPacketAt = now;
+            _nextInputAt = 0f;
+            _nextHeartbeatAt = now + 1f;
+            _autoReconnecting = false;
+            _clientEndedApplied = false;
+            _snapLocalOnNextSnapshot = true;
+            _clientWorldPrepared = true;
+            _clientInBattleScene = true;
+            CoopPause.ResetForSession();
+            GameTimer gt = GameTimer.SharedInstance;
+            if (gt != null)
+            {
+                if (_lastHostTimeLimit > 0f) gt.timeLimit = _lastHostTimeLimit;
+                CoopPatches.SetGameTimer(gt, _lastHostTimer);
+            }
+            _statusText = "已进入联机战斗（主机 " + _connectIp + ":" + _port + "）";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client BattleResume -> Active timer=" + _lastHostTimer.ToString("F1"));
         }
 
-        // 懒构建全枪型弹体索引：优先已加载的 GunData，再用 Resources.LoadAll 补齐菜单未加载的资源。
-        private void EnsureGunBulletIndex()
+        // 客户端战斗重连：保留当前 Battle 场景与本地角色状态，重置协议层后重新 Hello
+        private void BeginClientBattleReconnect(float now, string reason)
         {
-            if (_gunBulletIndexBuilt) return;
-            _gunBulletIndexBuilt = true;
-            _gunBulletIndex = new Dictionary<string, GameObject>(StringComparer.Ordinal);
-            try
+            if (_role != CoopRole.Client) return;
+            _autoReconnecting = true;
+            _reconnectDeadline = now + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout);
+            _phase = CoopPhase.Connecting;
+            _sessionJoinStartAt = now;
+            _connectAttemptAt = now;
+            _nextHelloAt = 0f;
+            _lastHostPacketAt = now;
+            _peer?.ResetProtocolState();
+            ReleaseAllPuppets(); // 断线期间不再显示旧快照的木偶，等待恢复
+            _statusText = "连接中断，正在自动重连...";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client lost host (" + reason + "), reconnect window=" + Mathf.Max(3f, LanCoopPlugin.ReconnectTimeout).ToString("F1") + "s");
+        }
+
+        // ---------------- Goodbye / RoomClosed / Rename / SetReady ----------------
+
+        private void HandleGoodbye(IPEndPoint from, float now)
+        {
+            LobbyMember m = FindMemberByEndPoint(from);
+            if (m == null || m.IsHost) return;
+            if (_phase == CoopPhase.Lobby)
             {
-                // 主菜单阶段抓取的全量目录优先合并进来（即使战斗场景已卸载那些资源引用也仍被静态字典持有）。
-                foreach (var kv in s_gunBulletCatalog)
-                {
-                    if (kv.Value != null) _gunBulletIndex[kv.Key] = kv.Value;
-                }
-                AddGunDataToIndex(Resources.FindObjectsOfTypeAll<GunData>());
-                AddGunDataToIndex(Resources.LoadAll<GunData>(""));
+                _peer?.RemoveRemote(m.EndPoint);
+                _members.Remove(m);
+                BroadcastLobbyState();
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 大厅成员主动离开: " + m.Name);
             }
-            catch (Exception ex)
+            else if (_phase == CoopPhase.LoadingBattle || _phase == CoopPhase.Active)
             {
-                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] build gun bullet index failed: " + ex.Message);
+                MarkMemberOffline(m, "主动退出", now);
             }
         }
 
-        private void AddGunDataToIndex(GunData[] all)
+        private void MarkMemberOffline(LobbyMember m, string reason, float now)
         {
-            if (all == null) return;
-            for (int i = 0; i < all.Length; i++)
+            if (m == null || m.IsHost) return;
+            // 保存退出前状态（若已经在离线中则保留原记录）
+            if (m.LifeState != CoopLifeState.Offline)
             {
-                GunData gd = all[i];
-                if (gd == null || gd.bullet == null) continue;
-                string tag = gd.bullet.name;
-                if (string.IsNullOrEmpty(tag)) continue;
-                if (!_gunBulletIndex.ContainsKey(tag)) _gunBulletIndex[tag] = gd.bullet;
+                m.HasSavedRecord = true;
+                m.SavedLifeState = m.LifeState;
+                m.SavedHp = m.Hp;
+                m.SavedMaxHp = Mathf.Max(1, m.MaxHp);
+                m.SavedShp = m.Shp;
+                m.SavedMaxShp = m.MaxShp;
+                m.SavedPos = m.Pos;
+                m.SavedFacing = m.Facing;
+                m.SavedAim = m.Aim;
+                m.SavedReviveProgress = m.ReviveProgress;
+            }
+            m.LifeState = CoopLifeState.Offline;
+            m.ReviveProgress = 0f;
+            m.Hp = 0;
+            m.InBattleConnected = false;
+            m.PendingBattleJoin = false;
+            if (m.Avatar != null)
+            {
+                m.Avatar.SetOfflineVisual(true);
+                m.Avatar.LifeState = CoopLifeState.Offline;
+                m.Avatar.Hp = 0;
+                m.Avatar.ReviveProgress = 0f;
+            }
+            IPEndPoint ep = m.EndPoint;
+            m.EndPoint = null;
+            if (ep != null) _peer?.RemoveRemote(ep);
+            bool wasPaused = m.LocalPaused;
+            m.LocalPaused = false;
+            if (wasPaused) CoopPause.OnHostMemberPauseChanged(now, "成员离线");
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端 " + m.Name + " 变更为离线尸体 (" + reason + ")，退出前状态已保存");
+        }
+
+        private void HandleRoomClosed(byte[] payload)
+        {
+            if (_role != CoopRole.Client) return;
+            string reason = payload != null && payload.Length > 0 && payload[0] == 1 ? "主机结束了对局" : "房主退出了房间";
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client received RoomClosed: " + reason);
+            if (_phase == CoopPhase.Active && _clientInBattleScene && _clientWorldPrepared)
+            {
+                // 房主退出 = 本局立即结束（按失败结算），客户端留在结算画面
+                HandleRunEnded(new byte[] { 0 });
+            }
+            else
+            {
+                CacheClientBuildIfNeeded();
+            }
+            StopSessionInternal(reason, false);
+        }
+
+        private void HandleRename(byte[] payload, IPEndPoint from)
+        {
+            if (_phase != CoopPhase.Lobby) return;
+            using (MemoryStream ms = new MemoryStream(payload))
+            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
+            {
+                uint pid = r.ReadUInt32();
+                string name = r.ReadString();
+                LobbyMember m = FindMemberById(pid);
+                if (m == null || m.IsHost) return;
+                if (m.EndPoint == null || m.EndPoint.Port != from.Port || !m.EndPoint.Address.Equals(from.Address)) return;
+                m.Name = SanitizeName(name);
+                BroadcastLobbyState();
             }
         }
 
-        private string ResolveProjectilePoolTag(string tag)
+        private void HandleSetReady(byte[] payload, IPEndPoint from)
         {
-            ObjectPooler op = ObjectPooler.SharedInstance;
-            if (op == null || string.IsNullOrEmpty(tag)) return null;
-            if (op.itemDictionary.TryGetValue(tag, out ObjectPoolItem item) && item != null && item.objectToPool != null
-                && item.objectToPool.GetComponent<Projectile>() != null)
+            if (_phase != CoopPhase.Lobby) return;
+            using (MemoryStream ms = new MemoryStream(payload))
+            using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
-                return tag;
+                uint pid = r.ReadUInt32();
+                bool ready = r.ReadByte() != 0;
+                LobbyMember m = FindMemberById(pid);
+                if (m == null || m.IsHost) return;
+                if (m.EndPoint == null || m.EndPoint.Port != from.Port || !m.EndPoint.Address.Equals(from.Address)) return;
+                m.Ready = ready;
+                BroadcastLobbyState();
             }
-            // 主机没选客户端那把枪时，本地没有对应弹体池：从全枪型 GunData 索引里找同名弹体 prefab 并建小池。
-            try
-            {
-                EnsureGunBulletIndex();
-                if (_gunBulletIndex.TryGetValue(tag, out GameObject bulletPrefab) && bulletPrefab != null)
-                {
-                    op.AddObject(tag, bulletPrefab, 300, true);
-                    LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] registered client bullet pool '" + tag + "' from GunData");
-                    return tag;
-                }
-            }
-            catch (Exception ex)
-            {
-                LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] resolve gun data failed: " + ex.Message);
-            }
-            // 最后兜底：使用主机当前枪的弹体池，保证伤害与命中仍然生效（仅外观不同）。
-            PlayerController local = PlayerController.Instance;
-            if (local != null && local.gun != null && local.gun.gunData != null)
-            {
-                string fallback = local.gun.gunData.bulletOPTag;
-                if (!string.IsNullOrEmpty(fallback) && op.itemDictionary.ContainsKey(fallback)) return fallback;
-            }
-            return null;
         }
+
+        // ---------------- 暂停同步（主机聚合 / 客户端上报） ----------------
 
         public void OnLocalPauseChanged(bool paused)
         {
-            if (!IsActive) return;
-            _peer.SendReliable(MsgType.Pause, new[] { (byte)(paused ? 1 : 0) });
-        }
-
-        public void OnHostProxyHurt()
-        {
-            if (!IsHostActive) return;
-            // 客户端本地会通过血量变化触发受击反馈；这里不需要额外事件。
-        }
-
-        public void OnHostProxyDied()
-        {
-            if (!IsHostActive) return;
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host proxy (client player) died -> ending run");
-            SendRunEnded(false);
-            PlayerController p = PlayerController.Instance;
-            if (p != null && p.playerHealth != null && p.playerHealth.hp > 0)
+            if (_role == CoopRole.Host && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle))
             {
-                p.playerHealth.AutoKill();
+                CoopPause.OnHostMemberPauseChanged(Time.unscaledTime, paused ? "房主暂停" : "房主恢复");
+                return;
+            }
+            if (_role == CoopRole.Client && _phase == CoopPhase.Active)
+            {
+                using (MemoryStream ms = new MemoryStream())
+                using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(LocalPlayerId);
+                    w.Write((byte)(paused ? 1 : 0));
+                    SendToHostReliable(MsgType.Pause, ms.ToArray());
+                }
             }
         }
 
-        public void OnLocalRunEnded(bool survived)
+        private bool _lastSentAggregatePause;
+        private void HandleClientPauseReport(byte[] payload, IPEndPoint from, float now)
         {
-            if (!IsHostActive) return;
-            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host local run ended survived=" + survived + " -> notify client");
-            SendRunEnded(survived);
+            if (_phase != CoopPhase.Active && _phase != CoopPhase.LoadingBattle) return;
+            if (payload == null || payload.Length < 5) return;
+            uint pid = BitConverter.ToUInt32(payload, 0);
+            bool paused = payload[4] != 0;
+            LobbyMember m = FindMemberById(pid);
+            if (m == null || m.IsHost) return;
+            if (m.EndPoint == null || m.EndPoint.Port != from.Port || !m.EndPoint.Address.Equals(from.Address)) return;
+            m.LocalPaused = paused;
+            CoopPause.OnHostMemberPauseChanged(now, "成员暂停状态变化");
         }
 
-        private void SendRunEnded(bool survived)
+        public bool ComputeAggregatePause()
         {
-            if (_runEndedSent) return;
-            _runEndedSent = true;
-            _peer.SendReliable(MsgType.RunEnded, new[] { (byte)(survived ? 1 : 0) });
-        }
-
-        // ---------------- 本地状态读取 ----------------
-
-        public float GetLocalFacing()
-        {
-            PlayerController p = _localPlayer != null ? _localPlayer : PlayerController.Instance;
-            if (p != null && p.playerSprite != null) return p.playerSprite.flipX ? -1f : 1f;
-            return 1f;
-        }
-
-        public Vector2 GetLocalAimDir()
-        {
-            PlayerController p = _localPlayer != null ? _localPlayer : PlayerController.Instance;
-            if (p == null) return Vector2.right;
-            if (Camera.main != null && ShootingCursor.Instance != null)
+            if (CoopPause.LocalPaused) return true;
+            for (int i = 0; i < _members.Count; i++)
             {
-                Vector3 wp = Camera.main.ScreenToWorldPoint(ShootingCursor.Instance.cursorPosition);
-                Vector2 d = (Vector2)(wp - p.transform.position);
-                if (d.sqrMagnitude > 0.0001f) return d.normalized;
+                LobbyMember m = _members[i];
+                if (m.IsHost) continue;
+                if (m.EndPoint != null && m.LocalPaused) return true;
             }
-            return Vector2.right;
+            return false;
+        }
+
+        // 主机侧是否存在任意在线成员本地暂停（聚合计算不含主机自己的 LocalPaused）
+        public bool HostHasMemberPause()
+        {
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost) continue;
+                if (m.EndPoint != null && m.LocalPaused) return true;
+            }
+            return false;
+        }
+
+        public void BroadcastPauseAggregate(bool paused)
+        {
+            if (_role != CoopRole.Host || _peer == null) return;
+            byte[] payload = { (byte)(paused ? 1 : 0) };
+            for (int i = 0; i < _members.Count; i++)
+            {
+                LobbyMember m = _members[i];
+                if (m.IsHost || m.EndPoint == null) continue;
+                _peer.SendReliable(m.EndPoint, MsgType.Pause, payload);
+            }
+        }
+
+        private void HandleHostPauseAggregate(byte[] payload)
+        {
+            if (payload == null || payload.Length < 1) return;
+            CoopPause.HandleRemotePause(payload[0] != 0);
+        }
+
+        // ---------------- 工具 ----------------
+
+        private static void WriteVec(BinaryWriter w, Vector2 v)
+        {
+            w.Write(v.x); w.Write(v.y);
+        }
+
+        private static Vector2 ReadVec(BinaryReader r)
+        {
+            float x = r.ReadSingle();
+            float y = r.ReadSingle();
+            return new Vector2(x, y);
         }
 
         public void SetLocalPlayer(PlayerController pc)
         {
             _localPlayer = pc;
+        }
+
+        // 占位：由 CoopSession.Battle.cs 提供
+        private void CleanupSessionObjects()
+        {
+            CleanupSessionObjectsBattle();
         }
     }
 }

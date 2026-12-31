@@ -4,20 +4,20 @@ using System.Reflection;
 using flanne;
 using flanne.Core;
 using flanne.Pickups;
+using flanne.TitleScreen;
 using HarmonyLib;
 using UnityEngine;
 
 namespace LMaxLanCoop
 {
-    // 联机暂停闸门：把原版 PauseController 的 0/1 开关语义包一层“本地暂停/对端暂停”的合并逻辑。
-    // 之所以需要它：客户端升级弹窗会调用 Pause() 冻结本地，而主机世界必须一起暂停；反之亦然。
+    // 联机暂停闸门（0.4.0 多人版）：
+    // 主机维护“聚合暂停” = 主机本地菜单暂停 || 任意在线客户端上报的菜单暂停；客户端只维护自己的 LocalPaused 与主机下发的 PeerPaused。
+    // 原版 PauseController 的 0/1 开关语义被包一层合并逻辑；Pause(float) 的本地顿帧（受击闪白等）不参与联网同步。
     internal static class CoopPause
     {
         public static bool ApplyingRemote;
         public static bool LocalPaused;
-        public static bool PeerPaused;
-        // 原版 Pause(float) 是本地顿帧（Minipause：受击闪白、角色变形等 0.1~0.2 秒定格），只影响本地手感。
-        // 它内部会同步调用 Pause()/延迟调用 UnPause()，必须用标记把它和真正的菜单暂停区分开，不能联网同步。
+        public static bool PeerPaused;      // 客户端：主机聚合暂停；主机：当前成员侧是否存在暂停
         public static bool MiniPauseArmed;
         public static bool MiniPauseActive;
 
@@ -30,7 +30,7 @@ namespace LMaxLanCoop
             MiniPauseActive = false;
         }
 
-        // 对端掉线/离开时清掉它带来的暂停：如果当前暂停只是对端造成的，就立即恢复主机自己的游戏。
+        // 会话结束/掉线清理：撤销对端造成的暂停，不影响本地自己的暂停状态
         public static void OnPeerLost()
         {
             PeerPaused = false;
@@ -52,7 +52,6 @@ namespace LMaxLanCoop
             if (s == null || !s.IsActive || ApplyingRemote) return true;
             if (MiniPauseArmed)
             {
-                // 本地顿帧：不改 LocalPaused、不发网络消息；已被菜单暂停时不要翻转开关导致提前恢复。
                 MiniPauseActive = true;
                 return !PauseController.isPaused;
             }
@@ -72,7 +71,6 @@ namespace LMaxLanCoop
             if (s == null || !s.IsActive || ApplyingRemote) return true;
             if (MiniPauseActive)
             {
-                // 本地顿帧结束：同样不联网；若菜单暂停（本地或对端）仍生效则保持冻结。
                 MiniPauseActive = false;
                 if (LocalPaused || PeerPaused) return false;
                 return PauseController.isPaused;
@@ -82,19 +80,36 @@ namespace LMaxLanCoop
                 LocalPaused = false;
                 s.OnLocalPauseChanged(false);
             }
-            if (PeerPaused) return false;      // 对端还在暂停中，保持冻结
-            if (!PauseController.isPaused) return false; // 未暂停时不要 UnFlip 造成状态错位
+            if (PeerPaused) return false;                 // 对端/其他成员还在暂停中，保持冻结
+            if (!PauseController.isPaused) return false;  // 未暂停时不要 UnFlip 造成状态错位
             return true;
         }
 
-        public static void HandleRemotePause(bool paused)
+        // 客户端收到主机下发的聚合暂停
+        public static void HandleRemotePause(bool aggregatePaused)
         {
             CoopSession s = CoopSession.Instance;
             if (s == null || !s.IsActive) return;
+            PeerPaused = aggregatePaused;
+            ApplyWantedPause(LocalPaused || PeerPaused);
+        }
+
+        // 主机：任何成员暂停状态变化（或成员加入/离线/重连）后重新聚合、落到本地并广播
+        public static void OnHostMemberPauseChanged(float now, string reason = null)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || !s.IsHostActive) return;
+            bool aggregate = s.ComputeAggregatePause();
+            PeerPaused = s.HostHasMemberPause();
+            bool wantPaused = aggregate;
+            ApplyWantedPause(wantPaused);
+            s.BroadcastPauseAggregate(wantPaused);
+        }
+
+        private static void ApplyWantedPause(bool wantPaused)
+        {
             PauseController pc = PauseController.SharedInstance;
             if (pc == null) return;
-            PeerPaused = paused;
-            bool wantPaused = LocalPaused || PeerPaused;
             bool actualPaused = PauseController.isPaused;
             if (wantPaused && !actualPaused)
             {
@@ -129,15 +144,31 @@ namespace LMaxLanCoop
         private static bool Prefix() => CoopPause.PrefixUnPause();
     }
 
-    // 主机权威：客户端的开火在 ProjectileFactory 处被截获，转成可靠的 Fire 请求发给主机。
+    // 主机权威：客户端的开火在 ProjectileFactory 处被截获，转成可靠的 Fire 请求发给主机；
+    // 主机倒地期间本地玩家不允许开火；客户端倒地和等待/断线阶段本地也不允许开火。
     [HarmonyPatch(typeof(ProjectileFactory), "SpawnProjectile")]
     internal static class ProjectileFactory_Spawn_Patch
     {
         private static bool Prefix(ProjectileRecipe recipe, Vector2 direction, Vector3 position, float damageMultiplier, bool isSecondary, ref Projectile __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || !s.IsClientActive || recipe == null) return true;
-            if (s.TrySendClientFire(recipe, direction, position, damageMultiplier, isSecondary))
+            if (s == null || recipe == null) return true;
+            if (s.IsClientActive)
+            {
+                if (s.IsLocalClientDowned)
+                {
+                    __result = null;
+                    return false;
+                }
+                if (s.TrySendClientFire(recipe, direction, position, damageMultiplier, isSecondary))
+                {
+                    __result = null;
+                    return false;
+                }
+                return true;
+            }
+            if (s.IsHostActive && s.IsHostDowned && recipe.owner != null && PlayerController.Instance != null
+                && recipe.owner == PlayerController.Instance.gameObject)
             {
                 __result = null;
                 return false;
@@ -146,43 +177,81 @@ namespace LMaxLanCoop
         }
     }
 
-    // 客户端不跑本地刷怪：HordeSpawner.Update 直接跳过（刷怪协程已在会话开始时停掉）。
+    // 客户端不跑本地刷怪：HordeSpawner.Update 直接跳过。
     [HarmonyPatch(typeof(HordeSpawner), "Update")]
     internal static class HordeSpawner_Update_Patch
     {
         private static bool Prefix()
         {
             CoopSession s = CoopSession.Instance;
-            return s == null || !s.IsClientActive;
+            return s == null || !s.IsClientBattle;
         }
     }
 
-    // 客户端计时器由主机快照直接写入，本地不再推进。
+    // 客户端计时器由主机快照直接写入，本地不再推进（加载等待阶段与正式战斗阶段都跳过）。
     [HarmonyPatch(typeof(GameTimer), "Update")]
     internal static class GameTimer_Update_Patch
     {
         private static bool Prefix()
         {
             CoopSession s = CoopSession.Instance;
-            return s == null || !s.IsClientActive;
+            return s == null || !s.IsClientBattle;
         }
     }
 
-    // 客户端本地玩家不参与本地敌人碰撞结算：血量由主机权威并随快照同步。
-    [HarmonyPatch(typeof(PlayerHealth), "CheckCollision")]
+    // 客户端本地玩家不参与本地敌人碰撞结算：血量由主机权威并随快照同步；主机倒地期间也不受击。
+    [HarmonyPatch(typeof (PlayerHealth), "CheckCollision")]
     internal static class PlayerHealth_CheckCollision_Patch
     {
         private static bool Prefix()
         {
             CoopSession s = CoopSession.Instance;
-            return s == null || !s.IsClientActive;
+            if (s == null) return true;
+            if (s.IsClientBattle) return false;
+            if (s.IsHostActive && s.IsHostDowned) return false;
+            return true;
         }
     }
 
-    // 结算状态广播：主机进入死亡/通关状态时通知客户端执行同样的结算。
+    // 原版拾取物自动吸附关闭：联机战斗中全部由主机在 CoopSession 内统一判定归属（全局一份，谁先碰到归谁）。
+    [HarmonyPatch(typeof(Pickup), "OnTriggerEnter2D")]
+    internal static class Pickup_OnTriggerEnter2D_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            return s == null || !s.ShouldBlockVanillaPickup;
+        }
+    }
+
+    // 主机进入死亡状态：若本局联机进行中，则转为倒地等待队友救援，不切 PlayerDeadState；
+    // 客户端在战斗中没有本地死亡权（血量由快照镜像），同样拦掉本地死亡状态切换。
+    [HarmonyPatch(typeof(CombatState), "OnDeath")]
+    internal static class CombatState_OnDeath_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            if (s.IsHostActive) return !s.InterceptHostDeath();
+            if (s.IsClientActive) return false;
+            return true;
+        }
+    }
+
+    // 结算状态广播：主机进入死亡/通关状态时通知所有客户端执行同样的结算；
+    // 客户端在战斗中禁止本地切到 PlayerDeadState（死亡由主机 RunEnded 统一触发）。
     [HarmonyPatch(typeof(StateMachine), "Transition")]
     internal static class StateMachine_Transition_Patch
     {
+        private static bool Prefix(StateMachine __instance, State value)
+        {
+            if (!(__instance is GameController)) return true;
+            CoopSession s = CoopSession.Instance;
+            if (s != null && s.IsClientActive && value is PlayerDeadState) return false;
+            return true;
+        }
+
         private static void Postfix(StateMachine __instance, State value)
         {
             if (!(__instance is GameController)) return;
@@ -194,22 +263,7 @@ namespace LMaxLanCoop
         }
     }
 
-    // 共享经验：主机拾取 XP 时把数量发给客户端，由客户端自己的 PlayerXP 走原版升级流程。
-    [HarmonyPatch(typeof(XPPickup), "UsePickup")]
-    internal static class XPPickup_UsePickup_Patch
-    {
-        private static void Postfix(XPPickup __instance, GameObject pickupper)
-        {
-            CoopSession s = CoopSession.Instance;
-            if (s == null || !s.IsHostActive || __instance == null || pickupper == null) return;
-            if (PlayerController.Instance != null && pickupper == PlayerController.Instance.gameObject)
-            {
-                s.OnHostXpPickup(__instance.amount);
-            }
-        }
-    }
-
-    // 敌人索敌改为“最近存活玩家”：主机本地玩家或客户端代理体。
+    // 敌人索敌改为“最近的存活玩家”：主机本地玩家或任意存活客户端代理体（N 人多目标）。
     // 其余行为逐行对齐原版 AIController.FixedUpdate，只在选 followTransform 时做替换。
     [HarmonyPatch(typeof(AIController), "FixedUpdate")]
     internal static class AIController_FixedUpdate_Patch
@@ -225,6 +279,8 @@ namespace LMaxLanCoop
         private static readonly FieldInfo AiListField =
             typeof(AIController).GetField("aiComponents", BindingFlags.Static | BindingFlags.NonPublic);
         private static List<AIComponent> GetAiList() => AiListField != null ? AiListField.GetValue(null) as List<AIComponent> : null;
+        // 复用目标列表，避免每个 FixedUpdate 分配
+        private static readonly List<Transform> s_targets = new List<Transform>();
 
         private static bool Prefix(AIController __instance)
         {
@@ -233,10 +289,10 @@ namespace LMaxLanCoop
 
             List<AIComponent> list = GetAiList();
             if (list == null) return true;
-            Transform hostTarget = FollowRef(__instance);
-            CoopProxyAvatar proxy = session.RemoteAvatar;
-            bool proxyUsable = proxy != null && proxy.IsAlive;
-            Transform proxyTransform = proxyUsable ? proxy.transform : null;
+            Transform fallback = FollowRef(__instance);
+            s_targets.Clear();
+            session.CollectAliveTargets(s_targets);
+            if (s_targets.Count == 0 && fallback == null) return true;
             Collider2D[] colliders = CollidersRef(__instance);
             int layer = LayerRef(__instance);
             float flockDistance = FlockRef(__instance);
@@ -253,7 +309,13 @@ namespace LMaxLanCoop
                 }
                 if (!ai.gameObject.activeInHierarchy) continue;
 
-                Transform target = ChooseTarget(ai.transform.position, hostTarget, proxyTransform);
+                Transform target = ChooseTarget(ai.transform.position, s_targets, fallback);
+                if (target == null)
+                {
+                    // 没有可追击目标（全员倒地瞬间）：此帧只停下，不再套用空引用位置
+                    ai.moveComponent.vector = Vector2.zero;
+                    continue;
+                }
                 Vector2 vector = (Vector2)target.position - (Vector2)ai.transform.position;
                 if (repel)
                 {
@@ -289,13 +351,19 @@ namespace LMaxLanCoop
             return false;
         }
 
-        private static Transform ChooseTarget(Vector3 from, Transform hostTarget, Transform proxyTransform)
+        private static Transform ChooseTarget(Vector3 from, List<Transform> targets, Transform fallback)
         {
-            if (proxyTransform == null) return hostTarget;
-            if (hostTarget == null) return proxyTransform;
-            float hostSqr = (hostTarget.position - from).sqrMagnitude;
-            float proxySqr = (proxyTransform.position - from).sqrMagnitude;
-            return proxySqr < hostSqr ? proxyTransform : hostTarget;
+            Transform best = null;
+            float bestSqr = float.MaxValue;
+            for (int i = 0; i < targets.Count; i++)
+            {
+                Transform t = targets[i];
+                if (t == null) continue;
+                float d = (t.position - from).sqrMagnitude;
+                if (d < bestSqr) { bestSqr = d; best = t; }
+            }
+            if (best != null) return best;
+            return fallback;
         }
 
         private static void LookTowards(AIComponent ai, Vector2 direction)
@@ -329,6 +397,17 @@ namespace LMaxLanCoop
                 }
             }
             return null;
+        }
+    }
+
+    // 入口页多人按钮拦截：原版 ConfirmModePanel 的“开始”按钮走 ModeSelectState.OnClickPlay；
+    // 当第 1 页的“多人游戏”按钮被选中时，拦截原版流程，打开我们克隆的多人模式选择页（第 2 页）。
+    [HarmonyPatch(typeof(ModeSelectState), "OnClickPlay")]
+    internal static class ModeSelectState_OnClickPlay_Patch
+    {
+        private static bool Prefix()
+        {
+            return !CoopLobbyUi.TryInterceptModePlay();
         }
     }
 

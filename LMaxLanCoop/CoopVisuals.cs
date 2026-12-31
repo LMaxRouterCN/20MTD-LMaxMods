@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using flanne;
+using flanne.Pickups;
 using UnityEngine;
 
 namespace LMaxLanCoop
@@ -154,6 +155,77 @@ namespace LMaxLanCoop
             s_fallbackSprite = null;
         }
 
+        public static void RegisterPoolBlueprints(string tag, List<SpriteBlueprint> bps)
+        {
+            if (!string.IsNullOrEmpty(tag) && bps != null && bps.Count > 0)
+            {
+                s_poolBlueprints[tag] = bps;
+            }
+        }
+
+        public static readonly string[] PickupPuppetTags = { "@pickup0", "@pickup1", "@pickup2" };
+
+        /// <summary>
+        /// 0.4.0：获取地面拾取物（0=经验、1=回血、2=护盾）的精灵蓝图。
+        /// 客户端不刷原版拾取物，需要从对象池模板或场景现有拾取物里抓取外观后再显示主机同步的拾取物木偶。
+        /// </summary>
+        public static List<SpriteBlueprint> GetPickupBlueprints(byte kind)
+        {
+            if (kind > 2) kind = 0;
+            string tag = PickupPuppetTags[kind];
+            if (s_poolBlueprints.TryGetValue(tag, out List<SpriteBlueprint> cached)) return cached;
+            List<SpriteBlueprint> found = null;
+            try
+            {
+                ObjectPooler op = ObjectPooler.SharedInstance;
+                if (op != null && op.itemDictionary != null)
+                {
+                    foreach (var kv in op.itemDictionary)
+                    {
+                        ObjectPoolItem item = kv.Value;
+                        if (item == null || item.objectToPool == null) continue;
+                        if (PickupKindOf(item.objectToPool) == kind)
+                        {
+                            found = CaptureBlueprints(item.objectToPool.transform, sr => sr.enabled);
+                            if (found.Count > 0) break;
+                        }
+                    }
+                }
+                if (found == null || found.Count == 0)
+                {
+                    Pickup[] pickups = Resources.FindObjectsOfTypeAll<Pickup>();
+                    for (int i = 0; i < pickups.Length; i++)
+                    {
+                        Pickup p = pickups[i];
+                        if (p != null && PickupKindOf(p.gameObject) == kind)
+                        {
+                            found = CaptureBlueprints(p.transform, sr => sr.enabled);
+                            if (found.Count > 0) break;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 捕获拾取物蓝图失败: " + ex.Message);
+            }
+            if (found != null && found.Count > 0)
+            {
+                s_poolBlueprints[tag] = found;
+                return found;
+            }
+            return null;
+        }
+
+        private static int PickupKindOf(GameObject go)
+        {
+            if (go == null) return -1;
+            if (go.GetComponent<XPPickup>() != null) return 0;
+            if (go.GetComponent<HPPickup>() != null) return 1;
+            if (go.GetComponent<SHPPickup>() != null) return 2;
+            return -1;
+        }
+
         private static Sprite s_fallbackSprite;
 
         public static List<SpriteBlueprint> CreateFallbackBlueprints(Color color, float size)
@@ -278,10 +350,25 @@ namespace LMaxLanCoop
             NetPuppet puppet = go.AddComponent<NetPuppet>();
             puppet.PoolTag = poolTag;
             puppet.IsBullet = _isBullet;
-            List<SpriteBlueprint> bps = CoopVisuals.GetPoolBlueprints(poolTag);
+            List<SpriteBlueprint> bps;
+            if (poolTag != null && poolTag.StartsWith("@pickup", StringComparison.Ordinal))
+            {
+                byte kind = 0;
+                if (poolTag.Length > 7) byte.TryParse(poolTag.Substring(7, 1), out kind);
+                bps = CoopVisuals.GetPickupBlueprints(kind);
+            }
+            else
+            {
+                bps = CoopVisuals.GetPoolBlueprints(poolTag);
+            }
             if (bps == null || bps.Count == 0)
             {
-                bps = CoopVisuals.CreateFallbackBlueprints(_isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f), _isBullet ? 0.15f : 0.6f);
+                Color fallbackColor = _isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f);
+                float fallbackSize = _isBullet ? 0.15f : 0.6f;
+                if (poolTag == CoopVisuals.PickupPuppetTags[0]) { fallbackColor = new Color(0.4f, 0.9f, 1f, 1f); fallbackSize = 0.35f; }
+                else if (poolTag == CoopVisuals.PickupPuppetTags[1]) { fallbackColor = new Color(1f, 0.35f, 0.4f, 1f); fallbackSize = 0.4f; }
+                else if (poolTag == CoopVisuals.PickupPuppetTags[2]) { fallbackColor = new Color(0.45f, 0.65f, 1f, 1f); fallbackSize = 0.4f; }
+                bps = CoopVisuals.CreateFallbackBlueprints(fallbackColor, fallbackSize);
             }
             CoopVisuals.CreateRenderers(go.transform, bps);
             // 计算木偶的近似包围半径：此时根节点在原点且缩放为 1，直接读精灵世界包围盒即可。

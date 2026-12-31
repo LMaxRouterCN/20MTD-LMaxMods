@@ -30,8 +30,17 @@ namespace LMaxLanCoop
         public int MaxHp = 3;
         public int Shp;
         public int MaxShp = 3;
-        public bool IsAlive => Hp > 0;
+        // 0.4.0：存活 / 倒地（可救） / 离线尸体（不可救，等待重连恢复）
+        public CoopLifeState LifeState = CoopLifeState.Alive;
+        public float ReviveProgress;
+        public bool IsAlive => LifeState == CoopLifeState.Alive && Hp > 0;
         public bool IsHostSide { get; private set; }
+        private Collider2D _hurtboxCollider;
+
+        // 记录所有可染色渲染器原始颜色，用于离线时变灰、重连时恢复
+        private readonly List<SpriteRenderer> _tintedRenderers = new List<SpriteRenderer>();
+        private readonly List<Color> _originalColors = new List<Color>();
+        private bool _offlineVisual;
 
         private Vector3 _targetPos;
         private float _targetFacing;
@@ -106,13 +115,19 @@ namespace LMaxLanCoop
             }
 
             _bodyRenderers = CoopVisuals.CreateRenderers(transform, _visual.Body, "Body");
-            if (_visual.Shadow.Count > 0) CoopVisuals.CreateRenderers(transform, _visual.Shadow, "Shadow");
+            if (_visual.Shadow.Count > 0)
+            {
+                List<SpriteRenderer> shadowRenderers = CoopVisuals.CreateRenderers(transform, _visual.Shadow, "Shadow");
+                RegisterTinted(shadowRenderers);
+            }
 
             // 枪单独挂在一个会随瞄准方向旋转的根节点下。
             GameObject gunGo = new GameObject("GunRoot");
             gunGo.transform.SetParent(transform, false);
             _gunRoot = gunGo.transform;
             _gunRenderers = CoopVisuals.CreateRenderers(_gunRoot, _visual.Gun, "Gun");
+            RegisterTinted(_bodyRenderers);
+            RegisterTinted(_gunRenderers);
 
             if (hostSide)
             {
@@ -162,6 +177,58 @@ namespace LMaxLanCoop
                 rb.freezeRotation = true;
             }
             hb.AddComponent<CoopProxyHurtbox>();
+            _hurtboxCollider = bc;
+        }
+
+        private void RegisterTinted(List<SpriteRenderer> list)
+        {
+            if (list == null) return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                SpriteRenderer sr = list[i];
+                if (sr == null) continue;
+                _tintedRenderers.Add(sr);
+                _originalColors.Add(sr.color);
+            }
+        }
+
+        /// <summary>离线时把代理体变灰，且禁止受击和移动；重连恢复时还原。</summary>
+        public void SetOfflineVisual(bool offline)
+        {
+            if (_offlineVisual == offline) return;
+            _offlineVisual = offline;
+            for (int i = 0; i < _tintedRenderers.Count; i++)
+            {
+                SpriteRenderer sr = _tintedRenderers[i];
+                if (sr == null) continue;
+                Color c = _originalColors[i];
+                sr.color = offline ? new Color(c.r * 0.45f, c.g * 0.45f, c.b * 0.45f, c.a * 0.65f) : c;
+            }
+            if (_hurtboxCollider != null)
+            {
+                _hurtboxCollider.enabled = !offline && LifeState == CoopLifeState.Alive;
+            }
+        }
+
+        /// <summary>主机侧：队友救援成功后恢复 1 点血并回到存活状态。</summary>
+        public void ReviveHostSide(int hp)
+        {
+            LifeState = CoopLifeState.Alive;
+            Hp = Mathf.Clamp(hp, 1, Mathf.Max(1, MaxHp));
+            Shp = 0;
+            ReviveProgress = 0f;
+            _invincibleUntil = Time.time + 1.5f;
+            if (_hurtboxCollider != null) _hurtboxCollider.enabled = true;
+            SetOfflineVisual(false);
+        }
+
+        /// <summary>主机侧：变为倒地状态（血量为 0，等待救援）。</summary>
+        public void SetHostDowned()
+        {
+            LifeState = CoopLifeState.Downed;
+            Hp = 0;
+            ReviveProgress = 0f;
+            if (_hurtboxCollider != null) _hurtboxCollider.enabled = false;
         }
 
         public void SetPositionImmediate(Vector3 pos)
@@ -174,29 +241,44 @@ namespace LMaxLanCoop
         // 客户端输入到达时调用（主机侧）
         public void ApplyPeerInput(Vector3 pos, float facingX, Vector2 aim, int reportedMaxHp, int reportedMaxShp)
         {
-            _targetPos = pos;
-            _targetFacing = facingX;
-            if (aim.sqrMagnitude > 0.0001f) _targetAim = aim.normalized;
             _lastInputTime = Time.unscaledTime;
 
             if (IsHostSide)
             {
+                // 倒地/离线期间不接受位置与朝向更改，尸体留在原地
+                if (LifeState == CoopLifeState.Alive)
+                {
+                    _targetPos = pos;
+                    _targetFacing = facingX;
+                    if (aim.sqrMagnitude > 0.0001f) _targetAim = aim.normalized;
+                }
                 int newMax = Mathf.Clamp(reportedMaxHp, 1, 20);
                 if (newMax != MaxHp)
                 {
                     int delta = newMax - MaxHp;
                     MaxHp = newMax;
-                    if (delta > 0) Hp = Mathf.Clamp(Hp + delta, 0, MaxHp); // 与原版 maxHP 提升时同步加血一致
+                    if (delta > 0 && LifeState == CoopLifeState.Alive) Hp = Mathf.Clamp(Hp + delta, 0, MaxHp); // 与原版 maxHP 提升时同步加血一致
                     else Hp = Mathf.Clamp(Hp, 0, MaxHp);
                 }
                 MaxShp = Mathf.Clamp(reportedMaxShp, 0, 20 - MaxHp);
                 Shp = Mathf.Clamp(Shp, 0, MaxShp);
+            }
+            else
+            {
+                // 客户端展示主机/其他玩家用
+                if (LifeState == CoopLifeState.Alive)
+                {
+                    _targetPos = pos;
+                    _targetFacing = facingX;
+                    if (aim.sqrMagnitude > 0.0001f) _targetAim = aim.normalized;
+                }
             }
         }
 
         // 快照里主机玩家姿态（客户端侧显示主机头像）
         public void ApplyRemotePose(Vector3 pos, float facingX, Vector2 aim, bool snap)
         {
+            if (LifeState != CoopLifeState.Alive) return;
             _targetPos = pos;
             _targetFacing = facingX;
             if (aim.sqrMagnitude > 0.0001f) _targetAim = aim.normalized;
@@ -213,6 +295,8 @@ namespace LMaxLanCoop
             Hp = Mathf.Clamp(hp, 1, MaxHp);
             MaxShp = Mathf.Clamp(maxShp, 0, 20 - MaxHp);
             Shp = Mathf.Clamp(shp, 0, MaxShp);
+            LifeState = CoopLifeState.Alive;
+            ReviveProgress = 0f;
             _invincibleUntil = 0f;
         }
 
@@ -256,7 +340,7 @@ namespace LMaxLanCoop
 
         public void HostTakeHit(int damage)
         {
-            if (!IsHostSide || !IsAlive) return;
+            if (!IsHostSide || LifeState != CoopLifeState.Alive) return;
             if (Time.time < _invincibleUntil) return;
             if (damage <= 0) damage = 1;
             for (int i = 0; i < damage; i++)
@@ -268,8 +352,13 @@ namespace LMaxLanCoop
             Hp = Mathf.Max(0, Hp);
             _invincibleUntil = Time.time + 1f;
             CoopSession session = CoopSession.Instance;
-            if (session != null) session.OnHostProxyHurt();
-            if (Hp <= 0 && session != null) session.OnHostProxyDied();
+            if (session != null) session.OnHostProxyHurt(this);
+            if (Hp <= 0)
+            {
+                // 0.4.0：血量归零不再直接结束对局，而是转为倒地等待队友救援
+                SetHostDowned();
+                if (session != null) session.OnHostProxyDowned(this);
+            }
         }
 
         public void MarkSnapshotHealth()
