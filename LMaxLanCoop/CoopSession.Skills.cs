@@ -115,6 +115,8 @@ namespace LMaxLanCoop
             _skillFieldHitsApplied = 0;
             _knockbacksSent = 0;
             _knockbacksApplied = 0;
+            // 0.5.0：同步清空影子受击体的待发送伤害缓存与统计
+            ResetShadowDamageRuntime();
         }
 
         // 清理会话时把本地玩家从倒地视觉恢复（若组件存在）
@@ -168,7 +170,8 @@ namespace LMaxLanCoop
             }
         }
 
-        // 扫描本地所有激活的 HarmfulOnContact（排除代理体模板），收集伤害场位置/半径/伤害
+        // 0.5.0：本函数只扫描本地激活的 Vacuum（露娜黑洞等吸引场）并上报 SkillField 包；
+        // 旧的 HarmfulOnContact 伤害场扫描已迁移到影子 Health 统一伤害拦截通道（见 CoopSession.ShadowDamage.cs）。
         private void UpdateClientSkillFields(float now)
         {
             if (now < _nextSkillFieldSendAt) return;
@@ -187,31 +190,10 @@ namespace LMaxLanCoop
                 return;
             }
 
-            List<HarmfulOnContact> fields = new List<HarmfulOnContact>();
-            try
-            {
-                HarmfulOnContact[] all = FindObjectsOfType<HarmfulOnContact>();
-                for (int i = 0; i < all.Length; i++)
-                {
-                    HarmfulOnContact h = all[i];
-                    if (h == null || !h.gameObject.activeInHierarchy || !h.enabled) continue;
-                    if (h.damageAmount <= 0) continue;
-                    // 代理体（其他玩家外观克隆）上不应有脚本，这里再保险排除一次
-                    if (h.GetComponentInParent<CoopProxyAvatar>() != null) continue;
-                    Collider2D col = h.GetComponent<Collider2D>();
-                    if (col == null) col = h.GetComponentInChildren<Collider2D>();
-                    if (col == null || !col.enabled || !col.gameObject.activeInHierarchy) continue;
-                    Bounds b = col.bounds;
-                    float radius = Mathf.Max(b.extents.x, b.extents.y);
-                    if (radius <= 0.02f || radius > 30f) continue;
-                    fields.Add(h);
-                }
-            }
-            catch (Exception ex)
-            {
-                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 扫描技能伤害场失败: " + ex.Message);
-            }
-
+            // 0.5.0（协议 v8）：旧的 HarmfulOnContact 伤害场上报已停用。
+            // 敌方木偶现在保留模板真实的 Health + 受击碰撞体，所有房客本地伤害（原版枪/技能、LMaxWeapons 的 M.A.D.M.A.N.、HarmfulOnContact 等）
+            // 都会走影子 Health 的统一拦截并转为 ShadowDamage 意图；若这里继续上报会与影子通道重复计数。
+            // SkillField 包仍保留原有二进制布局（先写 count=0，再写 Vacuum 段），只继续上报 Vacuum 吸引场（吸引与结束眩晕仍由主机权威模拟）。
             // 0.4.5：同时扫描本地激活的 Vacuum（露娜黑洞等吸引场），与伤害场同包上报
             List<Vacuum> vacuums = new List<Vacuum>();
             try
@@ -240,14 +222,9 @@ namespace LMaxLanCoop
                 LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 扫描技能吸引场失败: " + ex.Message);
             }
 
-            SendSkillFieldBatch(fields, vacuums);
-            _lastSentSkillFieldCount = fields.Count;
+            SendSkillFieldBatch(null, vacuums);
+            _lastSentSkillFieldCount = 0;
             _lastSentVacuumCount = vacuums.Count;
-            if (fields.Count > 0 && _skillFieldsLogged < 6)
-            {
-                _skillFieldsLogged++;
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] skill field report count=" + fields.Count + " first=" + fields[0].GetType().Name + " dmg=" + fields[0].damageAmount);
-            }
             if (vacuums.Count > 0 && _vacuumFieldsLogged < 6)
             {
                 _vacuumFieldsLogged++;
@@ -377,6 +354,9 @@ namespace LMaxLanCoop
             if (go.GetComponent<NetPuppet>() != null) return;
             Projectile proj = go.GetComponent<Projectile>();
             if (proj == null) return;
+            // 0.5.0：该本地技能弹体即将转发给主机权威生成，在等待下一帧读取最终参数前必须立即关掉它的碰撞体。
+            // 否则这 1 帧里它可能先撞到带影子 Health 的敌方木偶，把同一次伤害经 ShadowDamage 发主机，和主机权威弹体造成双倍伤害。
+            DisableLocalSkillProjectileColliders(go);
             // 同一个对象只登记一次（对象池复用后再次调用会保留最新一帧）
             for (int i = 0; i < _skillProjectileWatch.Count; i++)
             {
@@ -394,6 +374,21 @@ namespace LMaxLanCoop
                 PrefabName = CoopVisuals.NormalizeAssetName(go.name),
                 RequestedFrame = Time.frameCount
             });
+        }
+
+        // 0.5.0：关闭已登记转发的本地技能弹体的全部碰撞体（只关碰撞，不停脚本；参数读取与视觉表现不受影响）。
+        private static void DisableLocalSkillProjectileColliders(GameObject go)
+        {
+            if (go == null) return;
+            try
+            {
+                Collider2D[] cols = go.GetComponentsInChildren<Collider2D>(true);
+                for (int i = 0; i < cols.Length; i++)
+                {
+                    if (cols[i] != null) cols[i].enabled = false;
+                }
+            }
+            catch { }
         }
 
         private void UpdateClientSkillProjectiles(float now)

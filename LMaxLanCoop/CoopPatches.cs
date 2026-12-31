@@ -617,6 +617,45 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.5.0（协议 v8）：房客本地影子受击体的统一伤害拦截漏斗。
+    // 敌方木偶克隆保留了模板自己的 Health + 受击碰撞体；任何绕过 ProjectileFactory 的本地模组武器/爆炸/技能（如 LMaxWeapons 的 M.A.D.M.A.N.）
+    // 以及原版枪械/技能打到木偶时，都会走到这里：按原版公式在客户端算好最终伤害（保留房客自己的词条/Buff 修正），
+    // 合并后通过 ShadowDamage 意图发回主机，由主机对真实敌人按原版 Health 语义精确扣血；木偶自身不扣血、不死亡。
+    [HarmonyPatch(typeof(Health), nameof(Health.TakeDamage))]
+    internal static class Health_TakeDamage_Shadow_Patch
+    {
+        private static bool Prefix(Health __instance, DamageType damageType, int damage, float finalMultiplier)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.TryInterceptClientShadowTakeDamage(__instance, damageType, damage, finalMultiplier);
+        }
+    }
+
+    // 0.5.0：HPChange 路径（原版 HarmfulOnContact 火焰场等持续伤害走的入口）同样走影子伤害拦截。
+    [HarmonyPatch(typeof(Health), nameof(Health.HPChange))]
+    internal static class Health_HPChange_Shadow_Patch
+    {
+        private static bool Prefix(Health __instance, int change)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.TryInterceptClientShadowHPChange(__instance, change);
+        }
+    }
+
+    // 0.5.0：AutoKill（处决类效果）同样转发为主机权威击杀，避免房客本地只杀了木偶自己（主机怪还活着或下一帧木偶又出现）。
+    [HarmonyPatch(typeof(Health), nameof(Health.AutoKill))]
+    internal static class Health_AutoKill_Shadow_Patch
+    {
+        private static bool Prefix(Health __instance, bool notify)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.TryInterceptClientShadowAutoKill(__instance, notify);
+        }
+    }
+
     internal static class CoopPatches
     {
         private static Harmony s_harmony;

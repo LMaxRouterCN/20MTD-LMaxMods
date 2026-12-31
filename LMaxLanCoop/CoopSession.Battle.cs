@@ -1533,6 +1533,8 @@ namespace LMaxLanCoop
                         puppet.SetState(pos, rot, sx, sy, false, vel, allowExtrap, enemyMaxExtrapSeconds);
                         puppet.SetAnimState(animState, animTime, false);
                     }
+                    // 0.5.0：绑定主机敌方 netId，影子受击体上的 Health 被本地模组逻辑命中时据此上报伤害意图
+                    puppet.EnemyNetId = netId;
                 }
                 _staleIds.Clear();
                 foreach (var kv in _enemyPuppets) if (!_seenIds.Contains(kv.Key)) _staleIds.Add(kv.Key);

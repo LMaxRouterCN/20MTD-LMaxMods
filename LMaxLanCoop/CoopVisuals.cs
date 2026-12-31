@@ -231,11 +231,15 @@ namespace LMaxLanCoop
 
         // 0.4.3：敌人与弹体共用“克隆模板并剥掉全部游戏逻辑脚本/碰撞/刚体”的安全视觉克隆实现。
         // 克隆先在 inactive 容器里剥脚本再挂到父节点，避免 Awake/OnEnable 把一次性木偶注册进游戏世界。
-        private static bool TryCloneStrippedTemplate(string poolTag, Transform parent, out GameObject clone, out List<SpriteRenderer> renderers, out List<Animator> animators)
+        // 0.5.0（协议 v8）：敌人木偶改为保留模板自己的 Health + 受击碰撞体（触发器化 + 冻结的 Dynamic 刚体）作为“影子受击体”，
+        // 让任何房客本地模组逻辑（自定义武器/爆炸/技能）都能像打真怪一样命中木偶，再经统一 Health 伤害意图通道上报主机权威结算；
+        // 弹体克隆仍走 keepShadowHurtbox=false，保持纯视觉零碰撞。
+        private static bool TryCloneStrippedTemplate(string poolTag, Transform parent, bool keepShadowHurtbox, out GameObject clone, out List<SpriteRenderer> renderers, out List<Animator> animators, out bool hasShadowHurtbox)
         {
             clone = null;
             renderers = null;
             animators = null;
+            hasShadowHurtbox = false;
             if (string.IsNullOrEmpty(poolTag)) return false;
             GameObject tpl = FindPoolTemplate(poolTag);
             if (tpl == null) return false;
@@ -246,18 +250,35 @@ namespace LMaxLanCoop
                 clone = UnityEngine.Object.Instantiate(tpl, holder.transform, false);
                 if (clone == null) { UnityEngine.Object.Destroy(holder); return false; }
                 clone.name = "Visual";
+                int keptHealthCount = 0;
+                int keptColliderCount = 0;
                 // 立即停用并销毁所有 MonoBehaviour（Animator 不是 MonoBehaviour，会保留）
+                // 0.5.0：敌人影子受击体保留 Health 组件（数量通常 1 个，挂在模板根节点碰撞体同一物体上）
                 MonoBehaviour[] scripts = clone.GetComponentsInChildren<MonoBehaviour>(true);
                 for (int i = 0; i < scripts.Length; i++)
                 {
                     if (scripts[i] == null) continue;
+                    if (keepShadowHurtbox && scripts[i] is Health)
+                    {
+                        keptHealthCount++;
+                        continue;
+                    }
                     scripts[i].enabled = false;
                     UnityEngine.Object.Destroy(scripts[i]);
                 }
+                // 0.5.0：影子受击体只保留与 Health 同物体的模板碰撞体（如 Shoggoth 子物体激光等不带 Health 的攻击碰撞体仍然剥掉），
+                // 并全部改为 Trigger，避免房客本地角色/物件被木偶实体碰撞挡住；层与 tag 沿用模板原值（Enemy / EnemyChampion）。
                 Collider2D[] cols = clone.GetComponentsInChildren<Collider2D>(true);
                 for (int i = 0; i < cols.Length; i++)
                 {
                     if (cols[i] == null) continue;
+                    if (keepShadowHurtbox && cols[i].gameObject.GetComponent<Health>() != null)
+                    {
+                        cols[i].isTrigger = true;
+                        cols[i].enabled = true;
+                        keptColliderCount++;
+                        continue;
+                    }
                     cols[i].enabled = false;
                     UnityEngine.Object.Destroy(cols[i]);
                 }
@@ -265,6 +286,18 @@ namespace LMaxLanCoop
                 for (int i = 0; i < rbs.Length; i++)
                 {
                     if (rbs[i] == null) continue;
+                    // 0.5.0：影子受击体保留刚体并改成冻结的 Dynamic——Dynamic 才能与任意类型碰撞体（包括同样 Trigger 的爆炸/技能判定）稳定触发回调；
+                    // 冻结全部位移/旋转 + 零重力，不会改变木偶位置，也不会被物理推走。
+                    if (keepShadowHurtbox && rbs[i].gameObject.GetComponent<Health>() != null && rbs[i].gameObject.GetComponent<Collider2D>() != null)
+                    {
+                        rbs[i].bodyType = RigidbodyType2D.Dynamic;
+                        rbs[i].simulated = true;
+                        rbs[i].gravityScale = 0f;
+                        rbs[i].constraints = RigidbodyConstraints2D.FreezeAll;
+                        rbs[i].velocity = Vector2.zero;
+                        rbs[i].angularVelocity = 0f;
+                        continue;
+                    }
                     rbs[i].simulated = false;
                     UnityEngine.Object.Destroy(rbs[i]);
                 }
@@ -275,6 +308,18 @@ namespace LMaxLanCoop
                     audios[i].Stop();
                     audios[i].enabled = false;
                     UnityEngine.Object.Destroy(audios[i]);
+                }
+                // 0.5.0：清掉模板 Health 序列化里指向已被剥离脚本的回调（死亡弹窗/闪白/音效等），
+                // 激活时 OnEnable 仅把影子 HP 重置为模板 maxHP，不产生任何房客本地死亡/受击副作用。
+                if (keepShadowHurtbox && keptHealthCount > 0)
+                {
+                    Health[] keptHealths = clone.GetComponentsInChildren<Health>(true);
+                    for (int i = 0; i < keptHealths.Length; i++) ClearShadowHealthCallbacks(keptHealths[i]);
+                }
+                hasShadowHurtbox = keepShadowHurtbox && keptHealthCount > 0 && keptColliderCount > 0;
+                if (keepShadowHurtbox && keptHealthCount > 0 && keptColliderCount == 0)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 敌怪模板缺少与 Health 同物体的碰撞体，退回旧索敌碰撞体（不参与影子伤害上报） tag=" + poolTag);
                 }
                 // 0.4.9：保留 FogRevealRed/Blue（第 8 层 FogOfWar），让克隆的火焰波/燃烧特效/敌人在房客迷雾遮罩里产生与主机一致的圆形光照揭示
                 // 必须在仍在 inactive 容器里时先 SetActive(false)，再挂到 active 的木偶根节点，
@@ -312,6 +357,7 @@ namespace LMaxLanCoop
                     clone = null;
                     renderers = null;
                     animators = null;
+                    hasShadowHurtbox = false;
                     return false;
                 }
                 return true;
@@ -324,25 +370,41 @@ namespace LMaxLanCoop
                 clone = null;
                 renderers = null;
                 animators = null;
+                hasShadowHurtbox = false;
                 return false;
             }
         }
 
+        // 0.5.0：清空影子 Health 的 UnityEvent 监听，避免模板克隆里残留的、指向已被剥离脚本的回调在激活/受击时触发。
+        private static void ClearShadowHealthCallbacks(Health h)
+        {
+            if (h == null) return;
+            if (h.onHealthChange != null) h.onHealthChange.RemoveAllListeners();
+            if (h.onMaxHealthChange != null) h.onMaxHealthChange.RemoveAllListeners();
+            if (h.onHurt != null) h.onHurt.RemoveAllListeners();
+            if (h.onHeal != null) h.onHeal.RemoveAllListeners();
+            if (h.onDeath != null) h.onDeath.RemoveAllListeners();
+            if (h.onDamagePrevented != null) h.onDamagePrevented.RemoveAllListeners();
+        }
+
         // 敌人木偶：克隆完整视觉层级并保留 Animator（去掉所有游戏逻辑脚本/碰撞/刚体），
         // 这样客户端能看到行走/攻击/蓄力等原版动画。
-        public static bool TryCreateEnemyClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<Animator> animators, out GameObject visualRoot)
+        // 0.5.0：同时保留模板的 Health + 受击碰撞体作为影子受击体（hasShadowHurtbox 表示是否成功保留）。
+        public static bool TryCreateEnemyClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<Animator> animators, out GameObject visualRoot, out bool hasShadowHurtbox)
         {
-            if (!TryCloneStrippedTemplate(poolTag, parent, out visualRoot, out renderers, out animators))
+            hasShadowHurtbox = false;
+            if (!TryCloneStrippedTemplate(poolTag, parent, true, out visualRoot, out renderers, out animators, out hasShadowHurtbox))
             {
                 renderers = null;
                 animators = null;
                 visualRoot = null;
+                hasShadowHurtbox = false;
                 return false;
             }
             if (s_loggedCloneTags.Add(poolTag))
             {
                 GameObject tpl = FindPoolTemplate(poolTag);
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " template=" + (tpl != null ? tpl.name : "?"));
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端敌人木偶使用模板克隆 tag=" + poolTag + " renderers=" + renderers.Count + " animators=" + animators.Count + " shadowHurtbox=" + hasShadowHurtbox + " template=" + (tpl != null ? tpl.name : "?"));
             }
             return true;
         }
@@ -352,7 +414,8 @@ namespace LMaxLanCoop
         public static bool TryCreateBulletClone(string poolTag, Transform parent, out List<SpriteRenderer> renderers, out List<TrailRenderer> trails, out GameObject visualRoot)
         {
             List<Animator> ignoredAnimators;
-            if (!TryCloneStrippedTemplate(poolTag, parent, out visualRoot, out renderers, out ignoredAnimators))
+            bool ignoredShadowHurtbox;
+            if (!TryCloneStrippedTemplate(poolTag, parent, false, out visualRoot, out renderers, out ignoredAnimators, out ignoredShadowHurtbox))
             {
                 renderers = null;
                 trails = null;
@@ -486,6 +549,9 @@ namespace LMaxLanCoop
     {
         public string PoolTag;
         public bool IsBullet;
+        // 0.5.0：敌人木偶对应的主机敌方 netId（影子受击体上的 Health 被本地模组逻辑命中时，靠它把伤害意图送回主机）；
+        // 0 表示尚未绑定或已回收，弹体/回放木偶始终为 0。
+        public int EnemyNetId;
         private Quaternion _targetRot;
         private Vector3 _targetScale;
         private bool _initialized;
@@ -706,13 +772,14 @@ namespace LMaxLanCoop
             float baseRadius = _isBullet ? 0.08f : 0.25f;
             bool pickupTag = poolTag != null && poolTag.StartsWith("@pickup", StringComparison.Ordinal);
             bool usedAnimatedClone = false;
+            bool hasShadowHurtbox = false;
             if (!_isBullet && !pickupTag)
             {
-                // 敌人：优先克隆完整视觉层级（保留 Animator，去掉全部脚本/碰撞），静态图兜底留给弹体和拾取物
+                // 敌人：优先克隆完整视觉层级（保留 Animator；0.5.0 起同时保留 Health + 受击碰撞体作影子受击体），静态图兜底留给弹体和拾取物
                 List<SpriteRenderer> cloneRenderers;
                 List<Animator> cloneAnimators;
                 GameObject visualRoot;
-                if (CoopVisuals.TryCreateEnemyClone(poolTag, go.transform, out cloneRenderers, out cloneAnimators, out visualRoot))
+                if (CoopVisuals.TryCreateEnemyClone(poolTag, go.transform, out cloneRenderers, out cloneAnimators, out visualRoot, out hasShadowHurtbox))
                 {
                     usedAnimatedClone = true;
                     puppet.SetAnimators(cloneAnimators);
@@ -789,15 +856,20 @@ namespace LMaxLanCoop
             // 0.4.4：给敌方木偶挂一个只供本地技能索敌用的触发器碰撞体（Enemy 层、无刚体、不参与物理阻挡）。
             // 原版 SporeFlower/TentacleSummon 等技能用 Physics2D.OverlapCircle 在 Enemy 层找目标；房客本地没有真实怪物，
             // 木偶又剥掉了全部碰撞体，导致房客的孢子花一直找不到目标、技能等于没效果。有了这个触发器，本地技能就能按原版逻辑出手。
+            // 0.5.0：成功保留模板影子受击体时不再额外挂这个圆形近似碰撞体（避免同一个木偶被物理查询命中两次 / 近似半径过大），
+            // 模板自带的真实碰撞体 + Health 同时承担索敌与伤害上报；只有模板缺失受击体或退回蓝图时才保留旧兜底圆。
             if (!_isBullet && !pickupTag)
             {
                 try
                 {
-                    CircleCollider2D scout = go.AddComponent<CircleCollider2D>();
-                    scout.isTrigger = true;
-                    scout.radius = Mathf.Max(0.05f, baseRadius);
                     int enemyLayer = LayerMask.NameToLayer("Enemy");
                     if (enemyLayer >= 0) go.layer = enemyLayer;
+                    if (!hasShadowHurtbox)
+                    {
+                        CircleCollider2D scout = go.AddComponent<CircleCollider2D>();
+                        scout.isTrigger = true;
+                        scout.radius = Mathf.Max(0.05f, baseRadius);
+                    }
                 }
                 catch { }
             }
@@ -807,6 +879,8 @@ namespace LMaxLanCoop
         public void Release(NetPuppet puppet)
         {
             if (puppet == null) return;
+            // 0.5.0：回收时清掉敌方 netId 绑定，防止池复用前/后残留映射把伤害发到错误的敌人
+            puppet.EnemyNetId = 0;
             // 回收前清空拖尾，防止下一次激活时从旧位置拉线
             puppet.ClearTrails();
             puppet.gameObject.SetActive(false);

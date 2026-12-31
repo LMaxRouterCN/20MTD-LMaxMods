@@ -20,7 +20,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.4.9";
+        public const string PluginVersion = "0.5.0";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -54,6 +54,8 @@ namespace LMaxLanCoop
         internal static float KnockbackDamping = 16f;
         // 0.4.3：客户端技能伤害场（HarmfulOnContact）向主机上报的间隔（秒）
         internal static float SkillFieldSendInterval = 0.1f;
+        // 0.5.0：影子受击体伤害意图（ShadowDamage）的合并节流发送间隔（秒，可配置，禁止硬编码轮询）
+        internal static float ShadowDamageSendInterval = 0.05f;
         internal static string AutoRole = null;       // "host" / "client" 来自命令行，用于隔离桌面的自动化测试
         internal static int AutoLobbyMode = 0;        // 自动测试房主默认模式：0 标准 / 1 快速 / 2 无尽
         internal static int AutoLobbyMap = 0;         // 自动测试房主默认地图：0 森林 / 1 神庙 / 2 南瓜地
@@ -110,6 +112,7 @@ namespace LMaxLanCoop
             ConfigEntry<float> enemyKbForceCfg = Config.Bind("Gameplay", "EnemyKnockbackForce", 5f, "房客代理体被怪物近身命中时的击退初速度（世界单位/秒）。");
             ConfigEntry<float> kbDampingCfg = Config.Bind("Gameplay", "KnockbackDamping", 16f, "房客被击退速度的指数衰减系数（1/秒，越大停得越快）。");
             ConfigEntry<float> skillFieldIntervalCfg = Config.Bind("Gameplay", "SkillFieldSendInterval", 0.1f, "房客本地持续伤害场（HarmfulOnContact）上报主机的间隔秒数。");
+            ConfigEntry<float> shadowDamageIntervalCfg = Config.Bind("Gameplay", "ShadowDamageSendInterval", 0.05f, "房客影子受击体拦截到的伤害合并后发送给主机的间隔秒数（0.01~0.5）。");
             ConfigEntry<int> dropLevelsCfg = Config.Bind("Gameplay", "DropLevelsOnRevive", 5, "被队友救起时掉落的等级数（同时清空升级）。");
             ConfigEntry<bool> extrapCfg = Config.Bind("Latency", "ExtrapolationEnabled", true, "主机快照附带速度，客户端在两帧快照之间按速度预测位置以降低显示延迟；关闭后只做位置平滑。");
             ConfigEntry<int> enemyExtrapCfg = Config.Bind("Latency", "EnemyExtrapolationMs", 120, "怪物位置最多外推的毫秒数（0=不外推）；冻结/特殊蓄力中的怪物始终不外推。");
@@ -139,6 +142,7 @@ namespace LMaxLanCoop
             EnemyKnockbackForce = Mathf.Clamp(enemyKbForceCfg.Value, 0f, 40f);
             KnockbackDamping = Mathf.Clamp(kbDampingCfg.Value, 0.5f, 100f);
             SkillFieldSendInterval = Mathf.Clamp(skillFieldIntervalCfg.Value, 0.03f, 1f);
+            ShadowDamageSendInterval = Mathf.Clamp(shadowDamageIntervalCfg.Value, 0.01f, 0.5f);
             DropLevelsOnRevive = Mathf.Clamp(dropLevelsCfg.Value, 0, 99);
             ExtrapolationEnabled = extrapCfg.Value;
             EnemyExtrapolationMs = Mathf.Clamp(enemyExtrapCfg.Value, 0, 400);

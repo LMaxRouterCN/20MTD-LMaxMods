@@ -23,7 +23,8 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 7;
+        // 0.5.0（协议 v8）：新增 ShadowDamage(27) 影子受击体伤害意图通道；0.4.9 为协议 v7
+        public const int ProtocolVersion = 8;
 
         public static CoopSession Instance;
 
@@ -1578,6 +1579,8 @@ namespace LMaxLanCoop
             // 0.4.3：本地玩家倒地视觉同步（染灰/隐藏守护与被动特效）；房客技能伤害场/技能弹体转发
             UpdateLocalDownedState(now);
             UpdateClientSkillBridge(now);
+            // 0.5.0：把影子受击体拦截到的本地伤害按节流合并后发给主机权威结算
+            UpdateClientShadowDamage(now);
         }
 
         // ---------------- 消息分发 ----------------
@@ -1662,6 +1665,9 @@ namespace LMaxLanCoop
                     break;
                 case MsgType.FxStop:
                     if (_phase == CoopPhase.Active) HandleFxStop(payload, from);
+                    break;
+                case MsgType.ShadowDamage:
+                    if (_role == CoopRole.Host && _phase == CoopPhase.Active) HandleShadowDamage(payload, from);
                     break;
             }
         }
