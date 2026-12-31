@@ -541,6 +541,8 @@ namespace LMaxLanCoop
             {
                 LobbyMember m = _members[i];
                 if (m.IsHost || m.EndPoint == null) continue;
+                // 新一局结算后每个房客都要各自点“重玩”回到房间；房客先回来时会把该标记置回 true
+                m.ReturnedToLobby = false;
                 _peer?.SendReliable(m.EndPoint, MsgType.RunEnded, payload);
             }
             // 联机对局结束：保持会话存活直到有人点“重玩/返回房间”，由房主统一发起回大厅；
@@ -1657,6 +1659,7 @@ namespace LMaxLanCoop
             _clientEndedApplied = true;
             _phase = CoopPhase.Ended;
             _endedUntil = 0f;
+            _nextHeartbeatAt = 0f; // 结算界面等待期间立即开始发心跳，防止房主先回大厅后被超时移除
             // 结算界面保持房间会话，等待结算后重玩回大厅；Error/主动退出路径会显式再设 toIdle=true 短暂清理
             _lingerToIdle = false;
             _lingerReason = survived ? "对局胜利" : "对局失败";

@@ -52,7 +52,11 @@ namespace LMaxLanCoop
         internal static int AutoCharIndex = -1;       // 自动测试：强制选择排序后的第 N 个角色（验证远端外观不同）
         internal static int AutoGunIndex = -1;        // 自动测试：强制选择排序后的第 N 把枪
         internal static float AutoFailDelay = -1f;    // 自动测试：战斗开始后 N 秒强制判负（验证全灭后重玩回大厅）
-        internal static float AutoRetryDelay = -1f;   // 自动测试：结算界面出现后 N 秒自动点“重玩”
+        internal static float AutoRetryDelay = -1f;   // 自动测试：结算界面出现后 N 秒自动点“重玩”（房主/房客共同默认）
+        internal static float AutoRetryDelayHost = -1f;   // 自动测试：房主单独的结算后重玩延迟（验证谁点谁先回房间）
+        internal static float AutoRetryDelayClient = -1f; // 自动测试：房客单独的结算后重玩延迟
+        internal static float AutoLeaveAfter = -1f;   // 自动测试：回到大厅后 N 秒自动点“返回”（验证干净回到选枪界面）
+        internal static float AutoQuitAfter = -1f;    // 自动测试：结算界面出现后 N 秒自动点“退出”（验证结算页退出房间回选枪界面）
 
         private float _nextGunCatalogScanAt;
 
@@ -164,6 +168,22 @@ namespace LMaxLanCoop
                 else if (a.StartsWith("--lmaxmp-autotest-retry-after=", StringComparison.OrdinalIgnoreCase))
                 {
                     if (float.TryParse(a.Substring("--lmaxmp-autotest-retry-after=".Length), out float rd)) AutoRetryDelay = Mathf.Clamp(rd, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-retry-host=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-retry-host=".Length), out float rdh)) AutoRetryDelayHost = Mathf.Clamp(rdh, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-retry-client=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-retry-client=".Length), out float rdc)) AutoRetryDelayClient = Mathf.Clamp(rdc, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-leave-after=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-leave-after=".Length), out float la)) AutoLeaveAfter = Mathf.Clamp(la, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-quit-after=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-quit-after=".Length), out float qa)) AutoQuitAfter = Mathf.Clamp(qa, 0f, 600f);
                 }
             }
 
@@ -618,8 +638,11 @@ namespace LMaxLanCoop
             float nextLog = 0f;
             float battleStartAt = -1f;
             float endedAt = -1f;
+            float lobbyReturnedAt = -1f;
             bool failTriggered = false;
             bool retryTriggered = false;
+            bool leaveTriggered = false;
+            bool quitTriggered = false;
             while (true)
             {
                 // 自动测试：全灭 → 结算 → 点重玩 → 回多人房间
@@ -634,11 +657,36 @@ namespace LMaxLanCoop
                 if (s.Phase == CoopPhase.Ended)
                 {
                     if (endedAt < 0f) endedAt = Time.unscaledTime;
-                    if (!retryTriggered && LanCoopPlugin.AutoRetryDelay >= 0f && Time.unscaledTime - endedAt >= LanCoopPlugin.AutoRetryDelay)
+                    float retryDelay = s.Role == CoopRole.Host ? LanCoopPlugin.AutoRetryDelayHost : LanCoopPlugin.AutoRetryDelayClient;
+                    if (retryDelay < 0f) retryDelay = LanCoopPlugin.AutoRetryDelay;
+                    if (!retryTriggered && retryDelay >= 0f && Time.unscaledTime - endedAt >= retryDelay)
                     {
                         retryTriggered = true;
                         bool handled = s.HandleRetryClick();
                         LanCoopPlugin.Log.LogInfo("[AutoTest] auto retry click handled=" + handled + " role=" + s.Role);
+                    }
+                    // 自动测试：结算界面点“退出” → 离开/关闭房间并干净回到选枪界面
+                    if (!quitTriggered && LanCoopPlugin.AutoQuitAfter >= 0f && Time.unscaledTime - endedAt >= LanCoopPlugin.AutoQuitAfter)
+                    {
+                        quitTriggered = true;
+                        bool handled = s.HandleQuitToTitleClick();
+                        LanCoopPlugin.Log.LogInfo("[AutoTest] auto quit click handled=" + handled + " role=" + s.Role);
+                    }
+                }
+                // 自动测试：回到大厅后延迟点击“返回”，验证退出房间干净回到选枪界面
+                if (s.IsInLobby && SceneManager.GetActiveScene().name == "TitleScreen")
+                {
+                    if (lobbyReturnedAt < 0f) lobbyReturnedAt = Time.unscaledTime;
+                    if (!leaveTriggered && LanCoopPlugin.AutoLeaveAfter >= 0f && Time.unscaledTime - lobbyReturnedAt >= LanCoopPlugin.AutoLeaveAfter)
+                    {
+                        leaveTriggered = true;
+                        CoopLobbyUi ui = CoopLobbyUi.Instance;
+                        if (ui != null)
+                        {
+                            LanCoopPlugin.Log.LogInfo("[AutoTest] auto lobby back before=" + ui.DebugDescribeTitleStateForTest());
+                            ui.DebugClickLobbyBackForTest();
+                            LanCoopPlugin.Log.LogInfo("[AutoTest] auto lobby back clicked role=" + s.Role + " phase=" + s.Phase);
+                        }
                     }
                 }
                 if (Time.unscaledTime >= nextLog)
@@ -654,11 +702,16 @@ namespace LMaxLanCoop
                         int lvl = pxp != null ? pxp.level : -1;
                         battleInfo = " hp=" + hp + "/" + maxHp + " lvl=" + lvl;
                     }
+                    string titleInfo = "";
+                    if (SceneManager.GetActiveScene().name == "TitleScreen" && CoopLobbyUi.Instance != null)
+                    {
+                        titleInfo = " title[" + CoopLobbyUi.Instance.DebugDescribeTitleStateForTest() + "]";
+                    }
                     LanCoopPlugin.Log.LogInfo("[AutoTest] monitor role=" + s.Role + " phase=" + s.Phase + " scene=" + SceneManager.GetActiveScene().name
                         + " players=" + s.ConnectedLobbyPlayerCount + " canStart=" + s.CanStartLobby + " enemies=" + s.LastEnemyCount + " puppets=" + s.ClientEnemyPuppetCount
-                        + " hostHp=" + s.HostHp + "/" + s.HostMaxHp + " status=" + s.StatusText + battleInfo);
+                        + " hostHp=" + s.HostHp + "/" + s.HostMaxHp + " status=" + s.StatusText + battleInfo + titleInfo);
                 }
-                yield return new WaitForSecondsRealtime(2f);
+                yield return new WaitForSecondsRealtime(1f);
             }
         }
     }

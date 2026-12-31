@@ -648,6 +648,22 @@ namespace LMaxLanCoop
                 LeaveLobby();
                 return;
             }
+            if (_phase == CoopPhase.Ended)
+            {
+                // 结算界面按 F10 等同于退出房间：关闭/离开后回到选枪界面，避免留在无房间的结算界面
+                bool inBattleScene = SceneManager.GetActiveScene().name == "Battle";
+                if (_role == CoopRole.Host)
+                {
+                    HostLeaveRoomAfterRun("手动退出房间");
+                    CoopLobbyUi.RequestGunSelectOnTitle();
+                    TransitionToTitleForGunSelect();
+                    return;
+                }
+                StopSessionInternal("手动退出联机", true);
+                CoopLobbyUi.RequestGunSelectOnTitle();
+                if (inBattleScene) TransitionToTitleForGunSelect();
+                return;
+            }
             if (_role == CoopRole.Client && _clientInBattleScene && _clientWorldPrepared)
             {
                 // 房客主动退出：变成不可救的离线尸体，主机保留退出前状态等待重连
@@ -1061,6 +1077,7 @@ namespace LMaxLanCoop
                 m.PendingBattleJoin = false;
                 m.LifeState = CoopLifeState.Alive;
                 m.Avatar = null;
+                m.ReturnedToLobby = true; // 开局后重置“结算后已返回房间”标记
                 _peer.SendReliable(m.EndPoint, MsgType.StartBattle, startPayload);
             }
             UpdateHostAdvertisement();
@@ -1242,6 +1259,13 @@ namespace LMaxLanCoop
             if (_phase == CoopPhase.Ended)
             {
                 ProcessNetworkEvents(now);
+                // 客户端在结算界面等待期间仍要维持心跳：房主可能已经先点了重玩回到大厅，
+                // 如果此时不发心跳，会被大厅的成员超时检测误删（点重玩不影响别人，但连接必须保住）
+                if (_role == CoopRole.Client && now >= _nextHeartbeatAt)
+                {
+                    _nextHeartbeatAt = now + 1f;
+                    SendLobbyHeartbeat();
+                }
                 if (_lingerToIdle && now >= _endedUntil)
                 {
                     StopSessionInternal(_lingerReason, false);
@@ -2132,12 +2156,14 @@ namespace LMaxLanCoop
         {
             LobbyMember m = FindMemberByEndPoint(from);
             if (m == null || m.IsHost) return;
-            if (_phase == CoopPhase.Lobby)
+            if (_phase == CoopPhase.Lobby || _phase == CoopPhase.Ended)
             {
+                // 大厅/结算期间主动退出房间：移除成员并同步给其他已回大厅的玩家
                 _peer?.RemoveRemote(m.EndPoint);
                 _members.Remove(m);
+                RebuildLobbyViews();
                 BroadcastLobbyState();
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 大厅成员主动离开: " + m.Name);
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 成员主动离开房间(" + _phase + "): " + m.Name);
             }
             else if (_phase == CoopPhase.LoadingBattle || _phase == CoopPhase.Active)
             {
@@ -2186,11 +2212,13 @@ namespace LMaxLanCoop
         private void HandleRoomClosed(byte[] payload)
         {
             if (_role != CoopRole.Client) return;
-            string reason = payload != null && payload.Length > 0 && payload[0] == 1 ? "主机结束了对局" : "房主退出了房间";
-            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client received RoomClosed: " + reason);
+            byte code = payload != null && payload.Length > 0 ? payload[0] : (byte)0;
+            string reason = code == 1 ? "主机结束了对局" : "房主退出了房间";
+            CoopPhase phaseBefore = _phase;
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client received RoomClosed code=" + code + ": " + reason);
             if (_phase == CoopPhase.Active && _clientInBattleScene && _clientWorldPrepared)
             {
-                // 房主退出 = 本局立即结束（按失败结算），客户端留在结算画面
+                // 房主在对局中退出 = 本局立即结束（按失败结算）
                 HandleRunEnded(new byte[] { 0 });
             }
             else
@@ -2198,9 +2226,18 @@ namespace LMaxLanCoop
                 CacheClientBuildIfNeeded();
             }
             StopSessionInternal(reason, false);
+            // 已在大厅或结算界面（打完退出房间）：房间关闭后直接回选枪界面，不能留在失效的结算/大厅里
+            if (phaseBefore == CoopPhase.Ended || phaseBefore == CoopPhase.Lobby)
+            {
+                CoopLobbyUi.RequestGunSelectOnTitle();
+                if (phaseBefore == CoopPhase.Ended && SceneManager.GetActiveScene().name == "Battle")
+                {
+                    TransitionToTitleForGunSelect();
+                }
+            }
         }
 
-        // ---------------- 结算后重玩 / 全员返回大厅 ----------------
+        // ---------------- 结算后各自重玩 / 各自返回大厅 ----------------
 
         // Harmony 拦截原版 PlayerDeadState.OnClickRetry / PlayerSurvivedState.OnClickRetry 后转到这里。
         // 返回 true 表示已接管（联机结算中），原版重开逻辑不再执行。
@@ -2214,51 +2251,54 @@ namespace LMaxLanCoop
             }
             if (_role == CoopRole.Client)
             {
-                // 客户端只请求房主，由房主统一广播 ReturnToLobby，避免各自重载场景后房间状态分叉
+                // 只请求房主让自己回房间；房主只给点重玩的人发 ReturnToLobby，不打扰还在结算界面的其他人
                 SendToHostReliable(MsgType.ReturnToLobbyRequest, Array.Empty<byte>());
                 _statusText = "正在返回多人游戏房间…";
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端结算界面点击重玩，已请求房主返回大厅");
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端结算界面点击重玩，已请求房主让自己返回大厅");
                 return true;
             }
             return false;
         }
 
-        private void HandleReturnToLobbyRequest(IPEndPoint from)
+        // Harmony 拦截原版 PlayerDeadState.OnClickQuit / PlayerSurvivedState.OnClickQuit 后转到这里：
+        // 联机结算中退出房间 = 离开房间并回到选枪界面，房主还会关闭房间通知所有房客。
+        public bool HandleQuitToTitleClick()
         {
-            if (_role != CoopRole.Host || _phase != CoopPhase.Ended) return;
-            LobbyMember m = FindMemberByEndPoint(from);
-            if (m == null || m.IsHost) return;
-            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 收到成员 " + m.Name + " 的重玩请求，全员返回房间");
-            HostReturnToLobbyAfterRun("会员请求重玩");
+            if (_role == CoopRole.None) return false;
+            if (_phase != CoopPhase.Ended && _phase != CoopPhase.Lobby) return false;
+            if (_role == CoopRole.Host)
+            {
+                HostLeaveRoomAfterRun("退出房间");
+            }
+            else
+            {
+                StopSessionInternal("退出房间", true);
+            }
+            CoopLobbyUi.RequestGunSelectOnTitle();
+            TransitionToTitleForGunSelect();
+            return true;
         }
 
-        // 房主发起：保留同一房间会话（发现端口、成员端点、房间号都不变），清掉战斗对象后切回标题页，
-        // 由 CoopLobbyUi 的“联机会话存活即显示全屏大厅”逻辑直接展示房间。
+        // 房主自己点重玩：只退回自己的大厅视图；不向所有房客广播 ReturnToLobby，未点重玩的房客留在结算界面。
         private void HostReturnToLobbyAfterRun(string reason)
         {
             if (_role != CoopRole.Host) return;
             float now = Time.unscaledTime;
-            if (_peer != null)
-            {
-                byte[] payload;
-                using (MemoryStream ms = new MemoryStream())
-                using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-                {
-                    w.Write(LocalPlayerId);
-                    w.Write(reason ?? "");
-                    payload = ms.ToArray();
-                }
-                // 先把“回大厅”通知发出去（可靠包会在后续帧重发，直到对端 ACK 或会话销毁）
-                SendReliableToAllGuests(MsgType.ReturnToLobby, payload);
-            }
-
             ResetSessionToLobbyAfterRun();
             _lobbyGraceUntil = now + 12f;
-            for (int i = 1; i < _members.Count; i++)
+            for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
                 m.LastPacketAt = now;
-                m.Ready = true;
+                if (m.IsHost)
+                {
+                    m.ReturnedToLobby = true;
+                    m.Ready = true;
+                    continue;
+                }
+                // 已经在房主之前点重玩并进了房间的成员保留其当前准备状态；还没回来的标为未准备，
+                // 防止房主在所有真人回到房间前提前开局，把仍在结算界面的房客强行拽进新战斗
+                if (!m.ReturnedToLobby) m.Ready = false;
                 m.LocalPaused = false;
                 m.InBattleConnected = false;
                 m.PendingBattleJoin = false;
@@ -2278,6 +2318,37 @@ namespace LMaxLanCoop
             TransitionToTitleForLobby();
         }
 
+        // 房主收到单个房客的“我要回房间”：只把这名成员标为已返回并向他定向发 ReturnToLobby。
+        // 房主此时可能仍在结算界面（Ended）或已经在自己先开的房间里（Lobby），两种情况都要处理。
+        private void HandleReturnToLobbyRequest(IPEndPoint from)
+        {
+            if (_role != CoopRole.Host) return;
+            if (_phase != CoopPhase.Ended && _phase != CoopPhase.Lobby) return;
+            LobbyMember m = FindMemberByEndPoint(from);
+            if (m == null || m.IsHost) return;
+            float now = Time.unscaledTime;
+            bool already = m.ReturnedToLobby;
+            m.ReturnedToLobby = true;
+            m.Ready = true;
+            m.LastPacketAt = now;
+            // 可靠包顺序：先 ReturnToLobby（让客户端进入 Lobby 阶段），再广播 LobbyState 更新房间列表
+            if (m.EndPoint != null) _peer?.SendReliable(m.EndPoint, MsgType.ReturnToLobby, Array.Empty<byte>());
+            RebuildLobbyViews();
+            BroadcastLobbyState();
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 成员 " + m.Name + (already ? " 再次" : "") + " 请求重玩，已单独返回房间（房主阶段=" + _phase + "）");
+        }
+
+        // 房主在结算界面/大厅退出房间：通知所有房客房间关闭，短暂保留套接字发完可靠包后清理会话
+        private void HostLeaveRoomAfterRun(string reason)
+        {
+            if (_role != CoopRole.Host) return;
+            // code=2 表示“打完退出房间”，客户端可据此区分对局中强退与结算后关房
+            BroadcastRoomClosedToGuests(2);
+            float now = Time.unscaledTime;
+            BeginEndedLinger(now + 0.8f, reason, true);
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 房主退出房间(" + reason + ")，已通知房客并返回选枪界面");
+        }
+
         private void HandleReturnToLobby()
         {
             if (_role != CoopRole.Client) return;
@@ -2285,6 +2356,7 @@ namespace LMaxLanCoop
             float now = Time.unscaledTime;
             ResetSessionToLobbyAfterRun();
             _phase = CoopPhase.Lobby;
+            _clientLocalReady = true;
             _lastHostPacketAt = now;
             _nextHeartbeatAt = now;
             _statusText = "已返回房间，等待房主开始";
@@ -2354,9 +2426,30 @@ namespace LMaxLanCoop
             SceneManager.LoadScene("TitleScreen", LoadSceneMode.Single);
         }
 
+        // 退出房间回选枪界面：同样走原版 TransitionToTitleState，新 TitleScreen 加载后由 CoopLobbyUi 的
+        // “待回选枪”标记在 TitleMainMenuState 的 0.3 秒入场协程前直接切到 GunSelectState，避免主菜单与模式页重叠
+        private void TransitionToTitleForGunSelect()
+        {
+            GameController gc = FindObjectOfType<GameController>();
+            if (gc != null)
+            {
+                try
+                {
+                    gc.ChangeState<TransitionToTitleState>();
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 回选枪界面失败，降级直载 TitleScreen: " + ex.Message);
+                }
+            }
+            SceneManager.LoadScene("TitleScreen", LoadSceneMode.Single);
+        }
+
         private void HandleRename(byte[] payload, IPEndPoint from)
         {
-            if (_phase != CoopPhase.Lobby) return;
+            // 允许 Ended：房主先回了大厅在结算界面看不到大厅，但先回了房间的房客仍可改名
+            if (_phase != CoopPhase.Lobby && _phase != CoopPhase.Ended) return;
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {
@@ -2372,7 +2465,8 @@ namespace LMaxLanCoop
 
         private void HandleSetReady(byte[] payload, IPEndPoint from)
         {
-            if (_phase != CoopPhase.Lobby) return;
+            // 允许 Ended：房主还在结算界面时，先回了房间的房客也能正常取消/勾选准备
+            if (_phase != CoopPhase.Lobby && _phase != CoopPhase.Ended) return;
             using (MemoryStream ms = new MemoryStream(payload))
             using (BinaryReader r = new BinaryReader(ms, Encoding.UTF8))
             {

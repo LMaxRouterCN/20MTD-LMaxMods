@@ -27,6 +27,8 @@ namespace LMaxLanCoop
         public bool IsHost;
         public IPEndPoint EndPoint;
         public float LastPacketAt;
+        // 结算后各自回房间：记录该成员是否已经点过“重玩”回到大厅；房主先回时未返回的成员置为未准备，防止提前开局
+        public bool ReturnedToLobby = true;
 
         // 对局状态
         public bool InBattleConnected;

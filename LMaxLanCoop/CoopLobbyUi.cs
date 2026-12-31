@@ -32,6 +32,9 @@ namespace LMaxLanCoop
         private Color _multiplayerTextBaseColor;
         private bool _multiSelected;
         private readonly List<RawImage> _frameLinesRaw = new List<RawImage>();
+        private GameObject _soloLabelGo;
+        // 退出房间后在新加载的 TitleScreen 上落到选枪界面（跨场景保留）
+        private bool _pendingGunSelect;
 
         // 第 2 页（多人模式选择）与第 3 页（多人地图选择）：原版面板克隆
         private GameObject _page2Go;
@@ -99,6 +102,12 @@ namespace LMaxLanCoop
             return true;
         }
 
+        // 退出联机房间后请求标题界面直接落到选枪界面（TitleScreen 可能还在加载/初始化，由 Update 在进入主菜单状态前接住）
+        public static void RequestGunSelectOnTitle()
+        {
+            if (Instance != null) Instance._pendingGunSelect = true;
+        }
+
         private void Update()
         {
             if (SceneManager.GetActiveScene().name != "TitleScreen")
@@ -113,6 +122,17 @@ namespace LMaxLanCoop
             // 直接重载 TitleScreen（例如联机结算后返回房间）时旧控制器已被销毁：
             // 先清理旧的注入引用，否则 BuildAll 不会重新克隆原版面板。
             if (_built && _tsc == null) ResetBuiltState();
+            // 退出房间回选枪界面：必须等 TitleScreen 走完 InitState（其 0.5 秒协程结束后会切主菜单状态），
+            // 在进入主菜单状态的第一时间、WaitToShowMenuCR 的 0.3 秒协程显示主菜单之前切到 GunSelectState
+            if (_pendingGunSelect)
+            {
+                TitleScreenController tscPending = _tsc != null ? _tsc : FindObjectOfType<TitleScreenController>();
+                if (tscPending != null && tscPending.CurrentState != null && !(tscPending.CurrentState is InitState))
+                {
+                    _pendingGunSelect = false;
+                    ReturnToGunSelectScreen(tscPending);
+                }
+            }
             if (_tsc == null || _built == false)
             {
                 if (Time.unscaledTime < _nextCheckAt) return;
@@ -135,6 +155,7 @@ namespace LMaxLanCoop
             UpdateVisibilityAndPages();
             UpdateLobbyPanel();
             UpdatePage3UnlockOverrides();
+            RefreshPage1InjectionVisibility();
         }
 
         private void ResetBuiltState()
@@ -154,6 +175,7 @@ namespace LMaxLanCoop
             _multiplayerButtonGo = null;
             _multiplayerButtonText = null;
             _frameLinesRaw.Clear();
+            _soloLabelGo = null;
             _page2Go = null;
             _page3Go = null;
             _page2Menu = null;
@@ -220,6 +242,22 @@ namespace LMaxLanCoop
         internal void DebugOpenRenameModalForTest()
         {
             if (_built && _renameModal != null) OpenRenameModal();
+        }
+
+        // 供自动测试脚本模拟点击大厅“返回”并读取当前标题状态（验证退出房间干净回到选枪界面）
+        internal void DebugClickLobbyBackForTest()
+        {
+            if (_lobbyOpen) OnClickLobbyBack();
+        }
+
+        internal string DebugDescribeTitleStateForTest()
+        {
+            if (_tsc == null) return "tsc=null";
+            string st = _tsc.CurrentState != null ? _tsc.CurrentState.GetType().Name : "null";
+            return "state=" + st + " lobbyOpen=" + _lobbyOpen + " pendingGunSelect=" + _pendingGunSelect
+                + " gunMenu=" + (_tsc.gunMenu != null && _tsc.gunMenu.gameObject.activeInHierarchy)
+                + " mainMenu=" + (_tsc.mainMenu != null && _tsc.mainMenu.gameObject.activeInHierarchy)
+                + " modePanel=" + (_tsc.modeSelectPanel != null && _tsc.modeSelectPanel.gameObject.activeInHierarchy);
         }
 
         // 调试：检测“多人游戏”按钮中心点的 UI 射线命中情况，以及按钮可点击状态
@@ -715,6 +753,7 @@ namespace LMaxLanCoop
             TMP_Text soloLabel = CreateText(panelGo.transform, "CoopSoloLabel", "单人游戏", 16f, TextAlignmentOptions.Center, new Color(0.96f, 0.90f, 0.74f, 1f));
             if (soloLabel != null)
             {
+                _soloLabelGo = soloLabel.gameObject;
                 RectTransform rt = soloLabel.rectTransform;
                 // 标签整体放到框线上方，避免文字盖住顶部线框
                 rt.anchorMin = rt.anchorMax = Vector2.zero;
@@ -756,6 +795,103 @@ namespace LMaxLanCoop
             // 保存为 RawImage（Image 列表只存放占位？实际用 RawImage 更直接；这里改用 RawImage 管理）
             _frameLinesRaw.Add(line);
             line.gameObject.SetActive(true);
+        }
+
+        // 第 1 页注入物（四条线框/“单人游戏”标签/“多人游戏”按钮）是自建 RawImage/TMP，没有 UITweener，
+        // 原版 Panel.Hide() 只淡出带 tween 的子物体，管不到它们；进入第 2/3 页/大厅/离开房间时必须显式隐藏
+        private void SetPage1InjectedVisible(bool visible)
+        {
+            for (int i = 0; i < _frameLinesRaw.Count; i++)
+            {
+                RawImage line = _frameLinesRaw[i];
+                if (line != null && line.gameObject.activeSelf != visible) line.gameObject.SetActive(visible);
+            }
+            if (_soloLabelGo != null && _soloLabelGo.activeSelf != visible) _soloLabelGo.SetActive(visible);
+            if (_multiplayerButtonGo != null && _multiplayerButtonGo.activeSelf != visible) _multiplayerButtonGo.SetActive(visible);
+        }
+
+        // 只在模式选择状态重新显示注入物；多人大厅/第 2、3 页或选枪/选人/主菜单状态一律隐藏。
+        // 注意：保留“调试直接强制显示第 1 页”时主菜单状态下的原状设置（DebugForceBuildForTest 会自行显示原版面板）
+        private void RefreshPage1InjectionVisibility()
+        {
+            if (_tsc == null) return;
+            bool anyCoopPage = _lobbyOpen
+                || (_lobbyGo != null && _lobbyGo.activeSelf)
+                || (_page2Go != null && _page2Go.activeSelf)
+                || (_page3Go != null && _page3Go.activeSelf);
+            if (anyCoopPage)
+            {
+                SetPage1InjectedVisible(false);
+                return;
+            }
+            if (_tsc.CurrentState is ModeSelectState)
+            {
+                SetPage1InjectedVisible(true);
+            }
+            else if (_tsc.CurrentState is GunSelectState || _tsc.CurrentState is CharacterSelectState)
+            {
+                SetPage1InjectedVisible(false);
+            }
+        }
+
+        // 退出房间/房间关闭后把标题界面干净地落到选枪界面：隐藏多人大厅与所有注入物、停掉主菜单入场协程、
+        // 收起标题/Logo/树叶/主菜单，再切 GunSelectState（原版 GunSelectState 会自己显示选枪菜单并绑定监听）
+        private void ReturnToGunSelectScreen(TitleScreenController tsc)
+        {
+            _lobbyOpen = false;
+            if (_lobbyGo != null) _lobbyGo.SetActive(false);
+            if (_page2Go != null) _page2Go.SetActive(false);
+            if (_page3Go != null) _page3Go.SetActive(false);
+            SetPage1InjectedVisible(false);
+            SetMultiSelected(false);
+            CloseRenameModal();
+            _nextLobbyRefreshAt = 0f;
+            _playerListSignature = "";
+            _roomListSignature = "";
+            if (tsc == null) return;
+            if (tsc.CurrentState == null || tsc.CurrentState is InitState)
+            {
+                // InitState 0.5 秒后会强制切 TitleMainMenuState，不能现在切；保留标记等主菜单状态出现前再处理
+                _pendingGunSelect = true;
+                return;
+            }
+            // 停掉主菜单/选人/模式选择旧状态上的协程：TitleMainMenuState 的 WaitToShowMenuCR 会在 0.3 秒后
+            // 把 logo/树叶/主菜单重新 Show 出来，必须在切走前停掉，否则又会盖回选枪界面
+            TitleMainMenuState mainState = tsc.GetComponent<TitleMainMenuState>();
+            if (mainState != null) mainState.StopAllCoroutines();
+            CharacterSelectState charState = tsc.GetComponent<CharacterSelectState>();
+            if (charState != null) charState.StopAllCoroutines();
+            ModeSelectState modeState = tsc.GetComponent<ModeSelectState>();
+            if (modeState != null) modeState.StopAllCoroutines();
+
+            // 显式收起所有原版标题层（原版面板靠 UITweener 淡出；注入物已上面直接 SetActive(false)）
+            if (tsc.mainMenu != null) tsc.mainMenu.Hide();
+            if (tsc.logoPanel != null) tsc.logoPanel.Hide();
+            if (tsc.leavesPanel != null) tsc.leavesPanel.Hide();
+            if (tsc.emberpathPanel != null) tsc.emberpathPanel.Hide();
+            if (tsc.modeSelectPanel != null) tsc.modeSelectPanel.Hide();
+            if (tsc.mapSelectPanel != null) tsc.mapSelectPanel.Hide();
+            if (tsc.characterMenu != null) tsc.characterMenu.Hide();
+            if (tsc.runeMenuPanel != null) tsc.runeMenuPanel.Hide();
+            if (tsc.screenCover != null) tsc.screenCover.enabled = false;
+            if (tsc.selectPanel != null) tsc.selectPanel.Show();
+            if (!(tsc.CurrentState is GunSelectState))
+            {
+                try
+                {
+                    tsc.ChangeState<GunSelectState>();
+                }
+                catch (Exception ex)
+                {
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 切到选枪界面失败: " + ex.Message);
+                }
+            }
+            else if (tsc.gunMenu != null)
+            {
+                // 已经在选枪状态：确保枪菜单可见
+                tsc.gunMenu.Show();
+            }
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 已干净返回选枪界面 state=" + (tsc.CurrentState != null ? tsc.CurrentState.GetType().Name : "null"));
         }
 
         private static Transform FindDeep(Transform root, string name)
@@ -855,6 +991,7 @@ namespace LMaxLanCoop
             _lobbyOpen = false;
             if (_lobbyGo != null) _lobbyGo.SetActive(false);
             _tsc.modeSelectPanel.Hide();
+            SetPage1InjectedVisible(false);
             if (_page3Go != null) _page3Go.SetActive(false);
             if (_page2Go != null)
             {
@@ -922,6 +1059,7 @@ namespace LMaxLanCoop
             if (_page2Go != null) _page2Go.SetActive(false);
             if (_tsc != null && _tsc.modeSelectPanel != null) _tsc.modeSelectPanel.Show();
             SetMultiSelected(false);
+            SetPage1InjectedVisible(true);
         }
 
         // ---------------- 第 3 页：多人地图选择 ----------------
@@ -994,6 +1132,7 @@ namespace LMaxLanCoop
             if (_tsc == null) return;
             if (_page2Go != null) _page2Go.SetActive(false);
             _tsc.modeSelectPanel.Hide();
+            SetPage1InjectedVisible(false);
             if (_lobbyGo != null) _lobbyGo.SetActive(false);
             if (_page3Go != null)
             {
@@ -1072,6 +1211,7 @@ namespace LMaxLanCoop
             if (_page2Go != null) _page2Go.SetActive(false);
             if (_page3Go != null) _page3Go.SetActive(false);
             if (_tsc != null && _tsc.modeSelectPanel != null) _tsc.modeSelectPanel.Hide();
+            SetPage1InjectedVisible(false);
             if (_lobbyGo != null)
             {
                 _lobbyGo.SetActive(true);
@@ -1248,10 +1388,10 @@ namespace LMaxLanCoop
                 }
                 else if (s.Phase == CoopPhase.Idle || s.Phase == CoopPhase.Ended)
                 {
-                    // 房主返回/被主机关闭房间：回到地图选择页
+                    // 房间被关闭/房主退出：不再回到地图选择页，直接干净返回选枪界面
                     _lobbyOpen = false;
                     if (_lobbyGo != null) _lobbyGo.SetActive(false);
-                    ShowPage3();
+                    ReturnToGunSelectScreen(_tsc);
                 }
                 else
                 {
@@ -1600,9 +1740,8 @@ namespace LMaxLanCoop
             if (s == null) return;
             if (s.IsHostInLobby) s.LeaveLobby();
             else if (s.Role == CoopRole.Client) s.LeaveLobbyOrBattle();
-            _lobbyOpen = false;
-            if (_lobbyGo != null) _lobbyGo.SetActive(false);
-            ShowPage3();
+            // 离开房间后返回选枪界面（不是原版主菜单，也不保留第 1 页注入框）
+            ReturnToGunSelectScreen(_tsc);
         }
 
         // ---------------- 改名弹窗 ----------------

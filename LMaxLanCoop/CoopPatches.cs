@@ -287,6 +287,30 @@ namespace LMaxLanCoop
         }
     }
 
+    // 结算界面“退出”按钮：联机结算中退出房间要关闭/离开房间并干净回到选枪界面，
+    // 不能走原版直接切标题主菜单（会落回主菜单且残留模式页注入元素）。
+    [HarmonyPatch(typeof(PlayerDeadState), "OnClickQuit")]
+    internal static class PlayerDeadState_OnClickQuit_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.HandleQuitToTitleClick();
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerSurvivedState), "OnClickQuit")]
+    internal static class PlayerSurvivedState_OnClickQuit_Patch
+    {
+        private static bool Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return true;
+            return !s.HandleQuitToTitleClick();
+        }
+    }
+
     // 敌人索敌改为“最近的存活玩家”：主机本地玩家或任意存活客户端代理体（N 人多目标）。
     // 其余行为逐行对齐原版 AIController.FixedUpdate，只在选 followTransform 时做替换。
     [HarmonyPatch(typeof(AIController), "FixedUpdate")]
