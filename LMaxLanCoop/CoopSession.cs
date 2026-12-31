@@ -23,8 +23,8 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        // 0.6.0（协议 v9）：新增 ShadowStatus(28) / ShadowKnockback(29) / EnemyDeath(30)，快照敌人段追加生命/冻结镜像；0.5.0 为协议 v8
-        public const int ProtocolVersion = 9;
+        // 0.7.0（协议 v10）：ShadowStatus 扩展燃烧/诅咒意图，快照 motionFlags 追加燃烧/诅咒镜像位；0.6.0 为协议 v9
+        public const int ProtocolVersion = 10;
 
         public static CoopSession Instance;
 

@@ -66,7 +66,7 @@
 | `LMaxCodex` | `LMaxCodex.dll` | LMax Codex | `com.lmaxrouter.mtd.codex` | 1.6.0 |
 | `TomeOfGlassNoInstantKill` | `TomeOfGlassNoInstantKill.dll` | Tome of Glass - No Instant Kill | `com.lmaxrouter.mtd.tomeofglass.noinstantkill` | 1.0.1 |
 | `RunesInEndlessMode` | `RunesInEndlessMode.dll` | Runes in Endless Mode | `com.lmaxrouter.mtd.runesinendlessmode` | 1.0.2 |
-| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.3.0 |
+| `SimpleHealthBars` | `SimpleHealthBars.dll` | Simple Health Bars | `com.lmaxrouter.mtd.simplehealthbars` | 1.4.0 |
 | `LMaxLevelBoosts` | `LMaxLevelBoosts.dll` | LMax Level Boosts | `com.lmaxrouter.mtd.levelboosts` | 1.2.0 |
 | `ManualAim` | `ManualAim.dll` | Manual Aim | `com.lmaxrouter.mtd.manualaim` | 1.1.0 |
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
@@ -76,7 +76,7 @@
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
 | `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.1 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
-| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.6.0 |
+| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.7.0 |
 | `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.1.0 |
 
 ## 构建

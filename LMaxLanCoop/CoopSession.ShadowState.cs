@@ -11,17 +11,18 @@ using UnityEngine;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 0.6.0（协议 v9）：影子敌人的“主机权威状态镜像 + 主机→房客事件反馈 + 房客→主机状态意图”（partial）。
+    /// 0.6.0（协议 v9）建立、0.7.0（协议 v10）扩展的影子敌人“主机权威状态镜像 + 主机→房客事件反馈 + 房客→主机状态意图”（partial）。
     /// 设计目标（继续沿用非特判、统一通道的思路）：
-    /// - 主机快照的敌人段追加 HP / maxHP / 最近一次伤害类型 / 冻结标记，房客把影子 Health 镜像成主机的权威值；
+    /// - 主机快照的敌人段用 motionFlags 第 1/2/3 位标记冻结/燃烧/诅咒，房客把影子状态镜像成主机权威值；
     ///   房客本地依赖“敌人当前血量/受伤/死亡”的被动（如 OnHPBelowPercentTrigger、OnKillTrigger、SummonOnEnemyDeath、
-    ///   ReloadRateUpOnKill 等）因此能看到真实的血量变化与命中反馈；
+    ///   ReloadRateUpOnKill 等）因此能看到真实的血量变化与命中反馈；依赖目标冻结/燃烧/诅咒词条的判断也能一致；
     /// - 主机在真实敌人被击杀时（无论是主机自己的武器、状态伤害，还是房客影子伤害通道）通过 EnemyDeath 可靠包广播，
     ///   房客在对应木偶的 Health 上按原版事件顺序补发 onDeath / DamageKill / DeathEvent / TookDamageEvent；
-    /// - 房客本地对影子木偶调用 FreezeSystem.Freeze / Knockback 写入 MoveComponent2D.vector 时，分别转为 ShadowStatus /
-    ///   ShadowKnockback 意图由主机对真实敌人权威施加；主机冻结状态再经快照冻结标记回到木偶动画与 IsFrozen 判断。
-    /// 已知边界：本阶段只同步冻结这一种非 HP 状态；击退依赖本地原版脚本能拿到影子木偶的 MoveComponent2D 并写 vector，
-    /// 若某个模组直接改 Rigidbody 或依赖 OnCollisionEnter2D 的实体碰撞回调，则不在本桥覆盖范围内。
+    /// - 房客本地对影子木偶调用 FreezeSystem.Freeze / BurnSystem.Burn / CurseSystem.Curse 时，转为 ShadowStatus 意图
+    ///   由主机记录或施加到真实敌人；写入 MoveComponent2D.vector 的击退转为 ShadowKnockback 意图，由主机权威推动。
+    /// 已知边界：燃烧/诅咒的伤害计时仍由施加方的原版 BurnSystem/CurseSystem 本地协程驱动并经影子伤害通道送到主机，
+    /// 主机只镜像状态标记供 IsBurning/IsCursed 判断，不重复跑一份伤害；击退依赖本地原版脚本能拿到影子木偶的
+    /// MoveComponent2D 并写 vector，若某个模组直接改 Rigidbody 或依赖 OnCollisionEnter2D 的实体碰撞回调，则不在本桥覆盖范围内。
     /// </summary>
     internal sealed partial class CoopSession
     {
@@ -32,15 +33,24 @@ namespace LMaxLanCoop
         private const byte ShadowDeathKindAutoKillSilent = 3;   // AutoKill(false)：只发 onDeath
         // 客户端 -> 主机 ShadowStatus 包里的状态类型
         private const byte ShadowStatusKindFreeze = 1;
+        private const byte ShadowStatusKindBurn = 2;            // 0.7.0：燃烧状态意图（主机只记录镜像标记，伤害仍走影子伤害通道）
+        private const byte ShadowStatusKindCurse = 3;           // 0.7.0：诅咒状态意图（主机只记录镜像标记，伤害仍走影子伤害通道）
 
         // 主机侧：netId -> 最近伤害类型（供快照 HP 变化时房客侧知道受伤来源）、Health 实例 ID -> netId、已广播死亡防重
         private readonly Dictionary<int, byte> _hostEnemyLastDamageType = new Dictionary<int, byte>();
         private readonly Dictionary<int, int> _hostHealthToEnemyNetId = new Dictionary<int, int>();
         private readonly HashSet<int> _hostBroadcastDeathNetIds = new HashSet<int>();
+        // 0.7.0：主机侧客户端施加的燃烧/诅咒镜像到期时间（Time.time + 剩余持续时间）；不重复跑伤害
+        private readonly Dictionary<int, float> _hostClientBurnUntil = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> _hostClientCurseUntil = new Dictionary<int, float>();
 
-        // 客户端侧：待发送的冻结 / 击退意图（按 netId 合并后按 ShadowDamageSendInterval 节流发送）
+        // 客户端侧：待发送的冻结/燃烧/诅咒/击退意图（按 netId 合并后按 ShadowDamageSendInterval 节流发送）
         private readonly Dictionary<int, float> _pendingShadowFreeze = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> _pendingShadowBurn = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> _pendingShadowCurse = new Dictionary<int, float>();
         private readonly Dictionary<int, Vector2> _pendingShadowKnockback = new Dictionary<int, Vector2>();
+        // 客户端本地已发起冻结的到期时间：用于模仿原版 FreezeSystem 只在“新冻结”时发 InflictFreezeEvent
+        private readonly Dictionary<int, float> _clientShadowFreezeLocalUntil = new Dictionary<int, float>();
         private float _nextShadowControlFlushAt;
 
         // 限流日志与统计
@@ -55,6 +65,8 @@ namespace LMaxLanCoop
         private int _shadowSnapshotLogs;
         private int _shadowDeathMessagesReplayed;
         private int _shadowFreezeMessagesSent;
+        private int _shadowBurnMessagesSent;
+        private int _shadowCurseMessagesSent;
         private int _shadowKnockbackMessagesSent;
 
         // 反射缓存
@@ -63,14 +75,23 @@ namespace LMaxLanCoop
         private static FieldInfo s_freezeTargetTargetField;
         private static FieldInfo s_freezeTargetDurationField;
         private static bool s_freezeReflectionSearched;
+        // 0.7.0：燃烧时长（baseBurnDuration 私有字段）与诅咒目标列表（_cursedTargets 私有字段）反射缓存
+        private static FieldInfo s_burnSystemBaseDurationField;
+        private static FieldInfo s_curseSystemCursedTargetsField;
+        private static bool s_statusReflectionSearched;
 
         private void ResetShadowStateRuntime()
         {
             _hostEnemyLastDamageType.Clear();
             _hostHealthToEnemyNetId.Clear();
             _hostBroadcastDeathNetIds.Clear();
+            _hostClientBurnUntil.Clear();
+            _hostClientCurseUntil.Clear();
             _pendingShadowFreeze.Clear();
+            _pendingShadowBurn.Clear();
+            _pendingShadowCurse.Clear();
             _pendingShadowKnockback.Clear();
+            _clientShadowFreezeLocalUntil.Clear();
             _nextShadowControlFlushAt = 0f;
             _shadowStateInitLogs = 0;
             _shadowDeathReplayLogs = 0;
@@ -83,6 +104,8 @@ namespace LMaxLanCoop
             _shadowSnapshotLogs = 0;
             _shadowDeathMessagesReplayed = 0;
             _shadowFreezeMessagesSent = 0;
+            _shadowBurnMessagesSent = 0;
+            _shadowCurseMessagesSent = 0;
             _shadowKnockbackMessagesSent = 0;
         }
 
@@ -183,6 +206,9 @@ namespace LMaxLanCoop
             if (_role != CoopRole.Host || _phase != CoopPhase.Active || netId <= 0) return;
             // 同一只敌人的同一次死亡只广播一次（原生 Postfix 与影子显式调用可能同时触发；池化复活后由快照活体清除）
             if (!_hostBroadcastDeathNetIds.Add(netId)) return;
+            // 0.7.0：死亡时清掉客户端施加的燃烧/诅咒镜像，避免池化复用同一 netId 时旧状态粘到新敌人身上
+            _hostClientBurnUntil.Remove(netId);
+            _hostClientCurseUntil.Remove(netId);
             try
             {
                 using (MemoryStream ms = new MemoryStream(10))
@@ -211,10 +237,13 @@ namespace LMaxLanCoop
 
         // 快照敌人循环读完 motionFlags 后追加读出的 HP/maxHP/最近伤害类型，在客户端影子 Health 上镜像。
         // 首次绑定静默写值；后续快照按 HP 差值补发 TookDamage/onHurt/onHeal/onHealthChange；HP 跌到 0 用普通死亡事件兜底。
-        private void ApplyShadowEnemySnapshot(NetPuppet puppet, int hp, int maxHp, byte lastDamageType, bool frozen)
+        // 0.7.0：motionFlags 的燃烧/诅咒位一并写入木偶，供客户端 BurnSystem.IsBurning / CurseSystem.IsCursed 前缀合并判断。
+        private void ApplyShadowEnemySnapshot(NetPuppet puppet, int hp, int maxHp, byte lastDamageType, bool frozen, bool burning, bool cursed)
         {
             if (puppet == null) return;
             puppet.ShadowFrozen = frozen;
+            puppet.ShadowBurningFromHost = burning;
+            puppet.ShadowCursedFromHost = cursed;
             puppet.SetFrozen(frozen);
             if (puppet.ShadowHealth == null)
             {
@@ -235,7 +264,7 @@ namespace LMaxLanCoop
                 {
                     _shadowStateInitLogs++;
                     LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] client shadow health init netId=" + puppet.EnemyNetId
-                        + " hp=" + hp + "/" + maxHp + " frozen=" + frozen);
+                        + " hp=" + hp + "/" + maxHp + " frozen=" + frozen + " burn=" + burning + " cursed=" + cursed);
                 }
                 return;
             }
@@ -413,7 +442,98 @@ namespace LMaxLanCoop
             return p;
         }
 
+        // 被 Harmony BurnSystem.Burn Postfix 调用：房客本地 BurnSystem 已给影子木偶挂上燃烧并启动本地计时/燃烧特效，
+        // 这里只把“燃烧持续到何时”的意图发给主机，让主机真实敌人的 IsBurning 判断（如 ExplosionOnBurningThunder、
+        // SpreadStatusRune、第三方模组状态读取）与房客一致；伤害本身仍由本地协程经影子伤害通道权威结算，不重复扣血。
+        internal void OnClientShadowBurnInflicted(BurnSystem bs, GameObject target)
+        {
+            if (_role != CoopRole.Client || _phase != CoopPhase.Active) return;
+            int netId;
+            NetPuppet puppet = GetLiveClientEnemyPuppetFromObject(target, out netId);
+            if (puppet == null || puppet.ShadowKnownHp == 0 || puppet.ShadowDeathNotified) return;
+            float duration = ComputeClientBurnDuration(bs);
+            float existing;
+            if (_pendingShadowBurn.TryGetValue(netId, out existing)) duration = Mathf.Max(existing, duration);
+            _pendingShadowBurn[netId] = duration;
+            if (_shadowStatusSentLogs < 12)
+            {
+                _shadowStatusSentLogs++;
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] intercept Burn netId=" + netId + " duration=" + duration.ToString("F2"));
+            }
+        }
+
+        // 被 Harmony CurseSystem.Curse Postfix 调用：仅在本地原版确实新增了一次诅咒时同步（wasCursedBefore=false 且调用后
+        // 仍在 _cursedTargets 中）。诅咒伤害仍由房客本地 CurseSystem 的延时结算走影子伤害通道，主机只镜像状态标记。
+        internal void OnClientShadowCurseInflicted(CurseSystem cs, GameObject target, bool wasCursedBefore)
+        {
+            if (_role != CoopRole.Client || _phase != CoopPhase.Active) return;
+            if (wasCursedBefore) return;
+            int netId;
+            NetPuppet puppet = GetLiveClientEnemyPuppetFromObject(target, out netId);
+            if (puppet == null || puppet.ShadowKnownHp == 0 || puppet.ShadowDeathNotified) return;
+            if (!IsClientCurseTargetLocal(cs, target)) return;
+            float duration = cs != null && !float.IsNaN(cs.duration) && !float.IsInfinity(cs.duration)
+                ? Mathf.Clamp(cs.duration, 0.05f, 30f) : 0.7f;
+            float existing;
+            if (_pendingShadowCurse.TryGetValue(netId, out existing)) duration = Mathf.Max(existing, duration);
+            _pendingShadowCurse[netId] = duration;
+            if (_shadowStatusSentLogs < 12)
+            {
+                _shadowStatusSentLogs++;
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] intercept Curse netId=" + netId + " duration=" + duration.ToString("F2"));
+            }
+        }
+
+        // 读取本地 CurseSystem 的私有 _cursedTargets 判断目标是否已处于本地诅咒中（绕过 Harmony 的 IsCursed 前缀，
+        // 避免把主机镜像的诅咒误当成“本地已诅咒”而漏发状态意图）。
+        internal bool IsClientCurseTargetLocal(CurseSystem cs, GameObject target)
+        {
+            if (cs == null || target == null) return false;
+            Health h = target.GetComponent<Health>();
+            if (h == null) return false;
+            EnsureStatusReflection();
+            try
+            {
+                if (s_curseSystemCursedTargetsField == null) return false;
+                IList list = s_curseSystemCursedTargetsField.GetValue(cs) as IList;
+                if (list == null) return false;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (object.ReferenceEquals(list[i], h)) return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogShadowStateError("IsClientCurseTargetLocal", ex);
+            }
+            return false;
+        }
+
+        // 计算本次燃烧在客户端本地 BurnSystem 中的持续时间（与其 burnDuration 私有属性公式一致：倍率修正 base 后 +0.1）
+        private float ComputeClientBurnDuration(BurnSystem bs)
+        {
+            EnsureStatusReflection();
+            float baseDuration = 4f;
+            if (bs != null && s_burnSystemBaseDurationField != null)
+            {
+                try { baseDuration = Convert.ToSingle(s_burnSystemBaseDurationField.GetValue(bs)); }
+                catch { }
+            }
+            float num = baseDuration;
+            if (bs != null && bs.burnDurationMultiplier != null)
+            {
+                try { num = bs.burnDurationMultiplier.Modify(baseDuration); }
+                catch { num = baseDuration; }
+            }
+            num += 0.1f;
+            if (float.IsNaN(num) || float.IsInfinity(num)) num = baseDuration + 0.1f;
+            return Mathf.Clamp(num, 0.05f, 60f);
+        }
+
         // 被 Harmony FreezeSystem.Freeze Prefix 调用：返回 true 表示已接管（跳过客户端本地冻结协程）。
+        // 0.7.0：模仿原版“只在首次冻结时 PostNotification(InflictFreezeEvent)”，补发房客本地监听者
+        // （BurnOnFreeze / DamageOnFreeze / OnFreezeTrigger / ElementalShieldRune / ElementalBarrageRune 等），
+        // 之前 0.6.0 直接跳过原方法导致这些词条在房客冻结影子木偶时不会触发。
         internal bool TryInterceptClientShadowFreeze(GameObject target)
         {
             if (_role != CoopRole.Client || _phase != CoopPhase.Active) return false;
@@ -422,15 +542,88 @@ namespace LMaxLanCoop
             if (puppet == null) return false;
             if (puppet.ShadowKnownHp == 0 || puppet.ShadowDeathNotified) return true;
             float duration = ComputeClientFreezeDuration(target);
+            float now = Time.time;
+            float localUntil;
+            bool firstLocalFreeze = !_clientShadowFreezeLocalUntil.TryGetValue(netId, out localUntil) || now >= localUntil;
+            _clientShadowFreezeLocalUntil[netId] = Mathf.Max(firstLocalFreeze ? 0f : localUntil, now + duration);
             float existing;
             if (_pendingShadowFreeze.TryGetValue(netId, out existing)) duration = Mathf.Max(existing, duration);
             _pendingShadowFreeze[netId] = duration;
-            if (_shadowStatusSentLogs < 8)
+            if (_shadowStatusSentLogs < 12)
             {
                 _shadowStatusSentLogs++;
-                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] intercept Freeze netId=" + netId + " duration=" + duration.ToString("F2"));
+                LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] intercept Freeze netId=" + netId + " duration=" + duration.ToString("F2")
+                    + " firstLocal=" + firstLocalFreeze);
+            }
+            if (firstLocalFreeze)
+            {
+                try
+                {
+                    FreezeSystem fs = FreezeSystem.SharedInstance;
+                    if (fs != null) fs.PostNotification(FreezeSystem.InflictFreezeEvent, target);
+                }
+                catch (Exception ex)
+                {
+                    LogShadowStateError("client freeze inflict notification", ex);
+                }
             }
             return true;
+        }
+
+        // 0.7.0：把“主机侧（真实状态或客户端镜像）是否燃烧/诅咒”与客户端本地状态合并查询。
+        // 返回 true 表示前缀应当直接给出 true 并跳过原方法；返回 false 表示交回原版方法继续查本地列表。
+        internal bool TryGetMirroredBurning(GameObject target)
+        {
+            return TryGetMirroredStatus(target, _hostClientBurnUntil, isBurn: true);
+        }
+
+        internal bool TryGetMirroredCursed(GameObject target)
+        {
+            return TryGetMirroredStatus(target, _hostClientCurseUntil, isBurn: false);
+        }
+
+        private bool TryGetMirroredStatus(GameObject target, Dictionary<int, float> hostMap, bool isBurn)
+        {
+            if (target == null) return false;
+            if (_role == CoopRole.Host && _phase == CoopPhase.Active)
+            {
+                return CheckHostMirroredStatus(target, hostMap);
+            }
+            if (_role == CoopRole.Client && _phase == CoopPhase.Active)
+            {
+                int netId;
+                NetPuppet puppet = GetLiveClientEnemyPuppetFromObject(target, out netId);
+                if (puppet == null) return false;
+                return isBurn ? puppet.ShadowBurningFromHost : puppet.ShadowCursedFromHost;
+            }
+            return false;
+        }
+
+        // 主机侧查询某真实敌人是否有客户端镜像的燃烧/诅咒且未过期；过期条目顺手清掉。
+        private bool CheckHostMirroredStatus(GameObject target, Dictionary<int, float> map)
+        {
+            if (map == null || map.Count == 0) return false;
+            int netId;
+            if (!TryGetHostEnemyNetIdByObject(target, out netId)) return false;
+            float until;
+            if (!map.TryGetValue(netId, out until)) return false;
+            if (Time.time < until) return true;
+            map.Remove(netId);
+            return false;
+        }
+
+        // 主机侧 GameObject -> 敌方 netId：依次尝试 Health 实例表、敌人根对象实例表、向上找 AIComponent。
+        private bool TryGetHostEnemyNetIdByObject(GameObject go, out int netId)
+        {
+            netId = 0;
+            if (go == null) return false;
+            Health h = go.GetComponent<Health>();
+            if (h != null && _hostHealthToEnemyNetId.TryGetValue(h.GetInstanceID(), out netId) && netId > 0) return true;
+            if (_enemyNetIds.TryGetValue(go.GetInstanceID(), out netId) && netId > 0) return true;
+            AIComponent ai = go.GetComponentInParent<AIComponent>();
+            if (ai != null && _enemyNetIds.TryGetValue(ai.gameObject.GetInstanceID(), out netId) && netId > 0) return true;
+            netId = 0;
+            return false;
         }
 
         // 被 Harmony FreezeSystem.IsFrozen Prefix 调用：影子木偶直接返回主机快照镜像的冻结状态，避免本地误判。
@@ -466,38 +659,18 @@ namespace LMaxLanCoop
             }
         }
 
-        // 按配置节流把客户端累积的冻结/击退意图发给主机（与 ShadowDamage 共用 ShadowDamageSendInterval）。
+        // 按配置节流把客户端累积的冻结/燃烧/诅咒/击退意图发给主机（与 ShadowDamage 共用 ShadowDamageSendInterval）。
         private void UpdateClientShadowState(float now)
         {
             if (_role != CoopRole.Client || _phase != CoopPhase.Active) return;
-            if (_pendingShadowFreeze.Count == 0 && _pendingShadowKnockback.Count == 0) return;
+            if (_pendingShadowFreeze.Count == 0 && _pendingShadowBurn.Count == 0 && _pendingShadowCurse.Count == 0
+                && _pendingShadowKnockback.Count == 0) return;
             if (now < _nextShadowControlFlushAt) return;
             _nextShadowControlFlushAt = now + Mathf.Max(0.01f, LanCoopPlugin.ShadowDamageSendInterval);
 
-            if (_pendingShadowFreeze.Count > 0)
-            {
-                List<KeyValuePair<int, float>> batch = new List<KeyValuePair<int, float>>(_pendingShadowFreeze);
-                _pendingShadowFreeze.Clear();
-                for (int i = 0; i < batch.Count; i++)
-                {
-                    try
-                    {
-                        using (MemoryStream ms = new MemoryStream(9))
-                        using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
-                        {
-                            w.Write(ShadowStatusKindFreeze);
-                            w.Write(batch[i].Key);
-                            w.Write(Mathf.Clamp(batch[i].Value, 0.05f, 30f));
-                            SendToHostReliable(MsgType.ShadowStatus, ms.ToArray());
-                            _shadowFreezeMessagesSent++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        LogShadowStateError("send ShadowStatus", ex);
-                    }
-                }
-            }
+            SendShadowStatusBatch(_pendingShadowFreeze, ShadowStatusKindFreeze, "send ShadowStatus Freeze");
+            SendShadowStatusBatch(_pendingShadowBurn, ShadowStatusKindBurn, "send ShadowStatus Burn");
+            SendShadowStatusBatch(_pendingShadowCurse, ShadowStatusKindCurse, "send ShadowStatus Curse");
 
             if (_pendingShadowKnockback.Count > 0)
             {
@@ -522,6 +695,36 @@ namespace LMaxLanCoop
                     {
                         LogShadowStateError("send ShadowKnockback", ex);
                     }
+                }
+            }
+        }
+
+        // 0.7.0：把待发状态意图字典按 ShadowStatus(kind, netId, duration) 批量发送；冻结上限 30s，燃烧/诅咒 60s 内。
+        private void SendShadowStatusBatch(Dictionary<int, float> pending, byte kind, string where)
+        {
+            if (pending == null || pending.Count == 0) return;
+            List<KeyValuePair<int, float>> batch = new List<KeyValuePair<int, float>>(pending);
+            pending.Clear();
+            float maxDuration = kind == ShadowStatusKindFreeze ? 30f : 60f;
+            for (int i = 0; i < batch.Count; i++)
+            {
+                try
+                {
+                    using (MemoryStream ms = new MemoryStream(9))
+                    using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
+                    {
+                        w.Write(kind);
+                        w.Write(batch[i].Key);
+                        w.Write(Mathf.Clamp(batch[i].Value, 0.05f, maxDuration));
+                        SendToHostReliable(MsgType.ShadowStatus, ms.ToArray());
+                        if (kind == ShadowStatusKindFreeze) _shadowFreezeMessagesSent++;
+                        else if (kind == ShadowStatusKindBurn) _shadowBurnMessagesSent++;
+                        else if (kind == ShadowStatusKindCurse) _shadowCurseMessagesSent++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogShadowStateError(where, ex);
                 }
             }
         }
@@ -569,7 +772,8 @@ namespace LMaxLanCoop
             return h != null && h.HP > 0;
         }
 
-        // 主机处理客户端 ShadowStatus（当前仅冻结）：用主机 FreezeSystem 对真实敌人施加冻结，并把持续时间改成客户端请求值
+        // 主机处理客户端 ShadowStatus：冻结用主机 FreezeSystem 权威施加并校正时长；燃烧/诅咒只记录镜像到期时间，
+        // 供主机侧 IsBurning/IsCursed（含第三方模组和原版词条判断）一致，伤害仍由施加方本地协程走影子伤害通道。
         private void HandleShadowStatus(byte[] payload, IPEndPoint from)
         {
             LobbyMember m;
@@ -583,22 +787,52 @@ namespace LMaxLanCoop
                     byte statusKind = r.ReadByte();
                     int netId = r.ReadInt32();
                     float duration = r.ReadSingle();
-                    if (statusKind != ShadowStatusKindFreeze) return;
+                    if (statusKind != ShadowStatusKindFreeze && statusKind != ShadowStatusKindBurn && statusKind != ShadowStatusKindCurse) return;
                     AIComponent ai;
                     Health h;
                     if (!TryFindLiveHostEnemy(netId, out ai, out h)) return;
-                    FreezeSystem fs = FreezeSystem.SharedInstance;
-                    if (fs == null) return;
-                    bool wasFrozen = false;
-                    try { wasFrozen = fs.IsFrozen(ai.gameObject); } catch { }
-                    fs.Freeze(ai.gameObject);
-                    // 新冻结直接用客户端时长；已冻结则保留更长的一方（与 Freeze 只延长不缩短的语义一致）
-                    TrySetHostFreezeDuration(ai.gameObject, Mathf.Clamp(duration, 0.05f, 30f), wasFrozen);
-                    if (_shadowStatusAppliedLogs < 10)
+                    string fromName = m != null ? m.Name : "?";
+                    if (statusKind == ShadowStatusKindFreeze)
                     {
-                        _shadowStatusAppliedLogs++;
-                        LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] host applied Freeze from=" + (m != null ? m.Name : "?")
-                            + " netId=" + netId + " duration=" + duration.ToString("F2") + " wasFrozen=" + wasFrozen);
+                        FreezeSystem fs = FreezeSystem.SharedInstance;
+                        if (fs == null) return;
+                        bool wasFrozen = false;
+                        try { wasFrozen = fs.IsFrozen(ai.gameObject); } catch { }
+                        fs.Freeze(ai.gameObject);
+                        // 新冻结直接用客户端时长；已冻结则保留更长的一方（与 Freeze 只延长不缩短的语义一致）
+                        TrySetHostFreezeDuration(ai.gameObject, Mathf.Clamp(duration, 0.05f, 30f), wasFrozen);
+                        if (_shadowStatusAppliedLogs < 20)
+                        {
+                            _shadowStatusAppliedLogs++;
+                            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] host applied Freeze from=" + fromName
+                                + " netId=" + netId + " duration=" + duration.ToString("F2") + " wasFrozen=" + wasFrozen);
+                        }
+                    }
+                    else if (statusKind == ShadowStatusKindBurn)
+                    {
+                        float until = Time.time + Mathf.Clamp(duration, 0.05f, 60f);
+                        float oldUntil;
+                        if (_hostClientBurnUntil.TryGetValue(netId, out oldUntil) && oldUntil > until) until = oldUntil;
+                        _hostClientBurnUntil[netId] = until;
+                        if (_shadowStatusAppliedLogs < 20)
+                        {
+                            _shadowStatusAppliedLogs++;
+                            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] host applied Burn from=" + fromName
+                                + " netId=" + netId + " duration=" + duration.ToString("F2"));
+                        }
+                    }
+                    else if (statusKind == ShadowStatusKindCurse)
+                    {
+                        float until = Time.time + Mathf.Clamp(duration, 0.05f, 60f);
+                        float oldUntil;
+                        if (_hostClientCurseUntil.TryGetValue(netId, out oldUntil) && oldUntil > until) until = oldUntil;
+                        _hostClientCurseUntil[netId] = until;
+                        if (_shadowStatusAppliedLogs < 20)
+                        {
+                            _shadowStatusAppliedLogs++;
+                            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][ShadowState] host applied Curse from=" + fromName
+                                + " netId=" + netId + " duration=" + duration.ToString("F2"));
+                        }
                     }
                 }
             }
@@ -652,6 +886,15 @@ namespace LMaxLanCoop
             s_freezeReflectionSearched = true;
             s_freezeSystemDurationField = typeof(FreezeSystem).GetField("freezeDuration", BindingFlags.Instance | BindingFlags.NonPublic);
             s_freezesTargetsField = typeof(FreezeSystem).GetField("_currentTargets", BindingFlags.Instance | BindingFlags.NonPublic);
+        }
+
+        // 0.7.0：缓存 BurnSystem.baseBurnDuration 与 CurseSystem._cursedTargets（均为原版私有成员）
+        private void EnsureStatusReflection()
+        {
+            if (s_statusReflectionSearched) return;
+            s_statusReflectionSearched = true;
+            s_burnSystemBaseDurationField = typeof(BurnSystem).GetField("baseBurnDuration", BindingFlags.Instance | BindingFlags.NonPublic);
+            s_curseSystemCursedTargetsField = typeof(CurseSystem).GetField("_cursedTargets", BindingFlags.Instance | BindingFlags.NonPublic);
         }
 
         // 在主机 FreezeSystem.Freeze 刚把 FreezeTarget 加入列表后，用反射校正该目标的剩余冻结时间。

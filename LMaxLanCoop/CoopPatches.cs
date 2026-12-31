@@ -755,6 +755,72 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.7.0：房客端 BurnSystem.Burn 对影子木偶施加燃烧后，同步燃烧持续时间意图给主机；
+    // 本地原版燃烧协程/特效/伤害不变（伤害仍走影子伤害通道）。
+    [HarmonyPatch(typeof(BurnSystem), nameof(BurnSystem.Burn))]
+    internal static class BurnSystem_Burn_Shadow_Patch
+    {
+        private static void Postfix(BurnSystem __instance, GameObject target)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null) s.OnClientShadowBurnInflicted(__instance, target);
+        }
+    }
+
+    // 0.7.0：房客端 CurseSystem.Curse 仅在本地真正新增诅咒时同步状态意图给主机；
+    // Prefix 记录调用前本地 _cursedTargets 是否已包含该目标，Postfix 交给会话判断调用后是否新增成功。
+    [HarmonyPatch(typeof(CurseSystem), nameof(CurseSystem.Curse))]
+    internal static class CurseSystem_Curse_Shadow_Patch
+    {
+        private static void Prefix(CurseSystem __instance, GameObject target, out bool __state)
+        {
+            __state = false;
+            CoopSession s = CoopSession.Instance;
+            if (s != null) __state = s.IsClientCurseTargetLocal(__instance, target);
+        }
+
+        private static void Postfix(CurseSystem __instance, GameObject target, bool __state)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null) s.OnClientShadowCurseInflicted(__instance, target, __state);
+        }
+    }
+
+    // 0.7.0：房客端 BurnSystem.IsBurning 合并“主机快照镜像的燃烧位 + 本地燃烧列表”；
+    // 主机端同时用同一前缀合并“客户端镜像的燃烧状态 + 主机真实 BurnSystem 状态”。
+    // 前缀只在镜像为真时直接返回 true（跳过原方法）；为假时交回原方法继续查本地真实状态。
+    [HarmonyPatch(typeof(BurnSystem), nameof(BurnSystem.IsBurning))]
+    internal static class BurnSystem_IsBurning_Mirror_Patch
+    {
+        private static bool Prefix(GameObject target, ref bool __result)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null && s.TryGetMirroredBurning(target))
+            {
+                __result = true;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    // 0.7.0：房客端 CurseSystem.IsCursed 合并“主机快照镜像的诅咒位 + 本地诅咒列表”；
+    // 主机端合并“客户端镜像的诅咒状态 + 主机真实 CurseSystem 状态”。
+    [HarmonyPatch(typeof(CurseSystem), nameof(CurseSystem.IsCursed))]
+    internal static class CurseSystem_IsCursed_Mirror_Patch
+    {
+        private static bool Prefix(GameObject target, ref bool __result)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null && s.TryGetMirroredCursed(target))
+            {
+                __result = true;
+                return false;
+            }
+            return true;
+        }
+    }
+
     internal static class CoopPatches
     {
         private static Harmony s_harmony;

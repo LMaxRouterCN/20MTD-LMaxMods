@@ -998,8 +998,24 @@ namespace LMaxLanCoop
                         w.Write(stateTime);
                         // 0.4.2 / 协议 v5：速度 + 可外推标志（冻结/特殊蓄力中不外推，避免冲刺/蓄力期间预测错位）
                         // 0.6.0 / 协议 v9：motionFlags bit1 表示主机冻结标记；随后追加 HP / maxHP / 最近伤害类型
+                        // 0.7.0 / 协议 v10：motionFlags bit2=燃烧、bit3=诅咒（主机真实状态与房客状态镜像合并后的查询结果）
                         Vector3 enemyVel = SampleHostVelocity(ai.gameObject, netId, false, motionNow);
-                        byte enemyFlags = (byte)(((!ai.frozen && ai.specialTimer <= 0f) ? 1 : 0) | (ai.frozen ? 2 : 0));
+                        bool hostBurning = false;
+                        bool hostCursed = false;
+                        try
+                        {
+                            BurnSystem hostBurn = BurnSystem.SharedInstance;
+                            if (hostBurn != null) hostBurning = hostBurn.IsBurning(ai.gameObject);
+                        }
+                        catch { }
+                        try
+                        {
+                            CurseSystem hostCurse = CurseSystem.Instance;
+                            if (hostCurse != null) hostCursed = hostCurse.IsCursed(ai.gameObject);
+                        }
+                        catch { }
+                        byte enemyFlags = (byte)(((!ai.frozen && ai.specialTimer <= 0f) ? 1 : 0)
+                            | (ai.frozen ? 2 : 0) | (hostBurning ? 4 : 0) | (hostCursed ? 8 : 0));
                         w.Write(enemyVel.x); w.Write(enemyVel.y);
                         w.Write(enemyFlags);
                         WriteSnapshotEnemyShadowState(w, ai, netId);
@@ -1519,10 +1535,13 @@ namespace LMaxLanCoop
                     float vx = r.ReadSingle(), vy = r.ReadSingle();
                     byte motionFlags = r.ReadByte();
                     // 0.6.0 / 协议 v9：追加读取影子 Health 镜像值与冻结标记（bit1）
+                    // 0.7.0 / 协议 v10：motionFlags bit2=燃烧镜像、bit3=诅咒镜像
                     int shadowHp = r.ReadInt32();
                     int shadowMaxHp = r.ReadInt32();
                     byte shadowLastDamageType = r.ReadByte();
                     bool shadowFrozen = (motionFlags & 2) != 0;
+                    bool shadowBurning = (motionFlags & 4) != 0;
+                    bool shadowCursed = (motionFlags & 8) != 0;
                     Vector3 pos = new Vector3(x, y, 0f);
                     Vector3 vel = new Vector3(vx, vy, 0f);
                     bool allowExtrap = enemyExtrapGlobal && (motionFlags & 1) != 0;
@@ -1543,7 +1562,8 @@ namespace LMaxLanCoop
                     // 0.5.0：绑定主机敌方 netId，影子受击体上的 Health 被本地模组逻辑命中时据此上报伤害意图
                     puppet.EnemyNetId = netId;
                     // 0.6.0：镜像主机敌人的 HP/maxHP/冻结状态，并按 HP 差值补发房客本地受伤/治疗事件
-                    ApplyShadowEnemySnapshot(puppet, shadowHp, shadowMaxHp, shadowLastDamageType, shadowFrozen);
+                    // 0.7.0：一并镜像燃烧/诅咒状态位
+                    ApplyShadowEnemySnapshot(puppet, shadowHp, shadowMaxHp, shadowLastDamageType, shadowFrozen, shadowBurning, shadowCursed);
                 }
                 _staleIds.Clear();
                 foreach (var kv in _enemyPuppets) if (!_seenIds.Contains(kv.Key)) _staleIds.Add(kv.Key);

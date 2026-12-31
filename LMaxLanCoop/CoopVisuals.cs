@@ -637,6 +637,9 @@ namespace LMaxLanCoop
         public int ShadowKnownMaxHp;
         public byte ShadowLastDamageType;
         public bool ShadowFrozen;
+        // 0.7.0：主机真实敌人当前是否处于燃烧/诅咒状态（快照 motionFlags 的 bit2/bit3 镜像，供客户端 IsBurning/IsCursed 合并判断）
+        public bool ShadowBurningFromHost;
+        public bool ShadowCursedFromHost;
         public bool ShadowDeathNotified;
         private Quaternion _targetRot;
         private Vector3 _targetScale;
@@ -740,6 +743,7 @@ namespace LMaxLanCoop
         }
 
         // 0.6.0：池回收时重置影子状态，避免上一只敌人的 HP/冻结/死亡标记泄漏到下一只敌人。
+        // 0.7.0：一并清掉主机燃烧/诅咒镜像标记。
         public void ResetShadowStateForReuse()
         {
             EnemyNetId = 0;
@@ -747,6 +751,8 @@ namespace LMaxLanCoop
             ShadowKnownMaxHp = 0;
             ShadowLastDamageType = 0;
             ShadowFrozen = false;
+            ShadowBurningFromHost = false;
+            ShadowCursedFromHost = false;
             ShadowDeathNotified = false;
             SetFrozen(false);
         }
