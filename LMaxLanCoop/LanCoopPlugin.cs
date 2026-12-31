@@ -20,7 +20,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.4.0";
+        public const string PluginVersion = "0.4.1";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -57,6 +57,10 @@ namespace LMaxLanCoop
         internal static float AutoRetryDelayClient = -1f; // 自动测试：房客单独的结算后重玩延迟
         internal static float AutoLeaveAfter = -1f;   // 自动测试：回到大厅后 N 秒自动点“返回”（验证干净回到选枪界面）
         internal static float AutoQuitAfter = -1f;    // 自动测试：结算界面出现后 N 秒自动点“退出”（验证结算页退出房间回选枪界面）
+        internal static string AutoPlayerName = null; // 自动测试/调试：启动时指定本地玩家名（双开同机共享 PlayerPrefs 时仍能验证不同名字）
+        internal static float AutoReplayAfter = -1f;  // 自动测试：房主回到大厅后 N 秒自动再开一局（验证第二局客户端画面/特效）
+        internal static string AutoRenameHost = null;   // 自动测试：房主进大厅凑齐 2 人后模拟改名（验证改名后的战斗名牌）
+        internal static string AutoRenameClient = null; // 自动测试：房客进入大厅后模拟改名
 
         private float _nextGunCatalogScanAt;
 
@@ -185,12 +189,30 @@ namespace LMaxLanCoop
                 {
                     if (float.TryParse(a.Substring("--lmaxmp-autotest-quit-after=".Length), out float qa)) AutoQuitAfter = Mathf.Clamp(qa, 0f, 600f);
                 }
+                else if (a.StartsWith("--lmaxmp-name=", StringComparison.OrdinalIgnoreCase))
+                {
+                    AutoPlayerName = a.Substring("--lmaxmp-name=".Length).Trim();
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-replay-after=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (float.TryParse(a.Substring("--lmaxmp-autotest-replay-after=".Length), out float rp)) AutoReplayAfter = Mathf.Clamp(rp, 0f, 600f);
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-rename-host=", StringComparison.OrdinalIgnoreCase))
+                {
+                    AutoRenameHost = a.Substring("--lmaxmp-autotest-rename-host=".Length).Trim();
+                }
+                else if (a.StartsWith("--lmaxmp-autotest-rename-client=", StringComparison.OrdinalIgnoreCase))
+                {
+                    AutoRenameClient = a.Substring("--lmaxmp-autotest-rename-client=".Length).Trim();
+                }
             }
 
             CoopPatches.Apply();
             CoopSession session = CoopSession.Ensure();
             session.Configure(ConfiguredPort, ConfiguredIp);
             session.ConfigureDiscovery(DiscoveryPort);
+            // 命令行指定玩家名时在进入大厅前写入内存名（PlayerPrefs 同机双开共享，不能只依赖磁盘值）
+            if (!string.IsNullOrEmpty(AutoPlayerName)) session.SetLocalName(AutoPlayerName);
             // 共享镜头已在 0.4.0 停用：不再挂 CoopSharedCamera，摄像机完全由各自本地玩家控制。
 
             GameObject uiGo = new GameObject("LMaxLanCoopUi");
@@ -271,11 +293,11 @@ namespace LMaxLanCoop
                 _labelStyle = new GUIStyle(GUI.skin.label)
                 {
                     font = _font,
-                    fontSize = 14,
+                    fontSize = 13,
                     richText = true,
                     wordWrap = true,
                     alignment = TextAnchor.UpperLeft,
-                    padding = new RectOffset(10, 10, 8, 8),
+                    padding = new RectOffset(10, 10, 6, 6),
                 };
                 _labelStyle.normal.textColor = new Color(0.85f, 0.97f, 0.85f, 1f);
             }
@@ -360,7 +382,8 @@ namespace LMaxLanCoop
                 if (fill > 0f) GUI.DrawTexture(new Rect(x, y, barW * fill, barH), _barFillTex);
                 if (b.IsLocal)
                 {
-                    GUI.Label(new Rect(x, y - 24f, barW, 24f), "救援中 " + Mathf.RoundToInt(fill * 100f) + "%", _centerStyle);
+                    // 0.4.1：把“救援中 X%”再往上抬一点，和救援条留出间距，避免压在 HUD/提示文字上
+                    GUI.Label(new Rect(x, y - 46f, barW, 24f), "救援中 " + Mathf.RoundToInt(fill * 100f) + "%", _centerStyle);
                 }
                 else
                 {
@@ -394,9 +417,13 @@ namespace LMaxLanCoop
 
             if (!LanCoopPlugin.ShowHud) return;
 
-            // 3. 左上状态面板
-            GUILayout.BeginArea(new Rect(12f, 12f, 520f, 300f));
-            GUILayout.Box("", _boxStyle, GUILayout.Width(520f), GUILayout.ExpandHeight(true));
+            // 3. 状态面板：0.4.1 修复原 GUILayout.Box(ExpandHeight=true) 抢占整块 300px 高度导致的左上角大黑块；
+            // 改成仅包住文字内容的紧凑半透明面板，并挪到左下角，不再遮住左上角的心/弹药等原版 HUD。
+            const float panelW = 340f;
+            const float panelH = 196f;
+            Rect panelRect = new Rect(12f, Mathf.Max(12f, Screen.height - panelH - 32f), panelW, panelH);
+            GUI.Box(panelRect, GUIContent.none, _boxStyle);
+            GUILayout.BeginArea(panelRect);
             GUILayout.BeginVertical(_labelStyle);
             GUILayout.Label("<b>LMax联机 v" + LanCoopPlugin.PluginVersion + "</b>  角色=" + s.Role + " 阶段=" + s.Phase);
             GUILayout.Label("状态: " + (s.StatusText ?? ""));
@@ -523,8 +550,15 @@ namespace LMaxLanCoop
             float nextLog = 0f;
             float bothReadyAt = 0f;
             bool openedRename = false;
+            bool renamedForTest = false;
             while (s.IsHostInLobby && Time.unscaledTime < timeout)
             {
+                if (!renamedForTest && s.ConnectedLobbyPlayerCount >= 2 && !string.IsNullOrEmpty(LanCoopPlugin.AutoRenameHost))
+                {
+                    renamedForTest = true;
+                    s.SetLocalName(LanCoopPlugin.AutoRenameHost);
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] host simulated rename -> " + s.LocalName);
+                }
                 if (Time.unscaledTime >= nextLog)
                 {
                     nextLog = Time.unscaledTime + 2f;
@@ -629,8 +663,41 @@ namespace LMaxLanCoop
             if (s.IsClientInLobby)
             {
                 s.SetLocalReady(true);
+                if (!string.IsNullOrEmpty(LanCoopPlugin.AutoRenameClient))
+                {
+                    s.SetLocalName(LanCoopPlugin.AutoRenameClient);
+                    LanCoopPlugin.Log.LogInfo("[AutoTest] client simulated rename -> " + s.LocalName);
+                }
             }
             yield return MonitorBattle(s);
+        }
+
+        private bool _poolsDumped;
+
+        // 自动测试诊断：把当前对象池里每个 tag 的模板名、脚本组件与池大小打到日志，便于精确区分特效/玩法对象。
+        private void DumpPoolTagsOnce()
+        {
+            if (_poolsDumped) return;
+            _poolsDumped = true;
+            ObjectPooler op = ObjectPooler.SharedInstance;
+            if (op == null || op.itemDictionary == null) return;
+            foreach (var kv in op.itemDictionary)
+            {
+                ObjectPoolItem item = kv.Value;
+                if (item == null || item.objectToPool == null) continue;
+                string comps = "";
+                MonoBehaviour[] ms = item.objectToPool.GetComponentsInChildren<MonoBehaviour>(true);
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (ms[i] == null) continue;
+                    if (comps.Length > 0) comps += ",";
+                    comps += ms[i].GetType().Name;
+                }
+                if (comps.Length > 240) comps = comps.Substring(0, 240) + "...";
+                int poolCount = 0;
+                if (op.pooledObjectsDictionary != null && op.pooledObjectsDictionary.TryGetValue(kv.Key, out List<GameObject> pooled) && pooled != null) poolCount = pooled.Count;
+                LanCoopPlugin.Log.LogInfo("[AutoTest][Pool] tag=" + kv.Key + " prefab=" + item.objectToPool.name + " pool=" + poolCount + " comps=" + comps);
+            }
         }
 
         private IEnumerator MonitorBattle(CoopSession s)
@@ -639,14 +706,17 @@ namespace LMaxLanCoop
             float battleStartAt = -1f;
             float endedAt = -1f;
             float lobbyReturnedAt = -1f;
+            float replayLobbyAt = -1f;
             bool failTriggered = false;
             bool retryTriggered = false;
             bool leaveTriggered = false;
             bool quitTriggered = false;
+            bool replayTriggered = false;
             while (true)
             {
                 // 自动测试：全灭 → 结算 → 点重玩 → 回多人房间
                 if (battleStartAt < 0f && (s.IsHostActive || s.IsClientActive)) battleStartAt = Time.unscaledTime;
+                if (s.IsHostActive) DumpPoolTagsOnce();
                 if (!failTriggered && LanCoopPlugin.AutoFailDelay >= 0f && s.IsHostActive && battleStartAt >= 0f
                     && Time.unscaledTime - battleStartAt >= LanCoopPlugin.AutoFailDelay)
                 {
@@ -688,6 +758,32 @@ namespace LMaxLanCoop
                             LanCoopPlugin.Log.LogInfo("[AutoTest] auto lobby back clicked role=" + s.Role + " phase=" + s.Phase);
                         }
                     }
+                    // 自动测试：房主回到房间后延迟再开一局，验证第二局进入战斗的同步/画面
+                    if (s.Role == CoopRole.Host && !replayTriggered && LanCoopPlugin.AutoReplayAfter >= 0f)
+                    {
+                        if (replayLobbyAt < 0f) replayLobbyAt = Time.unscaledTime;
+                        if (Time.unscaledTime - replayLobbyAt >= LanCoopPlugin.AutoReplayAfter)
+                        {
+                            if (s.CanStartLobby)
+                            {
+                                replayTriggered = true;
+                                bool started = s.StartBattleFromLobby();
+                                LanCoopPlugin.Log.LogInfo("[AutoTest] auto replay StartBattleFromLobby=" + started + " err=" + s.LastError);
+                                lobbyReturnedAt = -1f;
+                                replayLobbyAt = -1f;
+                            }
+                            else
+                            {
+                                // 等所有人准备就绪；保留 replayLobbyAt 让就绪后立即开局
+                                replayLobbyAt = Time.unscaledTime - LanCoopPlugin.AutoReplayAfter;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    lobbyReturnedAt = -1f;
+                    replayLobbyAt = -1f;
                 }
                 if (Time.unscaledTime >= nextLog)
                 {

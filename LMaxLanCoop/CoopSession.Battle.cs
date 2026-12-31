@@ -14,7 +14,7 @@ using UnityEngine.SceneManagement;
 
 namespace LMaxLanCoop
 {
-    // 联机会话核心（0.4.0 / 协议 v3，partial：战斗世界、快照、独立掉落、倒地救援、重连缓存）
+    // 联机会话核心（0.4.1 / 协议 v4，partial：战斗世界、快照、独立掉落、倒地救援、重连缓存）
     internal sealed partial class CoopSession
     {
         private PlayerController _localPlayer;
@@ -151,7 +151,8 @@ namespace LMaxLanCoop
             PlayerHealth ph = _localPlayer.playerHealth;
             _boundSceneHandle = SceneManager.GetActiveScene().handle;
             _phase = CoopPhase.Active;
-            _frameId = 0;
+            // 0.4.1：_frameId 在整个会话内保持单调递增，不能每局重开都归零。
+            // 客户端 NetTransport 用 LastDeliveredSnapshot 去重，归零会导致第二局所有快照都被当成旧帧丢弃（房客画面空白）。
             _runEndedSent = false;
             _clientEndedApplied = false;
             _hostDowned = false;
@@ -179,6 +180,8 @@ namespace LMaxLanCoop
                     if (!string.IsNullOrEmpty(gd.bulletOPTag)) host.GunTag = gd.bulletOPTag;
                 }
                 host.LifeState = CoopLifeState.Alive;
+                // 0.4.1：房主成员名始终以本地内存名为准，进战斗时做一次对齐，避免大厅历史状态造成名牌串名
+                host.Name = _localName;
                 host.Hp = ph.hp;
                 host.MaxHp = ph.maxHP;
                 host.Shp = ph.shp;
@@ -219,7 +222,15 @@ namespace LMaxLanCoop
             _hostShp = ph.shp;
             _statusText = "主机联机中（" + ConnectedLobbyPlayerCount + " 人）";
             UpdateHostAdvertisement();
-            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host battle world ready mode=" + _lobbyModeName + " map=" + _lobbyMapName + " members=" + _members.Count);
+            ResetFxRuntimeForNewBattle();
+            string nameList = "";
+            for (int i = 0; i < _members.Count; i++)
+            {
+                if (_members[i] == null) continue;
+                if (nameList.Length > 0) nameList += ",";
+                nameList += (_members[i].IsHost ? "[主]" : "[客]") + _members[i].Name;
+            }
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] host battle world ready mode=" + _lobbyModeName + " map=" + _lobbyMapName + " members=" + _members.Count + " names=" + nameList);
 
             // 处理在主机加载场景期间就提前到达的 BattleJoin
             for (int i = 0; i < _members.Count; i++)
@@ -839,7 +850,7 @@ namespace LMaxLanCoop
                     _localPlayer.transform.position, GetLocalFacing(), GetLocalAimDir(),
                     _hostDowned ? 0 : ph.hp, ph.maxHP, ph.shp, ph.maxSHP,
                     _hostDowned ? CoopLifeState.Downed : CoopLifeState.Alive, _hostReviveProgress,
-                    host != null ? host.Name : _localName,
+                    string.IsNullOrEmpty(_localName) ? (host != null ? host.Name : "") : _localName,
                     host != null ? host.CharName : "",
                     host != null ? host.GunName : "",
                     hostFiring);

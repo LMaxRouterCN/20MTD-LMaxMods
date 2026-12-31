@@ -16,14 +16,14 @@ using UnityEngine.SceneManagement;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机会话核心（0.4.0 / 协议 v3，partial：大厅、连接、网络分发）。
+    /// 联机会话核心（0.4.1 / 协议 v4，partial：大厅、连接、网络分发）。
     /// 主机：开局加载 Battle 前先进入多人游戏大厅，充当权威世界；可同时服务任意数量客户端。
     /// 客户端：通过局域网发现房间 → 双击加入 → 在大厅等待房主开始 → 进入战斗后本地只保留自己的角色模拟，
     /// 世界、怪物、掉落与其它玩家均由主机快照驱动。
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        public const int ProtocolVersion = 3;
+        public const int ProtocolVersion = 4;
 
         public static CoopSession Instance;
 
@@ -409,7 +409,8 @@ namespace LMaxLanCoop
                 LobbyMember host = FindHostMember();
                 if (local != null && host != null && host.LifeState != CoopLifeState.Offline)
                 {
-                    outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = host.Name, IsLocal = true });
+                    // 0.4.1：房主本地名牌以内存名为准，避免成员对象历史名造成自己显示成房客的名字
+                    outList.Add(new NameTagInfo { WorldPos = local.transform.position, Name = string.IsNullOrEmpty(_localName) ? host.Name : _localName, IsLocal = true });
                 }
                 for (int i = 0; i < _members.Count; i++)
                 {
@@ -1564,6 +1565,8 @@ namespace LMaxLanCoop
                     CacheClientBuildIfNeeded();
                 }
             }
+            // 0.4.1：宿主/房客统一在 Active 每帧检查本地新激活的池化特效并同步
+            UpdateLocalFxWatch(now);
         }
 
         // ---------------- 消息分发 ----------------
@@ -1633,6 +1636,9 @@ namespace LMaxLanCoop
                     break;
                 case MsgType.ReturnToLobbyRequest:
                     if (_role == CoopRole.Host) HandleReturnToLobbyRequest(from);
+                    break;
+                case MsgType.FxEvent:
+                    if (_phase == CoopPhase.Active) HandleFxEvent(payload, from);
                     break;
             }
         }
@@ -1732,6 +1738,12 @@ namespace LMaxLanCoop
             }
             _localPlayer = _localPlayer != null ? _localPlayer : PlayerController.Instance;
             LobbyMember member = FindMemberById(d.PlayerId);
+            // 0.4.1 加固：客户端 PlayerId 偶然撞上房主时，绝不能让 Hello 覆盖房主成员的名字/状态
+            if (member != null && member.IsHost)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 忽略与房主 ID 冲突的 Hello pid=" + d.PlayerId + " from=" + from);
+                return;
+            }
             bool newMember = member == null;
             if (newMember)
             {
@@ -2026,6 +2038,7 @@ namespace LMaxLanCoop
             }
             _localDowned = false;
             _snapLocalOnNextSnapshot = true;
+            ResetFxRuntimeForNewBattle();
             _nextBattleJoinAt = 0f;
             _nextHeartbeatAt = 0f;
             _clientEndedApplied = false;
@@ -2390,7 +2403,7 @@ namespace LMaxLanCoop
             _lastSentTimer = 0f;
             _lastSentTimeLimit = -1f;
             _hostSceneReadyFrames = 0;
-            _frameId = 0;
+            // 0.4.1：结算回大厅不重置 _frameId，保持会话内快照帧号单调递增（否则第二局客户端会丢弃全部快照）
             _nextNetId = 1;
             _enemyNetIds.Clear();
             _bulletNetIds.Clear();

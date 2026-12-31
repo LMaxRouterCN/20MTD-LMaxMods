@@ -1,0 +1,297 @@
+using System.Collections.Generic;
+using flanne;
+using TMPro;
+using UnityEngine;
+
+namespace LMaxLanCoop
+{
+    /// <summary>
+    /// 0.4.1 池化特效回放：把主机/其他玩家触发过的对象池特效，以“纯视觉克隆”的方式在本地重放。
+    /// 只保留渲染相关的动画脚本（SpriteFX / SpriteFXRealtime / WorldTextPopup / TMP 文本），
+    /// 去掉所有伤害、碰撞、物理、音效与业务脚本，避免回放影响本机权威状态或造成回音循环。
+    /// </summary>
+    internal static class CoopFx
+    {
+        private static CoopFxReplayManager _manager;
+
+        public static void Play(string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
+            float life, byte flags, string text, Color32 color)
+        {
+            CoopFxReplayManager mgr = EnsureManager();
+            if (mgr == null) return;
+            mgr.Play(tag, prefabName, position, rotZ, scale, life, flags, text, color);
+        }
+
+        public static void ResetAll()
+        {
+            if (_manager != null) _manager.ResetAll();
+        }
+
+        private static CoopFxReplayManager EnsureManager()
+        {
+            if (_manager != null) return _manager;
+            GameObject go = new GameObject("LMaxLanCoopFxReplay");
+            Object.DontDestroyOnLoad(go);
+            _manager = go.AddComponent<CoopFxReplayManager>();
+            return _manager;
+        }
+    }
+
+    internal sealed class CoopFxReplayManager : MonoBehaviour
+    {
+        private sealed class ActiveFx
+        {
+            public string Tag;
+            public GameObject Go;
+            public float ExpireAt;
+        }
+
+        private Transform _holder;
+        private readonly Dictionary<string, GameObject> _templates = new Dictionary<string, GameObject>();
+        private readonly Dictionary<string, Stack<GameObject>> _pools = new Dictionary<string, Stack<GameObject>>();
+        private readonly List<ActiveFx> _active = new List<ActiveFx>();
+        private readonly HashSet<string> _missingLogged = new HashSet<string>();
+
+        // 可安全在纯视觉回放里保留的脚本类名（其余 MonoBehaviour 包括 TMP_Text 都按白名单处理）
+        private static readonly HashSet<string> s_visualScriptNames = new HashSet<string>
+        {
+            "SpriteFX",
+            "SpriteFXRealtime",
+            "WorldTextPopup",
+        };
+
+        private void Awake()
+        {
+            EnsureHolder();
+        }
+
+        private void EnsureHolder()
+        {
+            if (_holder != null) return;
+            GameObject h = new GameObject("FxReplayHolder");
+            h.transform.SetParent(transform, false);
+            h.SetActive(true);
+            _holder = h.transform;
+        }
+
+        // 进入新一局 Battle 时清空上一局克隆出来的模板与池实例（原场景模板已卸载，不能留着旧引用）
+        public void ResetAll()
+        {
+            for (int i = 0; i < _active.Count; i++)
+            {
+                if (_active[i] != null && _active[i].Go != null) Destroy(_active[i].Go);
+            }
+            _active.Clear();
+            foreach (var kv in _pools)
+            {
+                if (kv.Value == null) continue;
+                foreach (GameObject go in kv.Value)
+                {
+                    if (go != null) Destroy(go);
+                }
+            }
+            _pools.Clear();
+            foreach (var kv in _templates)
+            {
+                if (kv.Value != null) Destroy(kv.Value);
+            }
+            _templates.Clear();
+            _missingLogged.Clear();
+            if (_holder != null) Destroy(_holder.gameObject);
+            _holder = null;
+            EnsureHolder();
+        }
+
+        public void Play(string tag, string prefabName, Vector3 position, float rotZ, Vector2 scale,
+            float life, byte flags, string text, Color32 color)
+        {
+            if (string.IsNullOrEmpty(tag)) return;
+            GameObject go = Acquire(tag, prefabName);
+            if (go == null) return;
+
+            Transform tr = go.transform;
+            tr.position = new Vector3(position.x, position.y, 0f);
+            tr.rotation = Quaternion.Euler(0f, 0f, rotZ);
+            tr.localScale = new Vector3(scale.x, scale.y, 1f);
+
+            if (!string.IsNullOrEmpty(text))
+            {
+                TMP_Text[] tmps = go.GetComponentsInChildren<TMP_Text>(true);
+                for (int i = 0; i < tmps.Length; i++)
+                {
+                    if (tmps[i] == null) continue;
+                    tmps[i].text = text;
+                    tmps[i].color = color;
+                }
+            }
+            if (flags != 0)
+            {
+                bool fx = (flags & 1) != 0;
+                bool fy = (flags & 2) != 0;
+                SpriteRenderer[] srs = go.GetComponentsInChildren<SpriteRenderer>(true);
+                for (int i = 0; i < srs.Length; i++)
+                {
+                    if (srs[i] == null) continue;
+                    srs[i].flipX = fx;
+                    srs[i].flipY = fy;
+                }
+            }
+
+            go.SetActive(true);
+            // 粒子系统统一 Restart 播放，兼容池化克隆被复用时残留的停止状态
+            ParticleSystem[] pss = go.GetComponentsInChildren<ParticleSystem>(true);
+            for (int i = 0; i < pss.Length; i++)
+            {
+                if (pss[i] == null) continue;
+                try { pss[i].Play(true); } catch { }
+            }
+
+            ActiveFx entry = new ActiveFx();
+            entry.Tag = tag;
+            entry.Go = go;
+            entry.ExpireAt = Time.time + Mathf.Clamp(life > 0f ? life : 2f, 0.15f, 10f);
+            _active.Add(entry);
+        }
+
+        private GameObject Acquire(string tag, string prefabName)
+        {
+            EnsureHolder();
+            Stack<GameObject> stack;
+            if (_pools.TryGetValue(tag, out stack) && stack != null)
+            {
+                while (stack.Count > 0)
+                {
+                    GameObject pooled = stack.Pop();
+                    if (pooled != null) return pooled;
+                }
+            }
+            GameObject tpl = GetOrCreateTemplate(tag, prefabName);
+            if (tpl == null) return null;
+            GameObject inst = Instantiate(tpl, _holder, false);
+            inst.name = "FxReplay_" + tag;
+            inst.SetActive(false);
+            return inst;
+        }
+
+        private GameObject GetOrCreateTemplate(string tag, string prefabName)
+        {
+            GameObject cached;
+            if (_templates.TryGetValue(tag, out cached) && cached != null) return cached;
+
+            GameObject src = FindSourceTemplate(tag, prefabName);
+            if (src == null)
+            {
+                if (_missingLogged.Add(tag))
+                    LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop] 特效回放找不到模板 tag=" + tag + " prefab=" + prefabName);
+                return null;
+            }
+
+            GameObject tpl = Instantiate(src, _holder, false);
+            tpl.name = "FxTpl_" + tag;
+            tpl.SetActive(false);
+            StripToVisualOnly(tpl);
+            _templates[tag] = tpl;
+            _pools[tag] = new Stack<GameObject>();
+            return tpl;
+        }
+
+        private GameObject FindSourceTemplate(string tag, string prefabName)
+        {
+            ObjectPooler op = ObjectPooler.SharedInstance;
+            if (op != null && op.itemDictionary != null)
+            {
+                ObjectPoolItem item;
+                if (op.itemDictionary.TryGetValue(tag, out item) && item != null && item.objectToPool != null)
+                    return item.objectToPool;
+            }
+
+            string wantPrefab = NormalizeName(prefabName);
+            string wantTag = NormalizeName(tag);
+            GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                GameObject go = all[i];
+                if (go == null) continue;
+                if (go.name.StartsWith("FxReplay_") || go.name.StartsWith("FxTpl_")) continue;
+                string n = NormalizeName(go.name);
+                if (n != wantPrefab && n != wantTag) continue;
+                bool visual = go.GetComponentInChildren<SpriteRenderer>(true) != null
+                    || go.GetComponentInChildren<ParticleSystem>(true) != null
+                    || go.GetComponentInChildren<TMP_Text>(true) != null;
+                if (!visual) continue;
+                return go;
+            }
+            return null;
+        }
+
+        private static string NormalizeName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            name = name.Trim();
+            int idx = name.IndexOf(" (", System.StringComparison.Ordinal);
+            if (idx > 0) name = name.Substring(0, idx);
+            if (name.EndsWith("(Clone)", System.StringComparison.Ordinal))
+                name = name.Substring(0, name.Length - "(Clone)".Length).Trim();
+            return name;
+        }
+
+        // 纯视觉净化：保留 SpriteRenderer / Animator / ParticleSystem / TMP 文本与三种纯视觉动画脚本；
+        // 其余 MonoBehaviour、碰撞体、刚体、音频全部移除，确保回放不会对本地实体造成伤害或再次触发游戏逻辑。
+        private static void StripToVisualOnly(GameObject root)
+        {
+            MonoBehaviour[] scripts = root.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < scripts.Length; i++)
+            {
+                MonoBehaviour mb = scripts[i];
+                if (mb == null) continue;
+                string tn = mb.GetType().Name;
+                bool keep = (mb is TMP_Text) || s_visualScriptNames.Contains(tn);
+                if (keep) continue;
+                mb.enabled = false;
+                Destroy(mb);
+            }
+            Collider2D[] cols = root.GetComponentsInChildren<Collider2D>(true);
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (cols[i] == null) continue;
+                cols[i].enabled = false;
+                Destroy(cols[i]);
+            }
+            Rigidbody2D[] rbs = root.GetComponentsInChildren<Rigidbody2D>(true);
+            for (int i = 0; i < rbs.Length; i++)
+            {
+                if (rbs[i] == null) continue;
+                rbs[i].simulated = false;
+                Destroy(rbs[i]);
+            }
+            AudioSource[] audios = root.GetComponentsInChildren<AudioSource>(true);
+            for (int i = 0; i < audios.Length; i++)
+            {
+                if (audios[i] == null) continue;
+                audios[i].enabled = false;
+                Destroy(audios[i]);
+            }
+        }
+
+        private void Update()
+        {
+            if (_active.Count == 0) return;
+            float now = Time.time;
+            for (int i = _active.Count - 1; i >= 0; i--)
+            {
+                ActiveFx e = _active[i];
+                if (e == null) { _active.RemoveAt(i); continue; }
+                bool alive = e.Go != null && e.Go.activeSelf && now < e.ExpireAt;
+                if (alive) continue;
+                _active.RemoveAt(i);
+                if (e.Go != null)
+                {
+                    if (e.Go.activeSelf) e.Go.SetActive(false);
+                    Stack<GameObject> stack;
+                    if (_pools.TryGetValue(e.Tag, out stack) && stack != null) stack.Push(e.Go);
+                    else Destroy(e.Go);
+                }
+            }
+        }
+    }
+}

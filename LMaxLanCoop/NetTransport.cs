@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机协议的消息类型（0.4.0 / 协议 v3）。
+    /// 联机协议的消息类型（0.4.1 / 协议 v4）。
     /// 相比 0.3.0：支持大厅、多远端、独立属性、拾取归属、倒地救援与断线重连。
     /// </summary>
     public enum MsgType : byte
@@ -32,6 +32,7 @@ namespace LMaxLanCoop
         Heartbeat = 19,    // 客户端 -> 主机：大厅/加载阶段心跳，避免被误判超时；主机收到后回同类型包作为存活应答
         ReturnToLobby = 20,        // 主机 -> 客户端：结算后全员回房间（保留同一房间会话）
         ReturnToLobbyRequest = 21, // 客户端 -> 主机：结算界面点了“重玩”，请求房主带全员回房间
+        FxEvent = 22,              // 双向：池化特效激活回放（主机广播给房客；房客本地触发的特效发给主机可见并转发给其他房客）
     }
 
     /// <summary>传输层向上交付的一个事件。</summary>
@@ -517,12 +518,18 @@ namespace LMaxLanCoop
                 bool deliver = false;
                 lock (_gate)
                 {
-                    // Hello 是重连/新建链路的同步点：无视旧窗口，直接重置接收序号
+                    // Hello 是重连/新建链路的同步点：双向重置可靠序号与快照去重窗口。
+                    // 客户端重置协议后 RecvNextSeq/LastDeliveredSnapshot 都从 1/0 重新开始，
+                    // 主机发往该客户端的可靠流也必须从序号 1 重新开始并清掉待重发队列，
+                    // 否则 Welcome/BattleResume 的旧递增高序号会被客户端新窗口缓存，重连握手永远收不到。
                     if (type == MsgType.Hello)
                     {
                         remote.RecvBuffer.Clear();
                         remote.Assemblies.Clear();
                         remote.RecvNextSeq = seq + 1;
+                        remote.NextSeq = 1;
+                        remote.Pending.Clear();
+                        remote.LastDeliveredSnapshot = 0;
                         deliver = true;
                     }
                     else if (seq >= remote.RecvNextSeq)

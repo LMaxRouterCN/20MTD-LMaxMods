@@ -459,6 +459,18 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.4.1 特效同步入口：任何对象池特效激活（调用方随后 SetActive(true)）都会被会话观察，
+    // 下一帧捕获最终位置/文本/翻转后广播给其他玩家回放。只读不拦截，不影响原版对象池逻辑。
+    [HarmonyPatch(typeof(ObjectPooler), "GetPooledObject")]
+    internal static class ObjectPooler_GetPooledObject_Patch
+    {
+        private static void Postfix(string tag, GameObject __result)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null) s.OnLocalPoolObjectAcquired(tag, __result);
+        }
+    }
+
     internal static class CoopPatches
     {
         private static Harmony s_harmony;
