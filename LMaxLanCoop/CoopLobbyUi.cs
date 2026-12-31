@@ -52,6 +52,9 @@ namespace LMaxLanCoop
         // 大厅页
         private GameObject _lobbyGo;
         private bool _lobbyOpen;
+        // 0.4.8：大厅打开期间若底层 TitleScreen 停在 TitleMainMenuState（战后重玩直接回房等场景），
+        // 标记已停掉主菜单入场协程并把原版主菜单各层立即收起，避免返回选枪时与选枪界面重叠
+        private bool _lobbyTitleSuppressed;
         private CanvasGroup _lobbyCanvasGroup;
         private TMP_Text _titleText;
         private TMP_Text _endpointText;
@@ -153,6 +156,28 @@ namespace LMaxLanCoop
             if (!_built) return;
 
             UpdateVisibilityAndPages();
+            // 0.4.8：大厅全屏页打开时，如果底层还在 TitleMainMenuState（主菜单入场协程可能在 0.3 秒后重新 Show 主菜单层），
+            // 立即停掉主菜单入场协程并瞬时收起原版主菜单各层；否则点“返回”切到选枪界面时这些层会淡出并与其交叉重叠
+            if (_lobbyOpen && _tsc != null && _tsc.CurrentState is TitleMainMenuState && !_lobbyTitleSuppressed)
+            {
+                _lobbyTitleSuppressed = true;
+                TitleMainMenuState mainStateInLobby = _tsc.GetComponent<TitleMainMenuState>();
+                if (mainStateInLobby != null) mainStateInLobby.StopAllCoroutines();
+                HideMenuInstant(_tsc.mainMenu);
+                HidePanelInstant(_tsc.logoPanel);
+                HidePanelInstant(_tsc.leavesPanel);
+                HidePanelInstant(_tsc.emberpathPanel);
+                if (_tsc.eyes != null)
+                {
+                    // 与 WaitToShowMenuCR 的 SetTrigger("Open") 对称：还没真正进入主菜单前就把眼睛收回关闭态
+                    _tsc.eyes.ResetTrigger("Open");
+                    _tsc.eyes.SetTrigger("Close");
+                }
+            }
+            else if (!_lobbyOpen && _lobbyTitleSuppressed)
+            {
+                _lobbyTitleSuppressed = false;
+            }
             UpdateLobbyPanel();
             UpdatePage3UnlockOverrides();
             RefreshPage1InjectionVisibility();
@@ -187,6 +212,7 @@ namespace LMaxLanCoop
             _page3LockObjects.Clear();
             _lobbyGo = null;
             _lobbyOpen = false;
+            _lobbyTitleSuppressed = false;
             _lobbyCanvasGroup = null;
             _titleText = null; _endpointText = null; _modeMapText = null; _statusText = null; _roomEmptyText = null;
             _startButton = null; _backButton = null;
@@ -834,11 +860,59 @@ namespace LMaxLanCoop
             }
         }
 
+        // 0.4.8：原版 Panel/Menu 的 Hide() 只会启动约 0.35 秒的淡出/位移 LeanTween，并不会当场隐藏。
+        // 从大厅直接切回选枪界面时，主菜单 Logo/树叶/开始游戏/EmberPath 横幅会一边淡出/滑出、一边盖在刚显示的选枪背景上，
+        // 这正是“点返回又出现重叠”的过渡画面。这里统一先取消相关 LeanTween（防止下一帧把瞬时隐藏值又写回去），
+        // 再对每个原版 UITweener 调 SetOff() 落到隐藏终态；ScaleTween 的 SetOff 原版仍会启动缩放动画，单独补一次直接落位。
+        private static readonly FieldInfo s_scaleTweenStartX = typeof(ScaleTween).GetField("startScaleX", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo s_scaleTweenStartY = typeof(ScaleTween).GetField("startScaleY", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void HideInstant(GameObject root, Action hideAction)
+        {
+            if (root == null) return;
+            if (hideAction != null)
+            {
+                try { hideAction(); } catch { }
+            }
+            UITweener[] tweens = root.GetComponentsInChildren<UITweener>(true);
+            for (int i = 0; i < tweens.Length; i++)
+            {
+                UITweener tw = tweens[i];
+                if (tw == null) continue;
+                LeanTween.cancel(tw.gameObject);
+                tw.SetOff();
+                if (tw is ScaleTween)
+                {
+                    // ScaleTween.SetOff() 内部调用的是 Hide()，会再启动一次缩放动画；取消并把隐藏缩放值直接写入
+                    LeanTween.cancel(tw.gameObject);
+                    if (s_scaleTweenStartX != null && s_scaleTweenStartY != null)
+                    {
+                        float sx = (float)s_scaleTweenStartX.GetValue(tw);
+                        float sy = (float)s_scaleTweenStartY.GetValue(tw);
+                        tw.transform.localScale = new Vector3(sx, sy, 1f);
+                    }
+                }
+            }
+        }
+
+        private static void HidePanelInstant(flanne.UIExtensions.Panel panel)
+        {
+            if (panel == null) return;
+            HideInstant(panel.gameObject, panel.Hide);
+        }
+
+        private static void HideMenuInstant(flanne.UIExtensions.Menu menu)
+        {
+            if (menu == null) return;
+            HideInstant(menu.gameObject, menu.Hide);
+        }
+
         // 退出房间/房间关闭后把标题界面干净地落到选枪界面：隐藏多人大厅与所有注入物、停掉主菜单入场协程、
         // 收起标题/Logo/树叶/主菜单，再切 GunSelectState（原版 GunSelectState 会自己显示选枪菜单并绑定监听）
         private void ReturnToGunSelectScreen(TitleScreenController tsc)
         {
             _lobbyOpen = false;
+            _lobbyTitleSuppressed = false;
             if (_lobbyGo != null) _lobbyGo.SetActive(false);
             if (_page2Go != null) _page2Go.SetActive(false);
             if (_page3Go != null) _page3Go.SetActive(false);
@@ -864,15 +938,21 @@ namespace LMaxLanCoop
             ModeSelectState modeState = tsc.GetComponent<ModeSelectState>();
             if (modeState != null) modeState.StopAllCoroutines();
 
-            // 显式收起所有原版标题层（原版面板靠 UITweener 淡出；注入物已上面直接 SetActive(false)）
-            if (tsc.mainMenu != null) tsc.mainMenu.Hide();
-            if (tsc.logoPanel != null) tsc.logoPanel.Hide();
-            if (tsc.leavesPanel != null) tsc.leavesPanel.Hide();
-            if (tsc.emberpathPanel != null) tsc.emberpathPanel.Hide();
-            if (tsc.modeSelectPanel != null) tsc.modeSelectPanel.Hide();
-            if (tsc.mapSelectPanel != null) tsc.mapSelectPanel.Hide();
-            if (tsc.characterMenu != null) tsc.characterMenu.Hide();
-            if (tsc.runeMenuPanel != null) tsc.runeMenuPanel.Hide();
+            // 显式收起所有原版标题层：0.4.8 起用 HideInstant 当场落到隐藏终态，不再让原版 0.35 秒淡出与选枪界面交叉重叠
+            HideMenuInstant(tsc.mainMenu);
+            HidePanelInstant(tsc.logoPanel);
+            HidePanelInstant(tsc.leavesPanel);
+            HidePanelInstant(tsc.emberpathPanel);
+            HidePanelInstant(tsc.modeSelectPanel);
+            HidePanelInstant(tsc.mapSelectPanel);
+            HideMenuInstant(tsc.characterMenu);
+            HidePanelInstant(tsc.runeMenuPanel);
+            // 离开标题主菜单时按原版 TransitionToLoadoutSelect 的做法收回眼睛动画（WaitToShowMenuCR 会 SetTrigger("Open")）
+            if (tsc.CurrentState is TitleMainMenuState && tsc.eyes != null)
+            {
+                tsc.eyes.ResetTrigger("Open");
+                tsc.eyes.SetTrigger("Close");
+            }
             if (tsc.screenCover != null) tsc.screenCover.enabled = false;
             if (tsc.selectPanel != null) tsc.selectPanel.Show();
             if (!(tsc.CurrentState is GunSelectState))

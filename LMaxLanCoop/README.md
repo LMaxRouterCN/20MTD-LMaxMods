@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.7，联机协议 v7）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.8，联机协议 v7）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -51,6 +51,10 @@
    - **升级特效保持原版**：按 F/ESC 打开选择界面时按原版 `PlayLevelUpAnimationCR` / `PlayGunEvoAnimationCR` 顺序播放屏幕闪白、`levelupAnimator`、迷雾圈缩放、菜单音效、候选生成与面板 Show；确认/取消后按 `EndLevelUpAnimationCR` / `EndGunEvoAnimationCR` 播放收尾（仅去掉暂停/恢复调用）。选择界面未选时再按 ESC 会收起面板但不消耗队列。
    - **暂停覆盖层**：无待选升级时按 ESC 打开原版暂停菜单（继续/选项/协同/放弃）与升级列表，但同样不暂停世界、只锁自己；选项与协同子菜单按 ESC 只返回暂停层，不会同一次 ESC 把暂停层也关掉；放弃沿用既有联机放弃流程。
    - **安全收尾**：离开 `CombatState`（如原版强制暂停的开箱/恶魔交易/结算）、本地倒地或被全局暂停（`PauseController` 非顿帧）冻结时自动收起覆盖层并保留待选队列；复活清空升级惩罚同时清空本地待选队列；新一局开始/重连进战斗时重置本地菜单队列。本地受击的 `Minipause`（`Pause(float)` 顿帧，`CoopPause.MiniPauseActive`）不会被误判成全局暂停而收起面板。
+
+12. 0.4.8 修复（大厅返回选枪重叠）：
+    - **根因**：原版 `Panel/Menu.Hide()` 只是启动约 0.35 秒的 LeanTween 淡出/滑出（`LogoPanel`/`MainMenuButtons`/`EmberpathBanner` 从 alpha 1 渐隐到 0，`LeavesPanel` 的叶片逐个渐隐），并不会立即隐藏；从大厅点“返回”切到选枪界面的同一帧，`selectPanel.Show()` 让选枪背景立即可见，旧界面层却仍在淡出/滑出，于是产生交叉重叠。战后重玩直接回房时底层 `TitleScreen` 停在 `TitleMainMenuState`，主菜单层还会在背后完整显示；若点击时机撞上主菜单 0.3 秒入场协程，甚至会重新 Show 出来。
+    - **修复**：新增 `HideInstant/HidePanelInstant/HideMenuInstant`，对原版旧层先取消相关 LeanTween，再对每个 `UITweener` 调 `SetOff()` 当场落到隐藏终态（`ScaleTween` 额外直接写入隐藏缩放值）；`ReturnToGunSelectScreen` 改用这套瞬时隐藏，并同步收起主菜单眼睛动画。另在大厅打开且底层处于 `TitleMainMenuState` 时（战后重玩直接回房/自动测试直接建房），立即停掉 `WaitToShowMenuCR` 并收起原版主菜单各层，保证大厅关闭瞬间底层已是干净空台，不再有任何旧层残影。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -124,7 +128,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.7）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.8）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -174,3 +178,4 @@ python 'LMaxLanCoop\tools\hidden_desktop_launch.py' 'D:\Documents\game\LMaxLanCo
 - **快照木偶**：客户端不跑敌人/弹体脚本，只从精灵蓝图建对象池里的表现木偶，收到快照后按“最近快照位置 + 主机速度 × 经过时间（设上限）”外推位置，并用纠正偏移的指数衰减吸收新快照的误差，避免把预测前进量当成需要追赶的插值偏差；池里没有对应模板时生成一个圆点兜底精灵。
 - **预测弹道**：客户端 `TrySendClientFire` 发送开火请求后立刻用同一个子弹池模板在本机生成一条不参与玩法的 `NetPuppet`（外推上限设为等待超时），主机 `HandleFire` 生成权威弹体时记录 `(发起玩家 pid, shotId)`，快照里每个弹体附带这组绑定；本机客户端只接管 pid 等于自己的匹配弹体（复用自己的预测木偶，`SetState` 以 `snap=false` 做平滑纠正），其他房客的弹体走普通木偶路径。
 - **暂停闸门**：`CoopPause` 用 `LocalPaused / PeerPaused` 合并暂停语义；原版 `Pause(float)` 的顿帧重载通过标记排除在联网同步之外。
+
