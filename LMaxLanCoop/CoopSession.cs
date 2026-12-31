@@ -66,6 +66,15 @@ namespace LMaxLanCoop
         private float _nextPoolRefreshAt;
         private int _lastPoolItemCount = -1;
         private bool _loggedMissingPool;
+        // 会话开始时绑定的战斗场景句柄：重试/重开关卡时会变，用来强制结束旧会话，避免旧代理体被销毁后仍显示“联机中”。
+        private int _boundSceneHandle = -1;
+        // 主机缓存客户端最后一次 Hello 的外观/初始状态：代理体意外缺失时可按缓存重建，重复 Hello 也不会重置暂停状态。
+        private bool _hasHello;
+        private Vector3 _helloPos;
+        private float _helloFacing = 1f;
+        private Vector2 _helloAim = Vector2.right;
+        private int _helloHp, _helloMaxHp, _helloMaxShp, _helloShp;
+        private string _helloGunTag = "unknown";
 
         // 供 HUD 读取的统计
         public int LastEnemyCount { get; private set; }
@@ -161,6 +170,7 @@ namespace LMaxLanCoop
             }
             _role = CoopRole.Host;
             _phase = CoopPhase.Listening;
+            _boundSceneHandle = SceneManager.GetActiveScene().handle;
             _sessionStartAt = Time.unscaledTime;
             _statusText = "主机已开启，等待客户端连接（UDP " + _port + "）";
             LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host listening on UDP " + _port);
@@ -188,6 +198,7 @@ namespace LMaxLanCoop
             }
             _role = CoopRole.Client;
             _phase = CoopPhase.Connecting;
+            _boundSceneHandle = SceneManager.GetActiveScene().handle;
             _sessionStartAt = Time.unscaledTime;
             _nextHelloAt = 0f;
             _statusText = "正在连接主机 " + _connectIp + ":" + _port + " ...";
@@ -215,6 +226,13 @@ namespace LMaxLanCoop
             _lastPoolItemCount = -1;
             _nextPoolRefreshAt = 0f;
             _loggedMissingPool = false;
+            _boundSceneHandle = -1;
+            _hasHello = false;
+            _helloPos = Vector3.zero;
+            _helloFacing = 1f;
+            _helloAim = Vector2.right;
+            _helloHp = _helloMaxHp = _helloMaxShp = _helloShp = 0;
+            _helloGunTag = "unknown";
             LastEnemyCount = 0;
             LastBulletCount = 0;
             LastSnapshotBytes = 0;
@@ -256,9 +274,32 @@ namespace LMaxLanCoop
             _bulletPuppets.Clear();
         }
 
+        // 只读目标桥：把客户端当前同步到的敌人木偶位置/半径交给 CoopTargetFeed（供自动托管模组可选接入）。
+        public int CollectClientEnemyTargets(List<Vector3> centers, List<float> radii)
+        {
+            if (!IsClientActive || centers == null || radii == null) return 0;
+            int count = 0;
+            foreach (var kv in _enemyPuppets)
+            {
+                NetPuppet puppet = kv.Value;
+                if (puppet == null || !puppet.gameObject.activeInHierarchy) continue;
+                centers.Add(puppet.transform.position);
+                radii.Add(puppet.TargetRadius);
+                count++;
+            }
+            return count;
+        }
+
         private void Update()
         {
             if (_role == CoopRole.None && _phase == CoopPhase.Idle) return;
+            // 战斗场景被重建（死亡后重试/重开等）时旧会话里的代理体与木偶都已随旧场景销毁，
+            // 必须在同一帧立刻结束会话，不能等 PlayerController.Instance 短暂为空的时机。
+            if (_boundSceneHandle != -1 && SceneManager.GetActiveScene().handle != _boundSceneHandle)
+            {
+                StopSession("战斗场景已重建");
+                return;
+            }
             float now = Time.unscaledTime;
 
             // 1. 收取网络事件
@@ -326,6 +367,11 @@ namespace LMaxLanCoop
 
             if (_role == CoopRole.Host)
             {
+                // 代理体若因异常被销毁（但会话仍 Active），用缓存的 Hello 信息重建，避免一直显示“客户端代理体未就绪”。
+                if (_remoteAvatar == null && _hasHello)
+                {
+                    EnsureHostProxyFromHello();
+                }
                 if (now >= _nextSnapshotAt)
                 {
                     _nextSnapshotAt = now + 1f / Mathf.Max(1f, LanCoopPlugin.SnapshotRate);
@@ -621,22 +667,44 @@ namespace LMaxLanCoop
                 int hp = r.ReadInt32(), maxHp = r.ReadInt32(), maxShp = r.ReadInt32(), shp = r.ReadInt32();
                 string gunTag = r.ReadString();
 
-                if (_remoteAvatar == null)
+                // 缓存最后一次 Hello：重复收到 Hello 时不能重置暂停状态/代理体血量，只补发 Welcome。
+                _helloPos = new Vector3(x, y, 0f);
+                _helloFacing = facing;
+                _helloAim = aim;
+                _helloHp = hp;
+                _helloMaxHp = maxHp;
+                _helloMaxShp = maxShp;
+                _helloShp = shp;
+                _helloGunTag = gunTag ?? "unknown";
+                _hasHello = true;
+
+                if (_phase != CoopPhase.Active)
                 {
-                    _localPlayer = PlayerController.Instance;
-                    Vector3 pos = new Vector3(x, y, 0f);
-                    _remoteAvatar = CoopProxyAvatar.Create(_localPlayer, pos, true, "NetProxy_Client");
-                    _remoteAvatar.InitHostHealth(hp, maxHp, maxShp, shp);
-                    _remoteAvatar.ApplyPeerInput(pos, facing, aim, maxHp, maxShp);
-                    _phase = CoopPhase.Active;
-                    _lastPeerPacketAt = Time.unscaledTime;
-                    _nextSnapshotAt = 0f;
-                    CoopPause.ResetForSession();
-                    _statusText = "已连接：客户端加入（枪池 " + gunTag + "）";
-                    LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host accepted client. pos=" + pos.ToString("F2") + " hp=" + hp + "/" + maxHp + " gunPool=" + gunTag);
+                    if (EnsureHostProxyFromHello() != null)
+                    {
+                        _phase = CoopPhase.Active;
+                        _lastPeerPacketAt = Time.unscaledTime;
+                        _nextSnapshotAt = 0f;
+                        CoopPause.ResetForSession();
+                        _statusText = "已连接：客户端加入（枪池 " + _helloGunTag + "）";
+                        LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host accepted client. pos=" + _helloPos.ToString("F2") + " hp=" + hp + "/" + maxHp + " gunPool=" + _helloGunTag);
+                    }
                 }
                 _peer.SendReliable(MsgType.Welcome, BuildWelcomePayload());
             }
+        }
+
+        private CoopProxyAvatar EnsureHostProxyFromHello()
+        {
+            if (_remoteAvatar != null) return _remoteAvatar;
+            if (!_hasHello) return null;
+            _localPlayer = _localPlayer != null ? _localPlayer : PlayerController.Instance;
+            if (_localPlayer == null) return null;
+            _remoteAvatar = CoopProxyAvatar.Create(_localPlayer, _helloPos, true, "NetProxy_Client");
+            _remoteAvatar.InitHostHealth(_helloHp, _helloMaxHp, _helloMaxShp, _helloShp);
+            _remoteAvatar.ApplyPeerInput(_helloPos, _helloFacing, _helloAim, _helloMaxHp, _helloMaxShp);
+            LanCoopPlugin.Log.LogInfo("[LMaxLanCoop] host created/recreated client proxy from cached hello");
+            return _remoteAvatar;
         }
 
         private void HandleWelcome(byte[] payload)

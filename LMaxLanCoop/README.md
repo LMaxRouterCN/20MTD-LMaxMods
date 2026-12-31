@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的 2 人合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.1.0）。
+《20 Minutes Till Dawn》的 2 人合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.2.0）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持局域网直连或直连 IP（UDP）。
 
@@ -23,7 +23,9 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-ip=192.168.1.10
 ## 同步内容（MVP）
 
 - **移动与朝向**：客户端 20Hz 上报自己的位置/瞄准/最大生命，主机把客户端角色做成带受击盒的代理头像；其它表现（跑步/翻滚/枪械朝向）按原版精灵与瞄准角在两端各自播放。
-- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放；客户端用对象池木偶（`NetPuppet`）做指数平滑插值，不执行本地 AI。
+- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放；客户端用对象池木偶（`NetPuppet`）做指数平滑插值，不执行本地 AI。精灵蓝图从对象池模板/实例中拷贝 `SpriteRenderer`（不再误用 `activeInHierarchy` 过滤导致全变兜底圆点）。
+- **自动托管联动**：导出只读静态桥 `LMaxLanCoop.CoopTargetFeed.CollectClientEnemyTargets`（仅用 `List<Vector3>/List<float>`），`LMaxAutoGame` 通过可选反射接入，使客户端托管也能看到主机同步的敌人并正常开火；两个模组之间没有编译期依赖。
+- **场景重建保护**：会话记录开局时的战斗场景句柄，死亡后重试/重开关卡导致场景重建时会立刻结束旧会话；主机缓存客户端 Hello，代理体异常丢失时可按缓存重建，修复旧代理体随场景销毁后仍显示「联机中 / 客户端代理体未就绪」的问题。
 - **开火**：客户端本地开火被 `ProjectileFactory.SpawnProjectile` 前缀拦截，改为向主机发可靠开火请求；主机用对应的原版子弹池（或按枪数据临时建池）真正生成子弹，因此伤害/命中/特效全部由主机裁定。
 - **伤害与死亡**：主机给客户端代理做受击判定（1 秒无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth` 并触发受击反馈。任一玩家死亡或通关时广播 `RunEnded`，双方一起进入结算。
 - **经验与升级**：主机拾取经验球（`XPPickup`）后把经验值可靠转发给客户端，客户端走原版 `PlayerXP.GainXP` 触发自己的升级选择；任一方打开升级弹窗时暂停状态双向同步，两边都选完才恢复。
@@ -56,7 +58,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-ip=192.168.1.10
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.1.0）、配置绑定、F8/F9/F10 的 IMGUI 状态面板、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.2.0）、配置绑定、F8/F9/F10 的 IMGUI 状态面板、隐藏自动测试脚本 `AutoTestPilot` |
+| `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`（静态方法，仅暴露 BCL 集合类型），供 `LMaxAutoGame` 可选反射接入 |
 | `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧 |
 | `CoopSession.cs` | 联机会话核心状态机：`CoopRole None/Host/Client`、`CoopPhase Idle/Listening/Connecting/Active/Failed`；握手、15Hz 快照发送/应用、20Hz 输入上报、开火请求、共享 XP、结算广播、超时清理 |
 | `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据，不实例化预制体脚本）、木偶池 `PuppetPool`、平滑插值组件 `NetPuppet` |

@@ -18,7 +18,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.1.0";
+        public const string PluginVersion = "0.2.0";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -281,7 +281,9 @@ namespace LMaxLanCoop
                 if (gc != null && gc.CurrentState is PowerupMenuState)
                 {
                     _powerupWait += Time.unscaledDeltaTime;
-                    if (_powerupWait > 1.2f)
+                    // 3 秒兜底：若安装了 LMaxAutoGame，它会在约 0.7 秒自动确认升级并在约 1.7 秒回到 CombatState；
+                    // 等待 3 秒可避免测试脚本与自动托管同时操作升级菜单。
+                    if (_powerupWait > 3f)
                     {
                         _powerupWait = 0f;
                         LanCoopPlugin.Log.LogInfo("[AutoTest] dismissing PowerupMenuState role=" + Role);

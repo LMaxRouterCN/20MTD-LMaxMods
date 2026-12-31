@@ -25,6 +25,7 @@ namespace LMaxLanCoop
     internal static class CoopVisuals
     {
         private static readonly Dictionary<string, List<SpriteBlueprint>> s_poolBlueprints = new Dictionary<string, List<SpriteBlueprint>>();
+        private static readonly HashSet<string> s_loggedMissing = new HashSet<string>();
 
         public static List<SpriteBlueprint> CaptureBlueprints(Transform root, Func<SpriteRenderer, bool> filter = null)
         {
@@ -105,11 +106,43 @@ namespace LMaxLanCoop
             if (string.IsNullOrEmpty(poolTag)) return null;
             if (s_poolBlueprints.TryGetValue(poolTag, out List<SpriteBlueprint> cached)) return cached;
             ObjectPooler op = ObjectPooler.SharedInstance;
-            if (op == null || !op.itemDictionary.TryGetValue(poolTag, out ObjectPoolItem item) || item == null || item.objectToPool == null)
+            List<SpriteBlueprint> bps = null;
+            if (op != null && op.itemDictionary != null
+                && op.itemDictionary.TryGetValue(poolTag, out ObjectPoolItem item)
+                && item != null && item.objectToPool != null)
             {
+                // 不要用 activeInHierarchy 过滤：item.objectToPool 是预制体模板（不在场景层级中），
+                // 对象池里的实例在池中也是 inactive 的，用 activeInHierarchy 会把所有精灵都过滤掉，
+                // 导致客户端只剩兜底圆点。这里改为只检查 SpriteRenderer.enabled。
+                bps = CaptureBlueprints(item.objectToPool.transform, sr => sr.enabled);
+            }
+            // 池里已有实例时再兜底尝试一次（某些池可能没有走 itemDictionary，但实例已生成）。
+            if ((bps == null || bps.Count == 0) && op != null && op.pooledObjectsDictionary != null
+                && op.pooledObjectsDictionary.TryGetValue(poolTag, out List<GameObject> pooled))
+            {
+                for (int i = 0; i < pooled.Count && (bps == null || bps.Count == 0); i++)
+                {
+                    if (pooled[i] != null) bps = CaptureBlueprints(pooled[i].transform, sr => sr.enabled);
+                }
+            }
+            // 客户端连接较早时个别怪物池可能还没注册，直接按 tag 在已加载对象/预制体里找同名模板兜底。
+            if (bps == null || bps.Count == 0)
+            {
+                GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
+                for (int i = 0; i < all.Length && (bps == null || bps.Count == 0); i++)
+                {
+                    GameObject go = all[i];
+                    if (go != null && go.name == poolTag) bps = CaptureBlueprints(go.transform, sr => sr.enabled);
+                }
+            }
+            if (bps == null || bps.Count == 0)
+            {
+                if (s_loggedMissing.Add(poolTag))
+                {
+                    LanCoopPlugin.Log.LogWarning("[LMaxLanCoop] 客户端找不到对象池精灵模板，先用兜底圆点显示: " + poolTag);
+                }
                 return null;
             }
-            List<SpriteBlueprint> bps = CaptureBlueprints(item.objectToPool.transform, sr => sr.enabled && sr.gameObject.activeInHierarchy);
             s_poolBlueprints[poolTag] = bps;
             return bps;
         }
@@ -117,6 +150,7 @@ namespace LMaxLanCoop
         public static void ClearPoolBlueprintCache()
         {
             s_poolBlueprints.Clear();
+            s_loggedMissing.Clear();
             s_fallbackSprite = null;
         }
 
@@ -171,6 +205,24 @@ namespace LMaxLanCoop
         private Quaternion _targetRot;
         private Vector3 _targetScale;
         private bool _initialized;
+        private float _baseRadius = 0.3f;
+
+        // 记录根节点缩放为 1 时精灵的包围半径（由 PuppetPool 创建渲染器后计算一次）。
+        public void SetBaseRadius(float radius)
+        {
+            _baseRadius = Mathf.Clamp(radius, 0.08f, 8f);
+        }
+
+        // 给自动托管目标桥使用的近似世界半径（按当前根节点缩放换算）。
+        public float TargetRadius
+        {
+            get
+            {
+                Vector3 s = transform.lossyScale;
+                float m = Mathf.Max(0.01f, Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y)));
+                return _baseRadius * m;
+            }
+        }
 
         public void SetState(Vector3 pos, float rotationZ, float scaleX, float scaleY, bool snap)
         {
@@ -232,6 +284,18 @@ namespace LMaxLanCoop
                 bps = CoopVisuals.CreateFallbackBlueprints(_isBullet ? new Color(1f, 0.9f, 0.3f, 1f) : new Color(1f, 0.3f, 0.3f, 1f), _isBullet ? 0.15f : 0.6f);
             }
             CoopVisuals.CreateRenderers(go.transform, bps);
+            // 计算木偶的近似包围半径：此时根节点在原点且缩放为 1，直接读精灵世界包围盒即可。
+            float baseRadius = _isBullet ? 0.08f : 0.25f;
+            SpriteRenderer[] srs = go.GetComponentsInChildren<SpriteRenderer>(true);
+            for (int i = 0; i < srs.Length; i++)
+            {
+                SpriteRenderer sr = srs[i];
+                if (sr == null || sr.sprite == null) continue;
+                Bounds b = sr.bounds;
+                float extent = Mathf.Max(b.extents.x, b.extents.y);
+                if (extent > baseRadius) baseRadius = extent;
+            }
+            puppet.SetBaseRadius(baseRadius);
             return puppet;
         }
 
