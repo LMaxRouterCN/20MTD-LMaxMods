@@ -2048,6 +2048,8 @@ namespace LMaxLanCoop
             _clientInBattleScene = true;
             _clientWorldPrepared = true;
             _sceneReadyFrameCount = 0;
+            // 0.4.7：新一局战斗加载完成，清空本地暂存升级/菜单残留。
+            CoopBattleMenu.ResetLocalPendingForNewBattle();
 
             // 清掉上一局残留的木偶与代理体（Battle 场景重建后旧对象已被销毁）
             ReleaseAllPuppetsForSceneReset();
@@ -2162,6 +2164,8 @@ namespace LMaxLanCoop
             _snapLocalOnNextSnapshot = true;
             _clientWorldPrepared = true;
             _clientInBattleScene = true;
+            // 0.4.7：新一局/重连进入战斗时清空本地暂存升级，避免跨局残留。
+            CoopBattleMenu.ResetLocalPendingForNewBattle();
             CoopPause.ResetForSession();
             GameTimer gt = GameTimer.SharedInstance;
             if (gt != null)

@@ -101,6 +101,8 @@ namespace LMaxLanCoop
             if (p == null) return;
             try
             {
+                // 0.4.7：复活清空升级时，还没选的暂存升级（含 20 级枪械进化）也一起清掉，避免复活后多出升级。
+                CoopBattleMenu.ClearLocalPendingForRevive();
                 ClearPerks(p);
                 RestoreStats(p);
                 DropLevelsAndResetXp(p, dropLevels);

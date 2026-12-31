@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.6，联机协议 v7）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.4.7，联机协议 v7）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -45,6 +45,12 @@
    - **房客露娜黑洞等吸引技能无效**：`SkillField` 包尾部追加 Vacuum 吸引场列表（中心/半径/强度/收尾眩晕半径）；主机按原版 `Vacuum.Update` 同公式（`vector += 指向中心 * strength * dt`）逐帧拉拽范围内真实敌人，并在吸引场结束/消失时按 `PF_BlackHoleStun` 碰撞半径把范围内敌人移动向量清零。
 10. 0.4.6 修复：
    - **房客画面的树长出两只白眼**：原版 `PF_TreeMonster` 根节点自身就是主渲染器，下面挂着一个默认禁用的 `VisibleInFog` 子物体（`BrainMonster_Em` 精灵，画出来就是两只眼睛）。`TryCloneStrippedTemplate` 之前用 `sr.gameObject.activeSelf` 统计可见渲染器，而 clone 此时已 `SetActive(false)`，把挂在根节点上的主渲染器也误判成隐藏，导致静态树克隆失败并退回精灵蓝图；`CaptureBlueprints` 又只检查 `sr.enabled`，把默认禁用的 `VisibleInFog` 眼睛一起复制成常亮 `v1`。现在统一用 `IsActiveBelowRoot` 按 root 以下的 activeSelf 判断：树走完整视觉克隆，主渲染器正确计入，禁用的眼睛子物体不会被复制（原版树本来不显示眼睛，只有启用了该子物体的敌人如脑怪才保留雾中可见眼睛）。
+11. 0.4.7 非暂停升级 / ESC（`CoopBattleMenu.cs`）：
+   - **选升级和 ESC 都不再暂停游戏**：联机战斗中不再切原版 `PowerupMenuState` / `PauseState`，也不调用 `PauseController.Pause/UnPause`，世界、怪物、队友继续走；只通过原版 `disableMove` / `disableAction` 锁住本地玩家的移动和操作，把 `ShootingCursor.autoAim` 压成 `false` 让鼠标自由点 UI，并隐藏弹药操作提示、压低通音频（`SetLowPassFilter`）。
+   - **升级暂存队列**：升级时不再立刻弹选择框，只播原版 `levelUpSFX`（20 级枪械进化延后到打开面板时播进化音效）并把这次升级入队；屏幕中下方显示“选择n个升级(F)”（`n` 为待选数量，中文字体带阴影）。按 **F** 或 **ESC** 才唤出原版升级界面；每次只选一个，确认后播完原版收尾动画即收起并解锁本地玩家，若队列还有剩余则提示重新出现，必须再次按 F/ESC 才开下一次。20 级枪械进化按同一队列与不暂停流程走原版 `GunEvoMenu`。
+   - **升级特效保持原版**：按 F/ESC 打开选择界面时按原版 `PlayLevelUpAnimationCR` / `PlayGunEvoAnimationCR` 顺序播放屏幕闪白、`levelupAnimator`、迷雾圈缩放、菜单音效、候选生成与面板 Show；确认/取消后按 `EndLevelUpAnimationCR` / `EndGunEvoAnimationCR` 播放收尾（仅去掉暂停/恢复调用）。选择界面未选时再按 ESC 会收起面板但不消耗队列。
+   - **暂停覆盖层**：无待选升级时按 ESC 打开原版暂停菜单（继续/选项/协同/放弃）与升级列表，但同样不暂停世界、只锁自己；选项与协同子菜单按 ESC 只返回暂停层，不会同一次 ESC 把暂停层也关掉；放弃沿用既有联机放弃流程。
+   - **安全收尾**：离开 `CombatState`（如原版强制暂停的开箱/恶魔交易/结算）、本地倒地或被全局暂停（`PauseController` 非顿帧）冻结时自动收起覆盖层并保留待选队列；复活清空升级惩罚同时清空本地待选队列；新一局开始/重连进战斗时重置本地菜单队列。本地受击的 `Minipause`（`Pause(float)` 顿帧，`CoopPause.MiniPauseActive`）不会被误判成全局暂停而收起面板。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
@@ -63,7 +69,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - **伤害与倒地救援**：主机给客户端代理做受击判定（无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth`。血量归零转倒地，队友站到尸体上按 `ReviveSeconds` 充满救援条后复活为 1 血、掉 `DropLevelsOnRevive` 级并清空升级（`CoopUpgradeReset`）。
 - **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。0.4.3 起拾取物被认领后先在本地平滑飞向拾取者，到达后才发奖励并隐藏，保留原版吸附动画。
 - **技能桥（0.4.3 / 协议 v6，0.4.5 / v7 扩展）**：新增可靠消息 `Knockback(23)`、`SkillField(24)`、`SkillHit(25)`、`FxStop(26)`。房客本地 `HarmfulOnContact` 伤害场与 `Vacuum` 吸引场每 `SkillFieldSendInterval` 上报一次：主机按半径/进入集合对伤害场结算，对吸引场按原版公式逐帧拉拽敌人并在结束时清零范围内敌人移动向量；房客本地生成的技能 `Projectile` 与召唤物走 `ProjectileFactory` 的弹体按主机的弹体池生成并同步；`WeaponSummon` 召唤武器（魔剑、乌鸦等）由房客检测贴近木偶后上报 `SkillHit`，主机按 netId/位置找真实敌人结算伤害与击退。
-- **每人独立成长**：每个房客的等级、经验、血量、武器、人物由自己的客户端维护，主机只同步对应代理体的血量/位置与拾取结果；任一方打开升级弹窗时只暂停各自选择，暂停状态双向同步，所有人选完才恢复。
+- **每人独立成长**：每个房客的等级、经验、血量、武器、人物由自己的客户端维护，主机只同步对应代理体的血量/位置与拾取结果；0.4.7 起选升级/ESC 只锁本地玩家、不暂停世界，待选升级暂存在本地队列（提示“选择n个升级(F)”，按 F/ESC 打开原版界面一次选一个），20 级枪械进化同样暂存并延后选择。
 - **各自镜头**：0.4.0 起已停用 `CoopSharedCamera` 共享动态镜头，每个玩家各自跟随自己的本地角色视角；`CoopSharedCamera.cs` 仅保留历史实现。
 - **断线重连与房客退出**：房客失联后主机保留其离线尸体等待重连（`PeerTimeout` 秒超时后变灰尸体记录）；房客主动退出/离开战斗立即留下无救援条尸体；同 `playerId` 回来时按保存的上局记录原地恢复状态并重建代理体。
 - **房主退出结束**：房主 F10 或手动离开战斗/退出，立即向所有房客广播 `RunEnded` + `RoomClosed`，整局直接结束，不等待房客。
@@ -118,7 +124,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.6）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.4.7）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -135,7 +141,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
 | `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾；0.4.6 起用 `IsActiveBelowRoot` 排除 root 以下默认禁用的子渲染器，并修复根节点自带渲染器的模板克隆被误判为空而退回蓝图 |
-| `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步等） |
+| `CoopBattleMenu.cs` | 0.4.7 非暂停菜单管家：待选升级队列、屏幕中下方“选择n个升级(F)”提示逻辑、按 F/ESC 复用原版升级/枪械进化面板及动画音效、自由鼠标与本地玩家锁、不暂停暂停覆盖层、安全收尾与队列重置 |
+| `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步、0.4.7 升级与 ESC 接管、菜单期间拦截本地开火等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
 | `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧、多远端 |

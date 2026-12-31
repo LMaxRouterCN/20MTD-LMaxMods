@@ -173,6 +173,8 @@ namespace LMaxLanCoop
             PlayerHealth ph = _localPlayer.playerHealth;
             _boundSceneHandle = SceneManager.GetActiveScene().handle;
             _phase = CoopPhase.Active;
+            // 0.4.7：新一局战斗开始，清空本地待选升级队列/残留菜单（防止上一局暂存的升级带到下一局）。
+            CoopBattleMenu.ResetLocalPendingForNewBattle();
             // 0.4.1：_frameId 在整个会话内保持单调递增，不能每局重开都归零。
             // 客户端 NetTransport 用 LastDeliveredSnapshot 去重，归零会导致第二局所有快照都被当成旧帧丢弃（房客画面空白）。
             _runEndedSent = false;

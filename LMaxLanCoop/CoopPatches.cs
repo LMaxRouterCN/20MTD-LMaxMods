@@ -252,8 +252,41 @@ namespace LMaxLanCoop
         }
     }
 
+    // 0.4.7：联机战斗内升级不再切 PowerupMenuState / 暂停全队，改为入队暂存，等玩家按 F/ESC 再打开不暂停的原版升级界面。
+    [HarmonyPatch(typeof(CombatState), "OnLevelUP")]
+    internal static class CombatState_OnLevelUP_Patch
+    {
+        private static bool Prefix(CombatState __instance, int level)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || !(s.IsHostActive || s.IsClientActive)) return true;
+            GameController gc = __instance != null ? __instance.GetComponentInParent<GameController>() : null;
+            CoopBattleMenu menu = CoopBattleMenu.Ensure(gc);
+            if (menu == null) return true;
+            menu.HandleLevelUp(level);
+            return false;
+        }
+    }
+
+    // 0.4.7：ESC 在联机战斗里不再走原版 PauseState + PauseController.Pause（会冻结全队）。
+    // 交由 CoopBattleMenu：有待选升级先开升级界面；否则开关“只锁自己、不暂停世界”的暂停菜单；同时负责子菜单逐层返回。
+    [HarmonyPatch(typeof(CombatState), "OnPauseAction")]
+    internal static class CombatState_OnPauseAction_Patch
+    {
+        private static bool Prefix(CombatState __instance)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null || !(s.IsHostActive || s.IsClientActive)) return true;
+            GameController gc = __instance != null ? __instance.GetComponentInParent<GameController>() : null;
+            CoopBattleMenu menu = CoopBattleMenu.Ensure(gc);
+            if (menu == null) return true;
+            return !menu.HandlePauseAction();
+        }
+    }
+
     // 结算状态广播：主机进入死亡/通关状态时通知所有客户端执行同样的结算；
     // 客户端在战斗中禁止本地切到 PlayerDeadState（死亡由主机 RunEnded 统一触发）。
+    // 0.4.7：另外在离开 CombatState 前先收尾非暂停个人菜单（开箱/恶魔交易/结算等原版状态自己接管暂停与 HUD）。
     [HarmonyPatch(typeof(StateMachine), "Transition")]
     internal static class StateMachine_Transition_Patch
     {
@@ -262,6 +295,11 @@ namespace LMaxLanCoop
             if (!(__instance is GameController)) return true;
             CoopSession s = CoopSession.Instance;
             if (s != null && s.IsClientActive && value is PlayerDeadState) return false;
+            GameController gc = __instance as GameController;
+            if (gc != null && value != null && !(value is CombatState) && gc.CurrentState is CombatState)
+            {
+                if (CoopBattleMenu.Instance != null) CoopBattleMenu.Instance.OnBeforeLeavingCombatState();
+            }
             return true;
         }
 
@@ -520,7 +558,9 @@ namespace LMaxLanCoop
     {
         private static bool Prefix()
         {
-            return !CoopSession.IsLocalPlayerDownedForGun();
+            if (CoopSession.IsLocalPlayerDownedForGun()) return false;
+            // 0.4.7：本地玩家正在看联机暂停/升级菜单时，Gun.Update 整体跳过，确保点击 UI 不会触发射击/枪口特效。
+            return !CoopBattleMenu.IsLocalCombatBlocked;
         }
     }
 
@@ -529,7 +569,8 @@ namespace LMaxLanCoop
     {
         private static bool Prefix()
         {
-            return !CoopSession.IsLocalPlayerDownedForGun();
+            if (CoopSession.IsLocalPlayerDownedForGun()) return false;
+            return !CoopBattleMenu.IsLocalCombatBlocked;
         }
     }
 
@@ -549,6 +590,12 @@ namespace LMaxLanCoop
         private static bool Prefix(ProjectileRecipe recipe)
         {
             if (recipe == null) return true;
+            // 0.4.7：本地玩家在非暂停菜单里时，自己的枪械/技能 Shooter 不允许在点击 UI 时喷出弹体/特效。
+            if (CoopBattleMenu.IsLocalCombatBlocked)
+            {
+                PlayerController localBlocked = PlayerController.Instance;
+                if (localBlocked != null && recipe.owner == localBlocked.gameObject) return false;
+            }
             if (!CoopSession.IsLocalPlayerDownedForGun()) return true;
             PlayerController local = PlayerController.Instance;
             if (local == null || recipe.owner != local.gameObject) return true;

@@ -20,7 +20,7 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.4.6";
+        public const string PluginVersion = "0.4.7";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -283,6 +283,8 @@ namespace LMaxLanCoop
         private readonly List<NameTagInfo> _nameTags = new List<NameTagInfo>();
         private GUIStyle _nameStyle;
         private GUIStyle _nameShadowStyle;
+        private GUIStyle _promptStyle;
+        private GUIStyle _promptShadowStyle;
         private readonly List<Vector3> _tempAnchors = new List<Vector3>();
 
         private void Update()
@@ -371,6 +373,25 @@ namespace LMaxLanCoop
                 _nameShadowStyle = new GUIStyle(_nameStyle);
                 _nameShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
             }
+            // 0.4.7：升级暂存提示“选择n个升级(F)”的字体样式（中下方居中、带阴影便于在亮/暗背景上辨认）。
+            if (_promptStyle == null)
+            {
+                _promptStyle = new GUIStyle(GUI.skin.label)
+                {
+                    font = _font,
+                    fontSize = 24,
+                    fontStyle = FontStyle.Bold,
+                    richText = false,
+                    wordWrap = false,
+                    alignment = TextAnchor.MiddleCenter,
+                };
+                _promptStyle.normal.textColor = new Color(1f, 0.92f, 0.68f, 1f);
+            }
+            if (_promptShadowStyle == null)
+            {
+                _promptShadowStyle = new GUIStyle(_promptStyle);
+                _promptShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
+            }
         }
 
         private void OnGUI()
@@ -449,6 +470,20 @@ namespace LMaxLanCoop
                     GUI.Label(new Rect(nx + 1.5f, ny + 1.5f, nw, nh), t.Name, _nameShadowStyle);
                     GUI.Label(new Rect(nx, ny, nw, nh), t.Name, _nameStyle);
                 }
+            }
+
+            // 2.7 升级暂存提示：0.4.7 起升级不再强制暂停弹窗，改由待选队列在画面中下方提示“选择n个升级(F)”。
+            CoopBattleMenu battleMenu = CoopBattleMenu.Instance;
+            if (battleMenu != null && battleMenu.ShouldShowUpgradePrompt)
+            {
+                string prompt = "选择" + battleMenu.PendingCount + "个升级(F)";
+                float pw = 560f;
+                float ph = 44f;
+                // 画面水平居中、中线偏下（约 72% 高度），避开最底部的原版按键提示条。
+                float px = Screen.width * 0.5f - pw * 0.5f;
+                float py = Screen.height * 0.72f;
+                GUI.Label(new Rect(px + 2f, py + 2f, pw, ph), prompt, _promptShadowStyle);
+                GUI.Label(new Rect(px, py, pw, ph), prompt, _promptStyle);
             }
 
             if (!LanCoopPlugin.ShowHud) return;
