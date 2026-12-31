@@ -219,6 +219,58 @@ namespace LMaxLanCoop
             if (_built && _renameModal != null) OpenRenameModal();
         }
 
+        // 调试：检测“多人游戏”按钮中心点的 UI 射线命中情况，以及按钮可点击状态
+        internal string DebugProbeMultiplayerButton()
+        {
+            if (_multiplayerButtonGo == null) return "button=null";
+            RectTransform rt = _multiplayerButtonGo.GetComponent<RectTransform>();
+            Vector3[] corners = new Vector3[4];
+            rt.GetWorldCorners(corners);
+            Vector3 worldCenter = (corners[0] + corners[2]) * 0.5f;
+            Canvas canvas = _multiplayerButtonGo.GetComponentInParent<Canvas>();
+            Camera uiCam = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+            Vector2 screenCenter = RectTransformUtility.WorldToScreenPoint(uiCam, worldCenter);
+            PointerEventData ped = new PointerEventData(EventSystem.current) { position = screenCenter };
+            List<RaycastResult> hits = new List<RaycastResult>();
+            if (EventSystem.current != null) EventSystem.current.RaycastAll(ped, hits);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("buttonCenter=").Append(screenCenter.x.ToString("F0")).Append(",").Append(screenCenter.y.ToString("F0"));
+            sb.Append(" screen=").Append(Screen.width).Append("x").Append(Screen.height);
+            Button btn = _multiplayerButtonGo.GetComponent<Button>();
+            sb.Append(" btn=").Append(btn != null ? (btn.interactable ? "interactable" : "disabled") : "null");
+            Graphic rootGraphic = _multiplayerButtonGo.GetComponent<Graphic>();
+            sb.Append(" rootGraphic=").Append(rootGraphic != null ? (rootGraphic.GetType().Name + (rootGraphic.raycastTarget ? "+ray" : "+NO_RAY")) : "null");
+            sb.Append(" hits=").Append(hits.Count);
+            for (int i = 0; i < hits.Count && i < 4; i++)
+            {
+                GameObject hgo = hits[i].gameObject;
+                sb.Append(" | ").Append(i).Append(":").Append(hgo != null ? hgo.name : "null");
+            }
+            return sb.ToString();
+        }
+
+        // 调试：模拟点击“多人游戏”按钮与随后原版“开始游戏”按钮，验证多人页切换链路（仅测试脚本调用）
+        internal string DebugSimulateClickChainForTest()
+        {
+            StringBuilder sb = new StringBuilder();
+            if (_multiplayerButtonGo == null) return "no multiplayer button";
+            Button btn = _multiplayerButtonGo.GetComponent<Button>();
+            if (btn != null) btn.onClick.Invoke();
+            sb.Append("afterMultiClick=").Append(_multiSelected ? "selected" : "not_selected");
+            sb.Append(" text=").Append(_multiplayerButtonText != null ? _multiplayerButtonText.text : "null");
+            if (_tsc != null && _tsc.modeSelectStartButton != null)
+            {
+                _tsc.modeSelectStartButton.onClick.Invoke();
+                sb.Append(" page2ActiveAfterStart=").Append(_page2Go != null && _page2Go.activeInHierarchy);
+            }
+            // 调试强展时 TitleScreenController 不一定真的处于 ModeSelectState（原版开始按钮的监听是进入该状态时才绑定的），
+            // 所以再直接调用一次 Harmony 前缀会走的入口，验证拦截与第 2 页展示逻辑本身
+            bool intercepted = TryInterceptModePlay();
+            sb.Append(" intercept=").Append(intercepted);
+            sb.Append(" page2ActiveAfterIntercept=").Append(_page2Go != null && _page2Go.activeInHierarchy);
+            return sb.ToString();
+        }
+
         // 调试：输出指定页模式/地图按钮的交互与着色状态
         internal string DebugDescribeToggles(bool page3)
         {
@@ -432,8 +484,27 @@ namespace LMaxLanCoop
             Button btn = go.GetComponent<Button>();
             if (btn != null)
             {
+                btn.interactable = true;
+                btn.enabled = true;
                 btn.onClick.RemoveAllListeners();
                 if (onClick != null) btn.onClick.AddListener(() => onClick());
+            }
+            // 保险：克隆按钮的所有图形都打开 raycastTarget，避免模板按钮的 Image 被关掉后点不到
+            CanvasGroup btnCg = go.GetComponent<CanvasGroup>();
+            if (btnCg != null) { btnCg.alpha = 1f; btnCg.interactable = true; btnCg.blocksRaycasts = true; }
+            // 保险：克隆按钮必须有覆盖整个按钮 RectTransform 的点击接收面；
+            // 原版按钮的 Image 可能被模板隐藏/移除，只靠文字做 raycast 会出现“看得见但点不到”
+            Graphic rootGraphic = go.GetComponent<Graphic>();
+            if (rootGraphic == null)
+            {
+                Image hit = go.AddComponent<Image>();
+                hit.color = new Color(0f, 0f, 0f, 0f);
+                hit.raycastTarget = true;
+            }
+            else
+            {
+                rootGraphic.enabled = true;
+                rootGraphic.raycastTarget = true;
             }
             TMP_Text tmp = go.GetComponentInChildren<TMP_Text>(true);
             if (tmp != null)
@@ -544,7 +615,12 @@ namespace LMaxLanCoop
                     singleTg.onValueChanged.AddListener(isOn => { if (isOn) SetMultiSelected(false); });
                 }
             }
-            if (groupRt != null) LayoutRebuilder.ForceRebuildLayoutImmediate(groupRt);
+            if (groupRt != null)
+            {
+                // 三个模式整体左移，给右侧“多人游戏”按钮留出更明显的间距
+                groupRt.anchoredPosition = groupRt.anchoredPosition + new Vector2(-90f, 0f);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(groupRt);
+            }
             Canvas.ForceUpdateCanvases();
 
             // 计算三个模式按钮的紧包围框（转到面板本地坐标）
@@ -637,16 +713,18 @@ namespace LMaxLanCoop
             if (soloLabel != null)
             {
                 RectTransform rt = soloLabel.rectTransform;
-                Vector2 localCenter = new Vector2((fMin.x + fMax.x) * 0.5f, fMax.y);
+                // 标签整体放到框线上方，避免文字盖住顶部线框
                 rt.anchorMin = rt.anchorMax = Vector2.zero;
                 rt.pivot = new Vector2(0.5f, 0.5f);
-                rt.anchoredPosition = localCenter - origin;
-                rt.sizeDelta = new Vector2(110f, 22f);
+                rt.anchoredPosition = new Vector2((fMin.x + fMax.x) * 0.5f - origin.x, fMax.y + 14f - origin.y);
+                rt.sizeDelta = new Vector2(110f, 20f);
                 soloLabel.gameObject.SetActive(true);
             }
 
-            // 多人游戏按钮：放在框右侧，垂直居中（优先贴近框，若超出则向左收）
-            float btnCenterX = Mathf.Min(fMax.x + buttonGap + buttonW * 0.5f, panelRt.rect.xMax - margin - buttonW * 0.5f);
+            // 多人游戏按钮：固定在面板右侧区域，模式组左移后与框拉开距离
+            float rightSlotX = panelRt.rect.xMax - 26f - buttonW * 0.5f;
+            float minSlotX = fMax.x + buttonGap + buttonW * 0.5f;
+            float btnCenterX = Mathf.Max(minSlotX, Mathf.Min(rightSlotX, panelRt.rect.xMax - margin - buttonW * 0.5f));
             Vector2 btnLocal = new Vector2(btnCenterX, (fMin.y + fMax.y) * 0.5f);
             Button multiBtn = CreateButton(panelGo.transform, "CoopMultiplayerButton", "多人游戏",
                 Vector2.zero, Vector2.zero, new Vector2(0.5f, 0.5f), btnLocal - origin, new Vector2(buttonW, buttonH),
@@ -660,15 +738,6 @@ namespace LMaxLanCoop
                     _multiplayerButtonText.fontSize = 20f;
                     _multiplayerTextBaseColor = _multiplayerButtonText.color;
                 }
-            }
-
-            // 原版三个模式 Toggle：被点击（isOn=true）就退出“多人选中”状态，恢复原版单人流程
-            Toggle[] origToggles = groupRt != null ? groupRt.GetComponentsInChildren<Toggle>(true) : new Toggle[0];
-            for (int i = 0; i < origToggles.Length; i++)
-            {
-                Toggle t = origToggles[i];
-                if (t == null) continue;
-                t.onValueChanged.AddListener(isOn => { if (isOn) SetMultiSelected(false); });
             }
         }
 
@@ -709,6 +778,8 @@ namespace LMaxLanCoop
             if (_multiplayerButtonText != null)
             {
                 _multiplayerButtonText.color = selected ? new Color(1f, 0.82f, 0.35f, 1f) : _multiplayerTextBaseColor;
+                // 选中后加对勾，点击反馈一眼可见
+                _multiplayerButtonText.text = selected ? "√ 多人游戏" : "多人游戏";
             }
         }
 
@@ -1330,11 +1401,12 @@ namespace LMaxLanCoop
                     null, backStyle: false);
                 if (readyBtn != null)
                 {
-                    // 去掉原版按钮附加脚本（它会按选中态把文字颜色改回暗金色），让准备状态用绿/红清晰可见
+                    // 去掉原版按钮附加脚本（它会按选中态把文字颜色改回暗金色），让准备状态用绿/红清晰可见；
+                    // 保留 Button 和 Graphic（我们自己补的透明点击底图/文字），否则准备框也会点不到
                     MonoBehaviour[] extra = readyBtn.GetComponents<MonoBehaviour>();
                     for (int k = 0; k < extra.Length; k++)
                     {
-                        if (extra[k] == null || extra[k] is Button) continue;
+                        if (extra[k] == null || extra[k] is Button || extra[k] is Graphic) continue;
                         DestroyImmediateSafe(extra[k]);
                     }
                     TMP_Text rtTmp = readyBtn.GetComponentInChildren<TMP_Text>(true);

@@ -374,6 +374,13 @@ namespace LMaxLanCoop
                     else if (stage == "page3") ui.DebugShowPage3ForTest();
                     yield return new WaitForSecondsRealtime(0.3f);
                     LanCoopPlugin.Log.LogInfo("[AutoTest] ui stage=" + stage + " page1Bounds=" + ui.DebugDescribePage1());
+                    if (stage == "page1") LanCoopPlugin.Log.LogInfo("[AutoTest] page1 probe=" + ui.DebugProbeMultiplayerButton());
+                    else if (stage == "page1click")
+                    {
+                        LanCoopPlugin.Log.LogInfo("[AutoTest] page1 probe=" + ui.DebugProbeMultiplayerButton());
+                        yield return new WaitForSecondsRealtime(0.2f);
+                        LanCoopPlugin.Log.LogInfo("[AutoTest] page1 clickChain=" + ui.DebugSimulateClickChainForTest());
+                    }
                     if (stage == "page2") LanCoopPlugin.Log.LogInfo("[AutoTest] page2 toggles=" + ui.DebugDescribeToggles(false));
                     else if (stage == "page3") LanCoopPlugin.Log.LogInfo("[AutoTest] page3 toggles=" + ui.DebugDescribeToggles(true));
                 }
