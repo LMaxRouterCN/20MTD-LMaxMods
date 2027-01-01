@@ -20,9 +20,10 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
+        // 0.8.6：升级瞬间立即播回原版人物升级演出（闪白 + LevelupFX + 迷雾圈扩散），按 F/ESC 只负责打开选择面板。
         // 0.8.5：拾取范围改为读取玩家真实 PickupRange 碰撞体，本配置仅作为无法读取时的兜底半径（原版基础半径 2.0）
         // 0.8.4：单人隔离（目录懒抓取 + 补丁早退）；0.8.3：房客也拥有普通怪刷怪区（Boss 仍跟随房主位置）
-        public const string PluginVersion = "0.8.5";
+        public const string PluginVersion = "0.8.6";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;

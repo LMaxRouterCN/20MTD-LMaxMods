@@ -20,7 +20,8 @@ namespace LMaxLanCoop
     /// 2. 升级不再立刻弹出选择框，而是进入待选队列，屏幕中下方提示“选择n个升级(F)”，按 F 或 ESC 才打开原版升级界面；
     /// 3. 一次只选一个升级：确认后播完原版收尾动画即关面板，若队列里还有剩余升级则重新显示提示，必须再次按 F/ESC 才开下一次；
     /// 4. 全程留在 CombatState 内，不切 PowerupMenuState / PauseState，保证世界继续运行期间 CombatState 的升级、受击、拾取、死亡监听都不丢；
-    /// 5. 升级动画（屏幕闪白、levelupAnimator、迷雾圈缩放、音效、面板开关与 1 秒收尾）与原版 PowerupMenuState 保持一致。
+    /// 5. 升级动画与原版 PowerupMenuState 保持一致；0.8.6 起把“升级瞬间的角色演出”（第一次闪白、levelupAnimator、迷雾圈扩散）与“打开选择面板”（第二次闪白、面板音效、面板 Show）拆开：
+    ///    升级瞬间立即播角色演出，按 F/ESC 只负责闪白/音效/打开面板，避免升级发生时看不到人物升级特效。
     /// 仅当联机会话 Active（房主或房客本地战斗）时启用；单机流程完全走原版。
     /// </summary>
     internal sealed class CoopBattleMenu : MonoBehaviour
@@ -64,8 +65,16 @@ namespace LMaxLanCoop
         private int _token;
         private Coroutine _routine;
 
-        // 记录当前是否处于升级/枪械进化的原版视觉动画中，外部打断时需要把雾圈、枪械动画恢复原状。
-        private bool _levelUpVisualActive;
+        // 0.8.6：升级瞬间的角色演出独立于菜单模式运行（协程令牌与菜单令牌分开，开/关面板不会打断角色特效）。
+        private int _fxToken;
+        private Coroutine _fxRoutine;
+        private int _levelUpFogTweenId = -1;
+        // 演出协程（含雾圈收回）是否仍在跑；离开战斗/重开/打断时需要强制中止。
+        private bool _levelUpPresentationActive;
+        // 是否处在升级演出开场 0.6 秒内；按 F/ESC 打开面板时若为真，先等角色演出播完再弹面板。
+        private bool _levelUpPreludeActive;
+
+        // 记录枪械进化的原版视觉动画是否正在进行，外部打断时需要把枪械动画恢复原状。
         private bool _gunEvoVisualActive;
 
         // 子菜单通过 ESC 由 UI Cancel 事件返回暂停层时记录帧号，避免同一次 ESC 又被 OnPauseAction 当成“关闭暂停菜单”。
@@ -149,6 +158,7 @@ namespace LMaxLanCoop
             // 场景卸载兜底：尽量把本地输入锁与鼠标自动瞄准还原，避免残留到别的场景。
             // 不触碰 UI 面板（随场景销毁）与音频低通（新场景状态会自己接管）。
             InvalidateRoutine();
+            StopLevelUpPresentation(false);
             UnlockLocalPlayer(false);
             if (!ReferenceEquals(Instance, this)) return;
             Instance = null;
@@ -157,15 +167,21 @@ namespace LMaxLanCoop
         // ---------------- 外部补丁入口 ----------------
 
         /// <summary>
-        /// 原版 CombatState.OnLevelUP 的联机接管：不切 PowerupMenuState / GunEvoMenuState，只入队并立即播原版升级提示音。
+        /// 原版 CombatState.OnLevelUP 的联机接管：不切 PowerupMenuState / GunEvoMenuState，只入队并立即播放原版升级瞬间的音画反馈。
         /// </summary>
         public void HandleLevelUp(int level)
         {
             if (!IsCoopBattleActive()) return;
             bool gunEvo = level == 20;
             _pending.Enqueue(gunEvo ? ChoiceKind.GunEvolution : ChoiceKind.Powerup);
-            // 原版在进入 PowerupMenuState 之前会立刻播放 levelUpSFX；这里保留同款即时听觉反馈（20 级枪械进化原版走另一套音效，延后到打开面板时播）。
-            if (!gunEvo && _gc != null && _gc.levelUpSFX != null) _gc.levelUpSFX.Play();
+            // 原版非 20 级升级会在 CombatState.OnLevelUP 立刻播 levelUpSFX，接着进入 PowerupMenuState 播 PlayLevelUpAnimationCR 前半段；
+            // 0.8.6 起把这段“升级瞬间”的音画反馈放回升级瞬间：角色 LevelupFX、闪白、迷雾圈扩散都立即出现。
+            // 20 级枪械进化的枪械动画需要随选择面板常驻，仍延后到按 F/ESC 打开面板时播。
+            if (!gunEvo && _gc != null)
+            {
+                if (_gc.levelUpSFX != null) _gc.levelUpSFX.Play();
+                StartLevelUpPresentation();
+            }
             LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 升级暂存 level=" + level + " kind=" + (gunEvo ? "GunEvo" : "Powerup")
                 + " pending=" + _pending.Count + " mode=" + _mode);
         }
@@ -233,7 +249,8 @@ namespace LMaxLanCoop
         /// <summary>原版状态机即将离开战斗状态（开箱、恶魔交易、重开、结算、切标题等）时由 Transition Prefix 调用，立刻收尾个人菜单。</summary>
         public void OnBeforeLeavingCombatState()
         {
-            if (_mode == Mode.None) return;
+            // 0.8.6：升级瞬间的角色演出独立于菜单模式，即使没开菜单也可能正在播（例如升级后马上触发开箱 / 死亡）。
+            if (_mode == Mode.None && !_levelUpPresentationActive) return;
             // 外部状态切换会自行接管低通与 HUD；这里只藏掉个人菜单、恢复本地输入锁与升级视觉。
             TeardownOverlay(true, false, false);
         }
@@ -272,7 +289,7 @@ namespace LMaxLanCoop
         {
             if (!IsCoopBattleActive())
             {
-                if (_mode != Mode.None || _pending.Count > 0)
+                if (_mode != Mode.None || _pending.Count > 0 || _levelUpPresentationActive)
                 {
                     bool inCombat = _gc != null && _gc.CurrentState is CombatState;
                     TeardownOverlay(false, inCombat, inCombat);
@@ -578,7 +595,116 @@ namespace LMaxLanCoop
             }
         }
 
-        // ---- 普通升级：完全复刻原版 PowerupMenuState.PlayLevelUpAnimationCR（只是不调用 PauseController.Pause） ----
+        // ---- 升级瞬间的角色演出与普通升级面板 ----
+
+        /// <summary>
+        /// 0.8.6：在升级瞬间启动原版 PlayLevelUpAnimationCR 的前半段（第一次闪白、人物 LevelupFX Start、迷雾圈 0.7 秒放大到 2 倍）。
+        /// 不碰菜单模式/输入锁；0.6 秒后放开“可显示面板”闸门，0.7 秒后自动播 End 并把迷雾圈收回 1 倍，避免等 F 期间常驻双倍视野。
+        /// </summary>
+        private void StartLevelUpPresentation()
+        {
+            if (_gc == null) return;
+            InvalidateFxRoutine();
+            _levelUpPresentationActive = true;
+            _levelUpPreludeActive = true;
+            int token = _fxToken;
+            _fxRoutine = StartCoroutine(LevelUpPresentationRoutine(token));
+        }
+
+        private IEnumerator LevelUpPresentationRoutine(int token)
+        {
+            // 连续升级/连续触发时先取消上一轮残留的迷雾圈缩放 tween，避免多个 scale tween 同时写同一个 Transform。
+            CancelLevelUpFogTween();
+            if (_gc.screenFlash != null) _gc.screenFlash.Flash(1);
+            if (_gc.levelupAnimator != null)
+            {
+                _gc.levelupAnimator.gameObject.SetActive(true);
+                _gc.levelupAnimator.SetTrigger("Start");
+            }
+            TweenLevelUpFog(new Vector3(2f, 2f, 1f), 0.7f, LeanTweenType.easeOutBack);
+
+            // 原版 0.6 秒后是第二次闪白 + 面板音效 + 0.1 秒后显示面板；
+            // 联机面板要按 F/ESC 才打开，这里只释放闸门，第二次闪白/菜单音效/面板 Show 由 OpenUpgradeChoiceRoutine 紧接着按原版顺序播。
+            yield return new WaitForSecondsRealtime(0.6f);
+            if (token != _fxToken) yield break;
+            _levelUpPreludeActive = false;
+
+            // 再等 0.1 秒凑满原版 0.7 秒的角色演出，然后自动把迷雾圈收回 1 倍、触发 LevelupFX End。
+            yield return new WaitForSecondsRealtime(0.1f);
+            if (token != _fxToken) yield break;
+            EndLevelUpVisual(0.5f);
+            yield return new WaitForSecondsRealtime(0.5f);
+            if (token != _fxToken) yield break;
+            _levelUpFogTweenId = -1;
+            _fxRoutine = null;
+            _levelUpPresentationActive = false;
+        }
+
+        /// <summary>启动一次玩家迷雾圈的缩放 tween 并记录 id，方便新演出/强制收尾时精确取消。</summary>
+        private void TweenLevelUpFog(Vector3 target, float duration, LeanTweenType ease)
+        {
+            if (_gc == null || _gc.playerFogRevealer == null) return;
+            CancelLevelUpFogTween();
+            _levelUpFogTweenId = LeanTween.scale(_gc.playerFogRevealer, target, duration)
+                .setEase(ease).setIgnoreTimeScale(true).id;
+        }
+
+        private void CancelLevelUpFogTween()
+        {
+            if (_levelUpFogTweenId < 0) return;
+            int id = _levelUpFogTweenId;
+            _levelUpFogTweenId = -1;
+            try { LeanTween.cancel(id); } catch { }
+        }
+
+        /// <summary>原版 EndLevelUpAnimationCR 的视觉收尾：触发 LevelupFX End 并把迷雾圈收回 1 倍。</summary>
+        private void EndLevelUpVisual(float fogDuration)
+        {
+            if (_gc == null) return;
+            if (_gc.levelupAnimator != null) _gc.levelupAnimator.SetTrigger("End");
+            if (_gc.playerFogRevealer == null) return;
+            if (fogDuration > 0f)
+            {
+                TweenLevelUpFog(Vector3.one, fogDuration, LeanTweenType.easeOutCubic);
+            }
+            else
+            {
+                CancelLevelUpFogTween();
+                _gc.playerFogRevealer.transform.localScale = Vector3.one;
+            }
+        }
+
+        /// <summary>
+        /// 强制中止升级瞬间的角色演出并还原雾圈。
+        /// restoreVisual=true：触发 LevelupFX End 并把被本轮演出改过缩放的迷雾圈恢复为 1 倍（离开战斗/重开/打断时用）；
+        /// false：仅对象销毁兜底，只停协程与 tween，不碰场景视觉。
+        /// </summary>
+        private void StopLevelUpPresentation(bool restoreVisual)
+        {
+            bool wasActive = _levelUpPresentationActive;
+            bool hadFogTween = _levelUpFogTweenId >= 0;
+            InvalidateFxRoutine();
+            _levelUpPreludeActive = false;
+            _levelUpPresentationActive = false;
+            CancelLevelUpFogTween();
+            if (!restoreVisual || _gc == null) return;
+            if (wasActive && _gc.levelupAnimator != null) _gc.levelupAnimator.SetTrigger("End");
+            // 只有本轮演出确实控制过雾圈缩放时才把它写回 1 倍，避免干扰原版 InitState/死亡状态自己的雾圈 tween。
+            if ((wasActive || hadFogTween) && _gc.playerFogRevealer != null)
+            {
+                _gc.playerFogRevealer.transform.localScale = Vector3.one;
+            }
+        }
+
+        private void InvalidateFxRoutine()
+        {
+            _fxToken++;
+            if (_fxRoutine != null)
+            {
+                try { StopCoroutine(_fxRoutine); } catch { }
+                _fxRoutine = null;
+            }
+        }
 
         private void GeneratePowerups()
         {
@@ -598,22 +724,16 @@ namespace LMaxLanCoop
         private IEnumerator OpenUpgradeChoiceRoutine()
         {
             int token = _token;
-            _levelUpVisualActive = true;
 
-            // ↓↓↓ 以下顺序与原版 PlayLevelUpAnimationCR 逐行一致（升级特效不改）
-            if (_gc.screenFlash != null) _gc.screenFlash.Flash(1);
-            if (_gc.levelupAnimator != null)
+            // 0.8.6：第一次闪白、人物 LevelupFX、迷雾圈扩散已经在 HandleLevelUp 的升级瞬间播过；
+            // 如果玩家在开场 0.6 秒内就按了 F/ESC，先等这一刻过去再弹面板，保持原版“先角色演出、后选择面板”的顺序。
+            while (_levelUpPreludeActive)
             {
-                _gc.levelupAnimator.gameObject.SetActive(true);
-                _gc.levelupAnimator.SetTrigger("Start");
+                yield return null;
+                if (token != _token) yield break;
             }
-            if (_gc.playerFogRevealer != null)
-            {
-                LeanTween.scale(_gc.playerFogRevealer, new Vector3(2f, 2f, 1f), 0.7f)
-                    .setEase(LeanTweenType.easeOutBack).setIgnoreTimeScale(true);
-            }
-            yield return new WaitForSecondsRealtime(0.6f);
-            if (token != _token) yield break;
+
+            // 原版 PlayLevelUpAnimationCR 0.6 秒后的阶段：第二次闪白 + 面板音效 + 等 0.1 秒后显示面板。
             if (_gc.screenFlash != null) _gc.screenFlash.Flash(1);
             if (_gc.powerupMenuSFX != null) _gc.powerupMenuSFX.Play();
             yield return new WaitForSecondsRealtime(0.1f);
@@ -665,16 +785,12 @@ namespace LMaxLanCoop
             StartTrackedRoutine(CloseUpgradeChoiceRoutine(true));
         }
 
-        /// <summary>原版 EndLevelUpAnimationCR 的收尾动画 + 面板关闭；不切换状态机、不调用 PauseController.UnPause。</summary>
+        /// <summary>面板关闭收尾：隐藏面板并等 1 秒；不切换状态机、不调用 PauseController.UnPause。</summary>
         private IEnumerator CloseUpgradeChoiceRoutine(bool cancelled)
         {
             int token = _token;
-            if (_gc.levelupAnimator != null) _gc.levelupAnimator.SetTrigger("End");
-            if (_gc.playerFogRevealer != null)
-            {
-                LeanTween.scale(_gc.playerFogRevealer, new Vector3(1f, 1f, 1f), 0.5f)
-                    .setEase(LeanTweenType.easeOutCubic).setIgnoreTimeScale(true);
-            }
+            // 0.8.6：LevelupFX 的 End 与迷雾圈缩回已经由升级瞬间演出在 0.7 秒自行收尾；
+            // 这里不再重复触发 End/雾圈 tween，避免和玩家在面板打开期间新触发的下一轮升级演出互相覆盖。
             if (_gc.powerupMenu != null) _gc.powerupMenu.ConfirmEvent -= OnPowerupConfirm;
             if (_gc.powerupRerollButton != null)
             {
@@ -682,7 +798,6 @@ namespace LMaxLanCoop
                 _gc.powerupRerollButton.gameObject.SetActive(false);
             }
             if (_gc.powerupMenuPanel != null) _gc.powerupMenuPanel.Hide();
-            _levelUpVisualActive = false;
 
             // 与原版一致的 1 秒收尾；只是期间不再冻结世界，本地玩家仍由本菜单锁住，收尾结束立刻恢复操作。
             yield return new WaitForSecondsRealtime(1f);
@@ -811,16 +926,9 @@ namespace LMaxLanCoop
 
             if (_gc != null)
             {
-                // 1. 还原可能正在播放的升级/枪械进化视觉，避免雾圈留在 2 倍大小或枪械停在进化预览动画上
-                if (_levelUpVisualActive)
-                {
-                    _levelUpVisualActive = false;
-                    if (_gc.levelupAnimator != null) _gc.levelupAnimator.SetTrigger("End");
-                    if (_gc.playerFogRevealer != null)
-                    {
-                        LeanTween.scale(_gc.playerFogRevealer, Vector3.one, 0.2f).setEase(LeanTweenType.easeOutCubic).setIgnoreTimeScale(true);
-                    }
-                }
+                // 1. 还原可能正在播放的升级/枪械进化视觉：升级瞬间演出独立于菜单，可能没开菜单也在播；
+                //    强制收尾会停协程、取消雾圈 tween 并把雾圈直接恢复 1 倍，避免离开战斗后残留半截缩放或与新状态 tween 打架。
+                StopLevelUpPresentation(true);
                 if (_gunEvoVisualActive)
                 {
                     _gunEvoVisualActive = false;
