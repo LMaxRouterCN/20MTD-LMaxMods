@@ -168,6 +168,8 @@ namespace LMaxLanCoop
         private static int s_gunCatalogLoggedCount;
         // 0.4.0：角色/枪械资源强引用缓存。战斗场景只加载了本地玩家的角色与枪，远端玩家代理需要按名字拿模板，
         // 在标题页菜单还活着时抓一份，避免切场景后资源被卸载导致找不到别人的角色/枪。
+        // 0.8.4：不再于标题页常驻每秒扫描，只在玩家真正进入多人流程（开房/加入房间）时抓取，会话结束即释放；
+        // 单人不触发抓取、也不持有这些资源的静态强引用。
         private static readonly List<CharacterData> s_characterCatalog = new List<CharacterData>();
         private static readonly List<GunData> s_gunDataCatalog = new List<GunData>();
 
@@ -204,6 +206,16 @@ namespace LMaxLanCoop
             }
         }
 
+        // 0.8.4：会话结束回 Idle 时释放标题页抓取的全枪/角色/弹体强引用缓存，避免单人游玩（包括联机后再打单人）
+        // 一直保活这些资源；下次再进多人流程会在 EnterLobbyAsHost / JoinRoom 重新抓取（标题页资源仍在）。
+        public static void ReleaseGunCatalog()
+        {
+            s_gunBulletCatalog.Clear();
+            s_gunDataCatalog.Clear();
+            s_characterCatalog.Clear();
+            s_gunCatalogLoggedCount = 0;
+        }
+
         public static CoopSession Ensure()
         {
             if (Instance != null) return Instance;
@@ -232,6 +244,8 @@ namespace LMaxLanCoop
             if (Instance == this) Instance = null;
             CleanupSessionObjects();
             DisposeNetwork();
+            // 0.8.4：插件卸载/退出时一并释放联机目录强引用
+            ReleaseGunCatalog();
         }
 
         // ---------------- 世界角色（0.8.2：LocalAuthority / RemoteReplica） ----------------
@@ -697,6 +711,8 @@ namespace LMaxLanCoop
             _pickupSeenIds.Clear();
             _statusText = "已断开: " + reason;
             CoopPause.ResetForSession();
+            // 0.8.4：会话彻底结束（Role=None/Phase=Idle）后释放多人流程抓取的资源强引用，后续单人不再常驻占用
+            ReleaseGunCatalog();
             // 0.8.2：标题/大厅阶段结束会话时撤销副本加载意图；若当前仍在房客 Battle 场景内（断线等待、F10 断开等），
             // 保持副本世界直到该 Battle 场景卸载，避免把已被联机准备清空过的本地场景重新当成权威世界运行
             ClearClientReplicaRequestIfNotInBattle("会话结束且不在 Battle 场景");
@@ -765,6 +781,8 @@ namespace LMaxLanCoop
         /// <summary>进入多人游戏大厅并自动创建房间（主机身份）。</summary>
         public bool EnterLobbyAsHost(int modeIndex, int mapIndex)
         {
+            // 0.8.4：开房是多人流程入口，此时仍在标题页（全量角色/枪械资源在场），在此一次性抓取联机代理需要的目录
+            CaptureGunCatalog();
             ResetForNewSession();
             _role = CoopRole.Host;
             _phase = CoopPhase.Lobby;
@@ -863,6 +881,8 @@ namespace LMaxLanCoop
         public bool JoinRoom(RoomInfo room)
         {
             if (room == null || room.HostEndPoint == null) return false;
+            // 0.8.4：加入房间同样是多人流程入口，在标题页一次性抓取联机代理目录（单人不会走到这里）
+            CaptureGunCatalog();
             // 记下自己原来的模式/地图：加入失败时尝试重建自己的大厅
             if (_role == CoopRole.Host && _phase == CoopPhase.Lobby)
             {

@@ -488,6 +488,8 @@ namespace LMaxLanCoop
         // 避免把主机镜像的诅咒误当成“本地已诅咒”而漏发状态意图）。
         internal bool IsClientCurseTargetLocal(CurseSystem cs, GameObject target)
         {
+            // 0.8.4：单人/非房客战斗阶段没有本地影子诅咒语义，直接返回 false，避免无意义的反射读取
+            if (_role != CoopRole.Client || _phase != CoopPhase.Active) return false;
             if (cs == null || target == null) return false;
             Health h = target.GetComponent<Health>();
             if (h == null) return false;

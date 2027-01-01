@@ -1,10 +1,10 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.3，联机协议 v11）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.4，联机协议 v11）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
-> 联机兼容说明：联机时只同步原版角色、原版枪械与房主世界里的怪物。`LMaxMonstersAndSpawning` 的自定义无尽怪物只绑定森林地图（`PF_EndlessForestMap`）：选择“无限模式 + 森林”时可随房主世界正常出现；选择“无尽 + 神庙/南瓜地”时地图由标准图合成，只跑原版无尽循环，不会触发自定义无尽怪物。单机安装本模组不会改变原版行为（所有补丁仅在联机会话激活时生效）。
+> 联机兼容说明：联机时只同步原版角色、原版枪械与房主世界里的怪物。`LMaxMonstersAndSpawning` 的自定义无尽怪物只绑定森林地图（`PF_EndlessForestMap`）：选择“无限模式 + 森林”时可随房主世界正常出现；选择“无尽 + 神庙/南瓜地”时地图由标准图合成，只跑原版无尽循环，不会触发自定义无尽怪物。单机安装本模组不会改变原版玩法行为（所有 Harmony 补丁只在联机会话激活时生效）；0.8.4 起单人既不执行联机目录扫描，也不长期持有联机资源强引用；标题页仍保留“多人游戏”入口与第 1 页的单人/多人分区外观（进入联机的必要 UI，属于有意的界面改造）。
 
 ## 使用方式（0.4.1 多人游戏大厅）
 
@@ -111,6 +111,13 @@
     - **不改的部分**：`BossSpawner`、`LMaxMonstersAndSpawning` 的 `EndlessBossDirector` / `EndlessForestDirector` / `BrainTreeSpawnDirector` / `EndlessTreeSystem` 等 Boss 与环境排期仍以房主位置为锚点；注入 `HordeSpawner` 的普通怪（缺失怪补齐）自然随普通刷怪区一起在各玩家周围出现。房客本地仍然禁用一切刷怪入口。
     - **实测（0.8.3 双开，标准森林）**：房客把本地角色传送到约 300 单位外后，主机端 `nearHost` 保持在 12~14、`nearClient` 从 0 增长到 4（18 秒内），`enemiesTotal` 52→100；房客端本地木偶 `nearSelf` 持续为 3~5（`puppetsTotal` 46→66），`nearHostStart` 为 12~17，两端检查 `host_far_client_has_spawns ok=True` / `client_far_has_puppets_around_self ok=True`，无异常日志。
 
+22. 0.8.4 单人隔离（协议 v11 不变：联机目录懒抓取与释放、补丁热路径早退）：
+    - **根因**：0.4.0～0.8.3 期间 `LanCoopPlugin.Update` 只要当前场景是 `TitleScreen` 就每秒执行一次 `CoopSession.CaptureGunCatalog()`（`Resources.FindObjectsOfTypeAll<GunData/CharacterData>`），并把 `GunData`/`CharacterData`/子弹 prefab 存入静态 `List/Dictionary` 强引用；单人玩家从不联机也会触发扫描并长期保活这些资源。另外若干 Harmony 补丁在单人下虽然结果为空转，仍会进入 helper（其中 `CurseSystem.Curse` Prefix 还会反射读取 `_cursedTargets`，`Health` HostTrack 每次伤害都做旧 HP 记录与差值计算）。
+    - **目录懒抓取**：删除 `LanCoopPlugin.Update` 的每秒扫描与 `_nextGunCatalogScanAt`；改为只在多人流程入口 `CoopSession.EnterLobbyAsHost` / `CoopSession.JoinRoom` 抓取一次（此时仍在标题页，全量角色/枪械资源在场，房主代理/人机/房客技能解析不受影响）。新增 `CoopSession.ReleaseGunCatalog()`，在会话彻底结束回 Idle 的 `StopSessionInternal` 与 `OnDestroy` 里清空静态目录，联机后再打单人也不会继续持有这些资源；下次再进多人流程重新抓取。
+    - **补丁热路径早退**：`ProjectileFactory.SpawnProjectile` Prefix/Postfix、`ObjectPooler.GetPooledObject`、`Health.TakeDamage/HPChange/AutoKill` 的影子拦截（仅 `IsClientActive`）与主机 HostTrack（仅 `IsHostActive`，单人不再算差值）、`FreezeSystem.Freeze/IsFrozen`、`MoveComponent2D.set_vector` 击退、`BurnSystem.Burn`、`CurseSystem.Curse`（仅 `IsClientActive` 才做反射读列表）、`BurnSystem.IsBurning/IsCursed` 镜像、`EnemyAreaProjectile.TargetPos/OnTargetReached` 都增加角色/阶段前置门控；`PauseController.Pause(float)` 的 `MiniPauseArmed` 只在联机会话激活时置位（Postfix 仍恒清零）。`CoopSession.IsClientCurseTargetLocal` 自身也加角色/阶段早退，防止误用。
+    - **单人路径结论**：补丁仍全局注册（Harmony 注册本身无法按局切换），但单人每次进入只做一两个静态 bool 判断后立即返回原版；联机会话、代理、刷怪区、HUD、世界角色场景回调在单人都不生效；`AIComponent.OnDestroy` 守卫保留（避免原版切场景 NRE）。标题页第 1 页的多人入口与分区外观仍是刻意保留的 UI 改造，若需要“单人完全看不出变化”需要另行调整入口形态。
+    - **实测（0.8.4）**：纯单人启动停留在标题页 9 秒，日志中 `captured gun bullet catalog` 出现 0 次，仅加载 `0.8.4` 与 `harmony patches applied`，无异常；双开自动测试（Host/Client 各带 `--lmaxmp-auto`）两端各抓取 1 次（`captured gun bullet catalog size=31`），顺利建房/进大厅/开始战斗，客户端 `puppets` 36→55、`spawned=72 matched=72`，两端无 `Exception/ERROR` 日志。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -187,11 +194,11 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.3）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.4）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot`（0.8.4 起标题页不再常驻扫描全枪目录，改由 `CoopSession` 在多人流程入口抓取/会话结束释放） |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
-| `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录；0.8.2 起维护 Battle 场景实例级世界角色 `IsLocalWorldReplica`（`RemoteReplica` 覆盖房客加载/战斗/结算/断线等待，场景卸载恢复 `LocalAuthority`）并通过 `sceneLoaded`/`sceneUnloaded` 驱动角色切换事件 |
+| `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录；0.8.2 起维护 Battle 场景实例级世界角色 `IsLocalWorldReplica`（`RemoteReplica` 覆盖房客加载/战斗/结算/断线等待，场景卸载恢复 `LocalAuthority`）并通过 `sceneLoaded`/`sceneUnloaded` 驱动角色切换事件；0.8.4 起联机角色/枪械/弹体目录只在 `EnterLobbyAsHost`/`JoinRoom` 抓取，`StopSessionInternal`/`OnDestroy` 释放 |
 | `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属与飞行结算、房主退出结束、房客退出/重连 |
 | `CoopSession.Skills.cs` | 0.4.3 房客技能桥（技能弹体/WeaponSummon 命中、0.4.5 起 Vacuum 吸引场）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集；0.5.0 起停用旧 HarmfulOnContact 伤害场上报，登记转发的本地技能弹体立即关闭碰撞体防双计 |
 | `CoopSession.ShadowDamage.cs` | 0.5.0（协议 v8）影子受击体统一伤害意图通道：拦截客户端 `Health.TakeDamage/HPChange/AutoKill`、按原版公式套用房客词条修正、按目标/类型合并节流发送 `ShadowDamage(27)`、主机侧精确复刻原版扣血与死亡/受击通知 |

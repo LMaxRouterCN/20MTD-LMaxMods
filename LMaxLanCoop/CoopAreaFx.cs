@@ -27,7 +27,8 @@ namespace LMaxLanCoop
         private static void Postfix(EnemyAreaProjectile __instance, Vector2 pos, float duration)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnHostEnemyAreaProjectileStarted(__instance, pos, duration);
+            // 0.8.4：只有房主战斗需要广播范围弹体落点圈；单人/其他阶段跳过 helper 调用
+            if (s != null && s.IsHostActive) s.OnHostEnemyAreaProjectileStarted(__instance, pos, duration);
         }
     }
 
@@ -38,7 +39,8 @@ namespace LMaxLanCoop
         private static void Prefix(EnemyAreaProjectile __instance)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnHostEnemyAreaProjectileImpact(__instance);
+            // 0.8.4：同上，只有房主战斗需要广播爆炸视觉
+            if (s != null && s.IsHostActive) s.OnHostEnemyAreaProjectileImpact(__instance);
         }
     }
 }

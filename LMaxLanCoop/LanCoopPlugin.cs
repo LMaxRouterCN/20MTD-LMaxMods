@@ -20,8 +20,8 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        // 0.8.3：房客也拥有普通怪刷怪区（Boss 仍跟随房主位置）
-        public const string PluginVersion = "0.8.3";
+        // 0.8.4：单人隔离（目录懒抓取 + 补丁早退）；0.8.3：房客也拥有普通怪刷怪区（Boss 仍跟随房主位置）
+        public const string PluginVersion = "0.8.4";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -126,16 +126,9 @@ namespace LMaxLanCoop
         internal static string AutoRenameHost = null;   // 自动测试：房主进大厅凑齐 2 人后模拟改名（验证改名后的战斗名牌）
         internal static string AutoRenameClient = null; // 自动测试：房客进入大厅后模拟改名
 
-        private float _nextGunCatalogScanAt;
-
-        // 标题界面有 GunMenu 的全量 GunData，趁这时把全枪型弹体目录缓存下来，后续战斗场景解析客户端任意枪弹体都不缺。
-        private void Update()
-        {
-            if (SceneManager.GetActiveScene().name != "TitleScreen") return;
-            if (Time.unscaledTime < _nextGunCatalogScanAt) return;
-            _nextGunCatalogScanAt = Time.unscaledTime + 1f;
-            CoopSession.CaptureGunCatalog();
-        }
+        // 0.8.4：单人隔离——联机目录抓取挪到多人流程入口（CoopSession.EnterLobbyAsHost / JoinRoom），
+        // 标题界面不再常驻每秒全量扫描资源，单人既不执行扫描也不持有枪械/角色资源强引用。
+        // 同时各 Harmony 补丁的 helper 入口增加角色/阶段早退，单人热路径只做一两个 bool 判断。
 
         private void Awake()
         {

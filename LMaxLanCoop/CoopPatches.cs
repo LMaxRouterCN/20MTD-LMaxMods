@@ -125,10 +125,15 @@ namespace LMaxLanCoop
     }
 
     // 标记“当前正在执行原版 Pause(float) 顿帧重载的同步段”，供 Pause() 补丁识别顿帧来源。
+    // 0.8.4：仅联机会话激活时写标记；单人顿帧不触碰联机静态状态（Postfix 仍恒清零，防止任何中断残留）。
     [HarmonyPatch(typeof(PauseController), "Pause", new Type[] { typeof(float) })]
     internal static class PauseController_PauseFloat_Patch
     {
-        private static void Prefix() { CoopPause.MiniPauseArmed = true; }
+        private static void Prefix()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s != null && s.IsActive) CoopPause.MiniPauseArmed = true;
+        }
         private static void Postfix() { CoopPause.MiniPauseArmed = false; }
     }
 
@@ -152,7 +157,8 @@ namespace LMaxLanCoop
         private static bool Prefix(ProjectileRecipe recipe, Vector2 direction, Vector3 position, float damageMultiplier, bool isSecondary, ref Projectile __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || recipe == null) return true;
+            // 0.8.4：非联机战斗阶段直接交还原版（单人/大厅/结算/连接中），避免继续走联机分支判断
+            if (s == null || recipe == null || !s.IsActive) return true;
             if (s.IsClientActive)
             {
                 if (s.IsLocalClientDowned)
@@ -186,7 +192,8 @@ namespace LMaxLanCoop
         {
             if (__result == null) return;
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnHostProjectileSpawned(__result.gameObject);
+            // 0.8.4：只有房主战斗才需要维护弹体净ID绑定；单人/房客跳过方法调用
+            if (s != null && s.IsHostActive) s.OnHostProjectileSpawned(__result.gameObject);
         }
     }
 
@@ -518,10 +525,11 @@ namespace LMaxLanCoop
         private static void Postfix(string tag, GameObject __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || __result == null) return;
+            // 0.8.4：单人与非战斗阶段完全不观察对象池（两个 helper 都只在 Active 阶段工作）
+            if (s == null || !s.IsActive || __result == null) return;
             s.OnLocalPoolObjectAcquired(tag, __result);
-            // 0.4.3：同时观察房客本地技能直接生成的池化弹体（下一帧读取最终参数后转发给主机）
-            s.OnLocalPoolObjectAcquiredForSkill(tag, __result);
+            // 0.4.3：同时观察房客本地技能直接生成的池化弹体（下一帧读取最终参数后转发给主机）；仅房客战斗分支需要
+            if (s.IsClientActive) s.OnLocalPoolObjectAcquiredForSkill(tag, __result);
         }
     }
 
@@ -627,7 +635,8 @@ namespace LMaxLanCoop
         private static bool Prefix(Health __instance, DamageType damageType, int damage, float finalMultiplier)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null) return true;
+            // 0.8.4：影子伤害拦截只在房客战斗阶段接管，单人与其他阶段直接走原版
+            if (s == null || !s.IsClientActive) return true;
             return !s.TryInterceptClientShadowTakeDamage(__instance, damageType, damage, finalMultiplier);
         }
     }
@@ -639,7 +648,7 @@ namespace LMaxLanCoop
         private static bool Prefix(Health __instance, int change)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null) return true;
+            if (s == null || !s.IsClientActive) return true;
             return !s.TryInterceptClientShadowHPChange(__instance, change);
         }
     }
@@ -651,7 +660,7 @@ namespace LMaxLanCoop
         private static bool Prefix(Health __instance, bool notify)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null) return true;
+            if (s == null || !s.IsClientActive) return true;
             return !s.TryInterceptClientShadowAutoKill(__instance, notify);
         }
     }
@@ -663,13 +672,16 @@ namespace LMaxLanCoop
     {
         private static void Prefix(Health __instance, out int __state)
         {
-            __state = __instance != null ? __instance.HP : 0;
+            // 0.8.4：只有房主战斗才需要记录旧 HP；单人/房客/非战斗阶段不读 Health
+            CoopSession s = CoopSession.Instance;
+            __state = (s != null && s.IsHostActive && __instance != null) ? __instance.HP : 0;
         }
 
         private static void Postfix(Health __instance, int __state, DamageType damageType)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || __instance == null) return;
+            // 0.8.4：单人热路径在算差值前就早退，不再每次伤害都调用联机跟踪方法
+            if (s == null || !s.IsHostActive || __instance == null) return;
             int amount = Mathf.Max(1, __state - Mathf.Max(0, __instance.HP));
             // deathKind=0 与 ShadowDeathKindTakeDamage 对应
             s.OnHostHealthChangedByGame(__instance, 0, damageType, __state, amount);
@@ -682,13 +694,14 @@ namespace LMaxLanCoop
     {
         private static void Prefix(Health __instance, out int __state)
         {
-            __state = __instance != null ? __instance.HP : 0;
+            CoopSession s = CoopSession.Instance;
+            __state = (s != null && s.IsHostActive && __instance != null) ? __instance.HP : 0;
         }
 
         private static void Postfix(Health __instance, int __state, int change)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || __instance == null) return;
+            if (s == null || !s.IsHostActive || __instance == null) return;
             int delta = __state - __instance.HP;
             int amount = Mathf.Max(1, Mathf.Abs(delta));
             // deathKind=1 与 ShadowDeathKindHPChange 对应
@@ -702,13 +715,14 @@ namespace LMaxLanCoop
     {
         private static void Prefix(Health __instance, out int __state)
         {
-            __state = __instance != null ? __instance.HP : 0;
+            CoopSession s = CoopSession.Instance;
+            __state = (s != null && s.IsHostActive && __instance != null) ? __instance.HP : 0;
         }
 
         private static void Postfix(Health __instance, int __state, bool notify)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null || __instance == null) return;
+            if (s == null || !s.IsHostActive || __instance == null) return;
             // deathKind=2/3 与 ShadowDeathKindAutoKillNotify/Silent 对应
             s.OnHostHealthChangedByGame(__instance, notify ? (byte)2 : (byte)3, DamageType.None, __state, 1);
         }
@@ -721,7 +735,8 @@ namespace LMaxLanCoop
         private static bool Prefix(FreezeSystem __instance, GameObject target)
         {
             CoopSession s = CoopSession.Instance;
-            if (s == null) return true;
+            // 0.8.4：冻结意图只由房客战斗阶段上报，单人直接走原版冻结
+            if (s == null || !s.IsClientActive) return true;
             return !s.TryInterceptClientShadowFreeze(target);
         }
     }
@@ -734,7 +749,8 @@ namespace LMaxLanCoop
         {
             CoopSession s = CoopSession.Instance;
             bool frozen;
-            if (s != null && s.TryGetClientShadowFrozen(target, out frozen))
+            // 0.8.4：只有房客战斗阶段查询影子木偶镜像冻结状态；单人保持原版判定
+            if (s != null && s.IsClientActive && s.TryGetClientShadowFrozen(target, out frozen))
             {
                 __result = frozen;
                 return false;
@@ -751,7 +767,8 @@ namespace LMaxLanCoop
         private static void Prefix(MoveComponent2D __instance, Vector2 value)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.TryInterceptClientShadowKnockback(__instance, value);
+            // 0.8.4：击退拦截只处理房客战斗阶段的影子木偶；单人/房主不进入
+            if (s != null && s.IsClientActive) s.TryInterceptClientShadowKnockback(__instance, value);
         }
     }
 
@@ -776,7 +793,8 @@ namespace LMaxLanCoop
         private static void Postfix(BurnSystem __instance, GameObject target)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnClientShadowBurnInflicted(__instance, target);
+            // 0.8.4：燃烧意图只在房客战斗阶段上报；单人直接跳过 helper
+            if (s != null && s.IsClientActive) s.OnClientShadowBurnInflicted(__instance, target);
         }
     }
 
@@ -789,13 +807,15 @@ namespace LMaxLanCoop
         {
             __state = false;
             CoopSession s = CoopSession.Instance;
-            if (s != null) __state = s.IsClientCurseTargetLocal(__instance, target);
+            // 0.8.4：只有房客战斗阶段需要记录本地诅咒列表；单人不再做 Reflection 读取私有 _cursedTargets
+            if (s != null && s.IsClientActive) __state = s.IsClientCurseTargetLocal(__instance, target);
         }
 
         private static void Postfix(CurseSystem __instance, GameObject target, bool __state)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null) s.OnClientShadowCurseInflicted(__instance, target, __state);
+            // 0.8.4：同上，单人/房主/非战斗阶段直接跳过诅咒意图上报
+            if (s != null && s.IsClientActive) s.OnClientShadowCurseInflicted(__instance, target, __state);
         }
     }
 
@@ -808,7 +828,8 @@ namespace LMaxLanCoop
         private static bool Prefix(GameObject target, ref bool __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null && s.TryGetMirroredBurning(target))
+            // 0.8.4：状态镜像只在联机战斗激活时有意义；单人直接返回 false 交还原方法
+            if (s != null && s.IsActive && s.TryGetMirroredBurning(target))
             {
                 __result = true;
                 return false;
@@ -825,7 +846,7 @@ namespace LMaxLanCoop
         private static bool Prefix(GameObject target, ref bool __result)
         {
             CoopSession s = CoopSession.Instance;
-            if (s != null && s.TryGetMirroredCursed(target))
+            if (s != null && s.IsActive && s.TryGetMirroredCursed(target))
             {
                 __result = true;
                 return false;
