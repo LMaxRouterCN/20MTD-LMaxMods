@@ -87,6 +87,12 @@ namespace LMaxLanCoop
         private bool _clientInBattleScene;
         private bool _clientWorldPrepared;
         private bool _clientWaitSceneLoad;
+        // 0.8.2：当前本地 Battle 世界是否是远端主机权威的副本（世界角色 RemoteReplica）。
+        // 在房客开始加载 Battle 前置位，直到该局 Battle 场景卸载才恢复本地权威；
+        // 与“是否还连着主机”解耦，断线重连等待期间、结算界面都仍保持副本，避免把清空过的本地场景重新当成权威世界跑。
+        private bool _localWorldReplica;
+        private bool _worldReplicaRequested;
+        private int _replicaBattleSceneHandle = -1;
         private bool _pendingBattleJoin;
         private float _nextBattleJoinAt;
         private float _connectAttemptAt;
@@ -126,6 +132,9 @@ namespace LMaxLanCoop
         public bool IsClientConnecting => _role == CoopRole.Client && _phase == CoopPhase.Connecting;
         // 客户端已准备好本地战斗世界（含刚加载完等待 BattleResume 的短暂阶段），用于关闭本地刷怪/计时/原版受击
         public bool IsClientBattle => _role == CoopRole.Client && _clientWorldPrepared;
+        // 0.8.2：当前本地 Battle 世界是否由远端主机权威驱动（房客副本世界）。
+        // 生命周期绑定 Battle 场景实例而非会话连接状态：房客加载/战斗/结算/断线重连等待期间都为 true，Battle 场景卸载后恢复 false。
+        public bool IsLocalWorldReplica => _localWorldReplica;
         // 本地进入联机战斗阶段（主机 Active/LoadingBattle 或客户端已准备战斗世界）：原版拾取物自动吸附一律关闭，由主机统一判定
         public bool ShouldBlockVanillaPickup => (_role == CoopRole.Host && (_phase == CoopPhase.Active || _phase == CoopPhase.LoadingBattle))
             || (_role == CoopRole.Client && _clientWorldPrepared);
@@ -211,13 +220,79 @@ namespace LMaxLanCoop
             _bulletPool = new PuppetPool(true);
             _pickupPool = new PuppetPool(false);
             EnsureLocalName();
+            // 0.8.2：房客副本 Battle 世界随场景卸载自动结束，避免依赖会话连接状态导致过渡帧/断线后误恢复本地权威
+            SceneManager.sceneLoaded += OnSceneLoadedForWorldRole;
+            SceneManager.sceneUnloaded += OnSceneUnloadedForWorldRole;
         }
 
         private void OnDestroy()
         {
+            SceneManager.sceneLoaded -= OnSceneLoadedForWorldRole;
+            SceneManager.sceneUnloaded -= OnSceneUnloadedForWorldRole;
             if (Instance == this) Instance = null;
             CleanupSessionObjects();
             DisposeNetwork();
+        }
+
+        // ---------------- 世界角色（0.8.2：LocalAuthority / RemoteReplica） ----------------
+
+        // 世界角色只在真正发生变化时记录日志并通知组合根监听器（如 LMaxMonstersAndSpawning 的模拟作用域）
+        private void SetLocalWorldReplica(bool replica, string reason)
+        {
+            if (_localWorldReplica == replica) return;
+            _localWorldReplica = replica;
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 世界角色切换 -> " + (replica ? "RemoteReplica" : "LocalAuthority") + " (" + reason + ")");
+            LanCoopPlugin.NotifyWorldRoleChanged(replica);
+        }
+
+        // 房客即将从标题/大厅加载 Battle：在场景加载前先把世界标记为副本，保证场景 Start/Awake 阶段本地环境模拟不启动
+        private void BeginClientReplicaBattleLoad(string reason)
+        {
+            _worldReplicaRequested = true;
+            SetLocalWorldReplica(true, reason);
+        }
+
+        // 房客已经处于（或重连回到）自己的 Battle 场景：补齐场景句柄并确保副本标记生效
+        private void EnsureClientReplicaBattleWorld(string reason)
+        {
+            _worldReplicaRequested = true;
+            Scene active = SceneManager.GetActiveScene();
+            if (active.name == "Battle" && active.handle != _replicaBattleSceneHandle)
+            {
+                _replicaBattleSceneHandle = active.handle;
+            }
+            SetLocalWorldReplica(true, reason);
+        }
+
+        // 会话在非 Battle 阶段结束/重置时撤销尚未落地的副本标记；若仍在 Battle 场景则由场景卸载事件负责恢复本地权威
+        private void ClearClientReplicaRequestIfNotInBattle(string reason)
+        {
+            if (SceneManager.GetActiveScene().name == "Battle") return;
+            _worldReplicaRequested = false;
+            _replicaBattleSceneHandle = -1;
+            SetLocalWorldReplica(false, reason);
+        }
+
+        private void OnSceneLoadedForWorldRole(Scene scene, LoadSceneMode mode)
+        {
+            if (scene.name != "Battle") return;
+            // 只有带着“房客副本加载意图”且当前仍是房客时才把新 Battle 记为副本世界；会话已结束时加载的 Battle 是本地权威
+            if (_worldReplicaRequested && _role == CoopRole.Client)
+            {
+                _replicaBattleSceneHandle = scene.handle;
+                SetLocalWorldReplica(true, "房客 Battle 场景加载完成");
+            }
+        }
+
+        private void OnSceneUnloadedForWorldRole(Scene scene)
+        {
+            if (scene.name != "Battle") return;
+            if (_replicaBattleSceneHandle != -1 && scene.handle == _replicaBattleSceneHandle)
+            {
+                _replicaBattleSceneHandle = -1;
+                _worldReplicaRequested = false;
+                SetLocalWorldReplica(false, "房客 Battle 场景卸载");
+            }
         }
 
         public void Configure(int port, string connectIp)
@@ -592,6 +667,8 @@ namespace LMaxLanCoop
             LastSnapshotBytes = 0;
             FireRequestsAccepted = 0;
             FireRequestsRejected = 0;
+            // 0.8.2：新会话开始前若不在 Battle 场景，撤销上一次未落地的副本加载意图（Battle 内仍交由场景卸载收尾）
+            ClearClientReplicaRequestIfNotInBattle("开始新会话");
         }
 
         private void StopSessionInternal(string reason, bool sendGoodbye)
@@ -620,6 +697,9 @@ namespace LMaxLanCoop
             _pickupSeenIds.Clear();
             _statusText = "已断开: " + reason;
             CoopPause.ResetForSession();
+            // 0.8.2：标题/大厅阶段结束会话时撤销副本加载意图；若当前仍在房客 Battle 场景内（断线等待、F10 断开等），
+            // 保持副本世界直到该 Battle 场景卸载，避免把已被联机准备清空过的本地场景重新当成权威世界运行
+            ClearClientReplicaRequestIfNotInBattle("会话结束且不在 Battle 场景");
         }
 
         // 兼容旧调用：按当前角色/阶段选择正确的退出语义
@@ -1952,6 +2032,8 @@ namespace LMaxLanCoop
                 _nextBattleJoinAt = now;
                 if (alreadyInBattle)
                 {
+                    // 0.8.2：同局重连仍是同一个房客副本 Battle 世界，补齐副本场景句柄与角色标记
+                    EnsureClientReplicaBattleWorld("房客重连回到副本战斗世界");
                     // 同一局战斗内重连：保留场景、本地角色与视觉，只需重新上报 BattleJoin 等待主机恢复
                     _phase = CoopPhase.LoadingBattle;
                     _clientWaitSceneLoad = false;
@@ -1961,6 +2043,8 @@ namespace LMaxLanCoop
                 }
                 else
                 {
+                    // 0.8.2：从标题加载房客战斗前先切到 RemoteReplica，保证 Battle 场景 Start 阶段本地环境模拟作用域处于关闭状态
+                    BeginClientReplicaBattleLoad("房客收到战斗 Welcome，开始加载战斗");
                     // 新加入或退回标题后重新加入：加载战斗场景
                     _phase = CoopPhase.LoadingBattle;
                     _clientWaitSceneLoad = true;
@@ -2060,6 +2144,8 @@ namespace LMaxLanCoop
             CoopBattleMap.ApplyToSelected(_selectedModeIdx, _selectedMapIdx);
             _statusText = "房主开始了游戏，正在加载战斗...";
             LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] client received StartBattle mode=" + _lobbyModeName + " map=" + _lobbyMapName);
+            // 0.8.2：加载 Battle 前切到 RemoteReplica，让本地环境模拟作用域在场景初始化前就关闭
+            BeginClientReplicaBattleLoad("房客收到 StartBattle，开始加载战斗");
             LoadBattleFromTitle();
         }
 
@@ -2072,6 +2158,8 @@ namespace LMaxLanCoop
             _clientWaitSceneLoad = false;
             _clientInBattleScene = true;
             _clientWorldPrepared = true;
+            // 0.8.2：房客战斗世界就绪时再次确保副本角色（兜底处理场景加载完成先于 StartBattle 意图标记的极端情况）
+            EnsureClientReplicaBattleWorld("房客战斗世界就绪");
             _sceneReadyFrameCount = 0;
             // 0.4.7：新一局战斗加载完成，清空本地暂存升级/菜单残留。
             CoopBattleMenu.ResetLocalPendingForNewBattle();
@@ -2189,6 +2277,8 @@ namespace LMaxLanCoop
             _snapLocalOnNextSnapshot = true;
             _clientWorldPrepared = true;
             _clientInBattleScene = true;
+            // 0.8.2：重连恢复也仍处于房客副本 Battle 世界，确保副本标记未丢失
+            EnsureClientReplicaBattleWorld("房客重连恢复战斗");
             // 0.4.7：新一局/重连进入战斗时清空本地暂存升级，避免跨局残留。
             CoopBattleMenu.ResetLocalPendingForNewBattle();
             CoopPause.ResetForSession();
@@ -2447,6 +2537,8 @@ namespace LMaxLanCoop
             _clientInBattleScene = false;
             _clientWorldPrepared = false;
             _clientWaitSceneLoad = false;
+            // 0.8.2：房客副本标记不在这里清除；旧 Battle 场景还要经历返回标题的过渡，
+            // 等场景卸载事件触发后再恢复本地权威，避免过渡帧里本地怪物导演误启动
             _autoReconnecting = false;
             _runEndedSent = false;
             _clientEndedApplied = false;

@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.1，联机协议 v11）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.2，联机协议 v11）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -99,6 +99,12 @@
     - **范围攻击视觉同步**：原版 `EnemyAreaProjectile`（罗戈格孢子落点等）直接 `Instantiate`、不入对象池；新增 Harmony 补丁在主机 `TargetPos` 时把落点指示圈广播给房客，落点到达时发 `FxStop` 结束指示圈并广播孢子爆炸视觉回放；`CoopFx` 支持从已加载的 `EnemyAreaProjectile` / `AIRandomAreaProjectileSpecial` 资产解析指示圈与爆炸模板，全部为纯视觉克隆，不参与伤害判定。
     - **实测（0.8.1 双开，无尽森林）**：房客端 `EndlessTreeSystem init=False slots=0 kills=0 pending=-1`，83 秒内本地罗戈格 / 脑怪 / 行走树 AI 均为 0；主机在代理脚下生成 `RhogogSporeExplosion` 后代理血量 4→3；真实 `EnemyAreaProjectile.TargetPos` 广播后房客日志 `SAW indicator replay` 与 `SAW explosion replay`，无模板缺失日志。
 
+20. 0.8.2 重构（协议 v11 不变：世界角色事件化与环境模拟作用域）：
+    - **单一世界角色来源**：联机模组维护 `LocalAuthority`（单机/房主，本地权威）与 `RemoteReplica`（房客副本战斗世界）两种世界角色，并在 `LanCoopPlugin` 提供一次性事件注册入口 `RegisterWorldRoleListener(Action<bool>)`（注册时立刻回调当前角色）。独立模组无需引用联机程序集，只需在组合根注册一次，不再每帧查询或反射轮询。
+    - **副本标记绑定 Battle 场景实例**：房客在收到 `StartBattle` / 战斗 `Welcome` 开始加载 Battle 前切到 `RemoteReplica`，覆盖加载、战斗、结算与断线重连等待阶段；只有房客自己的 Battle 场景卸载时才恢复 `LocalAuthority`（`sceneUnloaded` 按场景句柄匹配）。会话在标题/大厅阶段结束会撤销加载意图；若房客已在 Battle 内断开（F10/重连超时）但仍停留在旧场景，世界继续保持副本，避免把已被联机准备清空过的本地场景重新当成权威世界运行。`CoopWorldAuthority.IsClientDriven()` 保留为只读查询，改为读取 `CoopSession.IsLocalWorldReplica`。
+    - **配合端**：`LMaxMonstersAndSpawning 2.0.3` 通过 BepInEx `Chainloader.PluginInfos` 按 GUID 找到联机插件并反射调用 `RegisterWorldRoleListener` 一次；收到 `RemoteReplica` 时整体关闭本模组的“环境模拟作用域”子节点，各导演内部不再包含联机判断。
+    - **实测（0.8.2 双开，scope 流程）**：房客战斗内 `replicaStatic=True sessionReplica=True requested=True directorActive=False brainActive=False treeActive=False`，`EndlessTreeSystem init=False slots=0 kills=0 pending=-1`，常驻预热组件仍激活且模板 `BrainMonster/PF_Rhogog/PF_WalkingTree` 均可用，快照木偶正常（47→65 个，`BrainMonster` 等模板克隆成功，无模板缺失日志）；战斗内模拟断线（仍留在 Battle 场景）后副本标记保持 `True`、作用域仍关闭；加载 `TitleScreen` 触发 Battle 场景卸载后恢复 `LocalAuthority`，`replicaStatic=False sessionReplica=False directorActive=True brainActive=True treeActive=True`。主机端全程保持本地权威：`replicaStatic=False directorActive=True`，`EndlessTreeSystem init=True slots=36 kills=0`，脑怪正常生成（5→8 只），对象池条目数与房客一致（42）。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -173,11 +179,11 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.1）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.2）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
-| `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录 |
+| `CoopSession.cs` | 联机会话状态机（入口/大厅/加载/战斗/结束）、协议编码、房间与成员模型、远端管理与重连/重放记录；0.8.2 起维护 Battle 场景实例级世界角色 `IsLocalWorldReplica`（`RemoteReplica` 覆盖房客加载/战斗/结算/断线等待，场景卸载恢复 `LocalAuthority`）并通过 `sceneLoaded`/`sceneUnloaded` 驱动角色切换事件 |
 | `CoopSession.Battle.cs` | 战斗逻辑：代理体管理、快照发送/应用、倒地救援、拾取物归属与飞行结算、房主退出结束、房客退出/重连 |
 | `CoopSession.Skills.cs` | 0.4.3 房客技能桥（技能弹体/WeaponSummon 命中、0.4.5 起 Vacuum 吸引场）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集；0.5.0 起停用旧 HarmfulOnContact 伤害场上报，登记转发的本地技能弹体立即关闭碰撞体防双计 |
 | `CoopSession.ShadowDamage.cs` | 0.5.0（协议 v8）影子受击体统一伤害意图通道：拦截客户端 `Health.TakeDamage/HPChange/AutoKill`、按原版公式套用房客词条修正、按目标/类型合并节流发送 `ShadowDamage(27)`、主机侧精确复刻原版扣血与死亡/受击通知 |
@@ -185,7 +191,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v7 追加实例/附着信息与 `FxStop`）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象；0.4.5 起附着型持续特效跟随敌方木偶并在源对象停用时发 `FxStop`；0.8.1 起广播原版 `EnemyAreaProjectile` 的落点指示圈与孢子爆炸纯视觉回放 |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收；0.4.5 起隐藏 `FogRevealRed/Blue` 圆盘子物体，并支持按 `originId+fxId` 停止与逐帧跟随敌方附着目标；0.8.1 起支持从已加载的 `EnemyAreaProjectile` / `AIRandomAreaProjectileSpecial` 资产解析指示圈与爆炸模板 |
 | `CoopAreaFx.cs` | 0.8.1 范围落点弹体同步：`EnemyAreaProjectile.TargetPos` / `OnTargetReached` Harmony 补丁 + 主机侧标记组件 `CoopAreaProjectileSync`，把指示圈与爆炸视觉经 `FxEvent`/`FxStop` 广播给房客 |
-| `CoopWorldAuthority.cs` | 0.8.1 跨模组只读运行态桥 `CoopWorldAuthority.IsClientDriven()`：仅“房客且处于 Battle 场景”为真，供 `LMaxMonstersAndSpawning` 可选反射接入并跳过本地权威刷怪 |
+| `CoopWorldAuthority.cs` | 0.8.1 引入、0.8.2 改写的跨模组只读运行态桥 `CoopWorldAuthority.IsClientDriven()`：读取 `CoopSession.IsLocalWorldReplica`（房客副本 Battle 世界加载/战斗/结算/重连等待期间为真，Battle 场景卸载后为假）；供外部模组查询，环境模拟开关走 `LanCoopPlugin.RegisterWorldRoleListener` 事件 |
 | `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收；0.4.3 加入敌人击退速度读取 |
 | `CoopEdgeMarkersUi.cs` | 0.4.3 队友出屏边缘标记：ScreenSpaceOverlay Canvas + 运行时圆盘 Sprite 的圆形裁剪头像 + 名字 |
 | `CoopDownedVisual.cs` | 0.4.3 本地玩家倒地视觉：身体/枪械染灰，递归压制守护/护盾/被动特效渲染器，复活/起身原样恢复 |

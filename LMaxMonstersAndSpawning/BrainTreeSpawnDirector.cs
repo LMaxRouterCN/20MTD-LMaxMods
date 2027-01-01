@@ -14,6 +14,7 @@ namespace LMaxMonstersAndSpawning
     //      关闭碰撞、冻结 AI、暂时改成 Untagged，沿二次贝塞尔曲线从树后绕到树侧边；
     //   4. 钻出完成后恢复排序、标签和碰撞，解冻 AI；血量 / 伤害 / 速度沿用本局 HordeSpawner 的无尽倍率；
     //   5. 对象池里的脑怪死亡时由原版 onDeath 自己 SetActive(false)，这里只按 activeInHierarchy 回收名额。
+    // 2.0.3：本组件挂在环境模拟作用域内，房客副本世界整个作用域不激活；组件内部不再包含联机判断。
     public sealed class BrainTreeSpawnDirector : MonoBehaviour
     {
         // 选树范围：太近会在玩家脸上冒出来，太远则在镜头外没有“从树后钻出来”的观感
@@ -47,8 +48,6 @@ namespace LMaxMonstersAndSpawning
         private bool _treeListBuilt;
         private Transform _lastTree;
         private bool _loggedFirstSpawn;
-        // 0.8.1：联机房客端跳过本地脑怪导演时只打一次日志
-        private bool _loggedCoopClientSkip;
 
         internal void Configure(float startTimeSeconds, float intervalSeconds, int maxAlive, float emergeDuration)
         {
@@ -58,26 +57,16 @@ namespace LMaxMonstersAndSpawning
             _emergeDuration = Mathf.Max(0.05f, emergeDuration);
         }
 
+        // 2.0.3：模拟作用域被关闭（房客副本世界）时清理计时器/协程/已生成引用，重新启用后从干净状态开始
+        private void OnDisable()
+        {
+            ResetRun();
+        }
+
         private void Update()
         {
             try
             {
-                // 0.8.1：联机房客端不本地生成脑怪，避免与主机快照木偶重复；由主机刷怪并同步给房客。
-                if (EndlessRunContext.IsCoopClientDriven())
-                {
-                    if (_trackedTimer != null)
-                    {
-                        ResetRun();
-                    }
-                    if (!_loggedCoopClientSkip)
-                    {
-                        _loggedCoopClientSkip = true;
-                        Debug.Log("[LMax的怪物和出怪] 检测到联机房客端：跳过本地树后脑怪导演");
-                    }
-                    return;
-                }
-                _loggedCoopClientSkip = false;
-
                 GameTimer timer = GameTimer.SharedInstance;
                 if (timer == null)
                 {

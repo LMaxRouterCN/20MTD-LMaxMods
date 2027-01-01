@@ -20,10 +20,56 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        public const string PluginVersion = "0.8.1";
+        // 0.8.2：世界角色事件化（模拟作用域开关）+ 房客 Battle 副本标记
+        public const string PluginVersion = "0.8.2";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
+
+        // 0.8.2：跨模组世界角色监听（可选集成入口，不需要引用联机程序集）。
+        // 参数 true = 当前本地是远端权威的副本世界（RemoteReplica，房客战斗世界）；false = 本地权威（单机/房主）。
+        private Action<bool> _worldRoleListeners;
+
+        /// <summary>
+        /// 0.8.2：注册世界角色变化监听器，并在注册时立刻回调一次当前角色。
+        /// 供独立模组（如 LMaxMonstersAndSpawning）在组合根一次性接入后按事件开关本地模拟作用域；不再需要每帧查询或反射轮询。
+        /// 返回 true 表示注册成功；listener 为 null 时返回 false。
+        /// </summary>
+        public bool RegisterWorldRoleListener(Action<bool> listener)
+        {
+            if (listener == null) return false;
+            _worldRoleListeners += listener;
+            try
+            {
+                // 立刻同步当前世界角色，调用方无需再自行查询一次
+                listener(CoopWorldAuthority.IsClientDriven());
+            }
+            catch (Exception ex)
+            {
+                Log?.LogWarning("[LMaxLanCoop] 世界角色监听器首次回调失败: " + ex.Message);
+            }
+            return true;
+        }
+
+        // 0.8.2：会话层世界角色变化的分发入口（由 CoopSession 状态切换调用，仅主线程）
+        internal static void NotifyWorldRoleChanged(bool isReplica)
+        {
+            LanCoopPlugin instance = Instance;
+            Action<bool> handlers = instance != null ? instance._worldRoleListeners : null;
+            if (handlers == null) return;
+            Delegate[] list = handlers.GetInvocationList();
+            for (int i = 0; i < list.Length; i++)
+            {
+                try
+                {
+                    ((Action<bool>)list[i])(isReplica);
+                }
+                catch (Exception ex)
+                {
+                    Log?.LogWarning("[LMaxLanCoop] 世界角色监听器回调失败: " + ex.Message);
+                }
+            }
+        }
 
         internal static float SnapshotRate = 15f;
         internal static float InputRate = 20f;

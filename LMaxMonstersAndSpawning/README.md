@@ -83,12 +83,15 @@
 - `BrainTreeSpawnDirector.cs` 在测试地图中直接返回，不生成树后脑怪。
 - 因此在测试地图里召唤 `ShubNiggurath`、把时间跳到 30:00 并把血量打到 50% 以下即可单独验证上面的莎布逃逸游走与撞自爆虫逻辑。
 
-### 10. 与 `LMaxLanCoop` 的软适配（2.0.2）
+### 10. 与 `LMaxLanCoop` 的软适配（2.0.3：世界角色事件 + 环境模拟作用域）
 
-- 联机房客端的战斗世界由主机权威驱动（原版 `HordeSpawner` / `BossSpawner` 被禁用、本地场景树被隐藏）；若本地无尽导演继续运行，树系统会把房客本地那批被禁用的 36 棵场景树全部当成“已砍死”，提前在房客端排出一只只存在于房客本地、且伤害会被主机快照覆盖的罗戈格。
-- `SpawningSettings.cs` 的 `EndlessRunContext.IsCoopClientDriven()` 通过可选反射接入 `LMaxLanCoop.CoopWorldAuthority.IsClientDriven()`（不引用联机程序集；未装联机模组时恒为 false）。
-- `EndlessForestDirector` 与 `BrainTreeSpawnDirector` 在房客端直接跳过本地模拟（仅保留主菜单模板预热）；`EndlessTreeSystem.TriggerWalkingEvent` 增加自保护：没有任何存活静态树被转化为行走的树时不再预约罗戈格。
-- 主机端行为不变：12 棵树死亡后仍正常转化剩余静态树并预约罗戈格；罗戈格范围攻击的落点圈 / 爆炸视觉由 `LMaxLanCoop 0.8.1` 广播给房客，代理受击盒在主机权威结算伤害。
+- **结构**：插件常驻根 `LMax的怪物和出怪` 分成两层：
+  - 常驻根：`EndlessForestTemplatePrewarm`（资产预热）+ `WorldSimulationScope`（世界角色监听与作用域开关）。
+  - 子节点 `LMax环境模拟作用域（仅本地权威运行）`：`EndlessForestDirector`、`BrainTreeSpawnDirector`、`EndlessTreeSystem`、`EndlessBossDirector`、`ShubEscapeSystem`；只有单机/房主本地权威时激活。
+- **事件接入**：`WorldSimulationScope` 在 `Start` 通过 BepInEx `Chainloader.PluginInfos` 按 GUID `com.lmaxrouter.mtd.lancoop` 找到联机插件，反射调用一次 `RegisterWorldRoleListener(Action<bool>)`；未安装联机模组时保持默认本地权威。收到 `RemoteReplica` 时对模拟作用域子节点 `SetActive(false)`，`Update`/协程自然停止并触发各导演 `OnDisable` 收尾（等价于原 0.8.1 的“跳过导演”，但不再在各导演内部写联机判断）；收到 `LocalAuthority` 时重新激活，回到主菜单或单人新局可直接使用。
+- **资产预热拆分**：`EndlessForestTemplatePrewarm` 始终运行，继续在主菜单克隆模板，并在每次进入 Battle 拿到新的 `ObjectPooler` 后补齐缺失普通怪对象池（原 `EndlessSpawnPatches.PrewarmMissingMonsterPools` 移入这里），不随模拟作用域关闭而停止，保证房客端的脑怪 / 行走树 / 罗戈格木偶与特效有模板可用。
+- **原版边界**：`HordeSpawner.LoadSpawners` 注入缺失怪时段、`BossSpawner.LoadSpawners` 限制循环修格斯数量的两个 Harmony Prefix 开头统一检查 `WorldSimulationScope.IsReplicaWorld`，房客副本世界不改本地刷怪表；`EndlessTreeSystem.TriggerWalkingEvent` 的“没有存活静态树被转化就不预约罗戈格”自保护保留。
+- **实测（2.0.3 + LMaxLanCoop 0.8.2 双开，无尽森林 scope 流程）**：房客战斗内模拟作用域整体不激活（`directorActive=False brainActive=False treeActive=False`），`EndlessTreeSystem init=False slots=0 kills=0 pending=-1`，模板 `BrainMonster/PF_Rhogog/PF_WalkingTree` 与对象池条目仍正常（42）；主机端保持本地权威，`EndlessTreeSystem init=True slots=36 kills=0`、脑怪正常生成（5→8 只）；罗戈格落点指示圈 / 爆炸视觉继续由 `LMaxLanCoop 0.8.1+` 广播，代理受击盒在主机权威结算伤害。
 
 ## 配置
 
@@ -125,13 +128,15 @@
 
 | 文件 | 职责 |
 |---|---|
-| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.2）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
-| `SpawningSettings.cs` | 全部可调数值的运行时静态表（由配置写入）+ `EndlessRunContext` 森林·无尽判定 |
+| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.3）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
+| `SpawningSettings.cs` | 全部可调数值的运行时静态表（由配置写入）+ `EndlessRunContext` 森林·无尽判定（2.0.3 起不再包含联机探测，世界角色由 `WorldSimulationScope` 统一处理） |
 | `BrainPrefabCatalog.cs` | 从已加载地图资产找到 `BrainMonster` 预制体并生成常驻模板 |
 | `BrainTreeSpawnDirector.cs` | 树后脑怪的计时、选树、钻树动画与状态还原；提供指定树锚点入口给行走的树释放脑怪 |
-| `EndlessForestCatalog.cs` | 核心预制体模板（6 种缺失怪 + BigBoomer + Reaper/Yog/Hastur + Rhogog/WalkingTree）与南瓜田 / 神殿刷怪表快照；源地图资产只在主菜单阶段可靠，所以常驻导演会在主菜单预热 |
-| `EndlessSpawnPatches.cs` | Harmony Prefix：`HordeSpawner.LoadSpawners` 注入缺失怪时段、`BossSpawner.LoadSpawners` 把循环修格斯限制为 2 |
-| `EndlessForestDirector.cs` | 常驻总导演：主菜单预热、新局检测与统一重置、非暂停时按序驱动各子系统 |
+| `EndlessForestCatalog.cs` | 核心预制体模板（6 种缺失怪 + BigBoomer + Reaper/Yog/Hastur + Rhogog/WalkingTree）与南瓜田 / 神殿刷怪表快照；源地图资产只在主菜单阶段可靠，所以常驻的 `EndlessForestTemplatePrewarm` 会在主菜单预热 |
+| `EndlessSpawnPatches.cs` | Harmony Prefix：`HordeSpawner.LoadSpawners` 注入缺失怪时段、`BossSpawner.LoadSpawners` 把循环修格斯限制为 2；2.0.3 起仅在本地权威世界生效（`WorldSimulationScope.IsReplicaWorld` 为假） |
+| `EndlessForestDirector.cs` | 总导演：新局检测与统一重置、非暂停时按序驱动各子系统；2.0.3 起挂在“环境模拟作用域”子节点内，联机判断与模板预热已移出，`OnDisable` 时收尾本局状态 |
+| `EndlessForestTemplatePrewarm.cs` | 2.0.3 新增，常驻根资产预热：主菜单模板克隆 + 每次进入 Battle 为新 `ObjectPooler` 补齐缺失普通怪对象池（表现层准备，单机/房主/房客都运行） |
+| `WorldSimulationScope.cs` | 2.0.3 新增：按 BepInEx 插件 GUID 找到联机插件并注册世界角色监听事件，收到 `RemoteReplica` 时整体关闭/本地权威时开启环境模拟作用域子节点；提供只读 `IsReplicaWorld` 给原版边界补丁使用 |
 | `EndlessTreeSystem.cs` | 树槽位、Tile 轮转补种、12 棵树事件、行走的树与脑怪队列、罗戈格排期、击杀罗戈格后行走树原地恢复普通树、孢子花奖励 |
 | `EndlessBossDirector.cs` | 击杀计数与死神、犹格排期与随从、哈斯塔排期 / 清场 / Boss 转换 / 全灭复计 |
 | `ShubEscapeSystem.cs` | 莎布半血逃逸扫描器与远离游走 / 完整蓄力冲锋踹自爆虫控制器 |

@@ -13,7 +13,8 @@ namespace LMaxMonstersAndSpawning
     // 这里不修改原 MapData 列表本身，而是用 ref 替换成本次调用的临时列表，避免污染原版资产。
     internal static class EndlessSpawnPatches
     {
-        private static ObjectPooler _prewarmedPooler;
+        // 2.0.3：原 _prewarmedPooler 与 PrewarmMissingMonsterPools 已移入常驻的 EndlessForestTemplatePrewarm（表现层资产准备），
+        // 使本补丁只负责“本地权威世界”的出怪表规则注入；房客副本世界由 WorldSimulationScope.IsReplicaWorld 跳过。
         private static bool _loggedInjection;
         private static bool _loggedShoggothFilter;
 
@@ -57,28 +58,6 @@ namespace LMaxMonstersAndSpawning
             return result;
         }
 
-        // 提前用少量对象建立缺失怪的对象池，避免原版 SpawnerLifeCycleCR 首次调用 AddObject(..., 1000) 时同帧克隆上千对象造成卡顿；
-        // 后续原版 AddObject 会因为 key 已存在而自动跳过 1000 只的初始化，不够时由 shouldExpand=true 按需扩容。
-        private static void PrewarmMissingMonsterPools()
-        {
-            ObjectPooler pooler = ObjectPooler.SharedInstance;
-            if (pooler == null || ReferenceEquals(pooler, _prewarmedPooler))
-            {
-                return;
-            }
-            _prewarmedPooler = pooler;
-            int amount = Mathf.Clamp(SpawningSettings.MissingMonsterPoolPrewarm, 2, 1000);
-            for (int i = 0; i < EndlessForestCatalog.MissingMonsterPrefabNames.Length; i++)
-            {
-                string name = EndlessForestCatalog.MissingMonsterPrefabNames[i];
-                GameObject template = EndlessForestCatalog.GetTemplate(name);
-                if (template != null)
-                {
-                    pooler.AddObject(name, template, amount, true);
-                }
-            }
-        }
-
         [HarmonyPatch(typeof(HordeSpawner), nameof(HordeSpawner.LoadSpawners))]
         internal static class HordeSpawnerLoadSpawnersPatch
         {
@@ -87,6 +66,11 @@ namespace LMaxMonstersAndSpawning
             {
                 try
                 {
+                    // 2.0.3：房客副本世界不修改本地刷怪表；权威出怪由主机运行，对象池模板由 EndlessForestTemplatePrewarm 在两端统一预热
+                    if (WorldSimulationScope.IsReplicaWorld)
+                    {
+                        return;
+                    }
                     if (spawnSessions == null)
                     {
                         return;
@@ -113,8 +97,6 @@ namespace LMaxMonstersAndSpawning
                         spawnSessions = injected;
                     }
 
-                    PrewarmMissingMonsterPools();
-
                     if (!_loggedInjection)
                     {
                         _loggedInjection = true;
@@ -137,6 +119,11 @@ namespace LMaxMonstersAndSpawning
             {
                 try
                 {
+                    // 2.0.3：房客副本世界不修改本地 Boss 刷怪表（由主机权威运行）
+                    if (WorldSimulationScope.IsReplicaWorld)
+                    {
+                        return;
+                    }
                     if (spawners == null)
                     {
                         return;

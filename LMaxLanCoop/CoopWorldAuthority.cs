@@ -1,22 +1,20 @@
-using UnityEngine.SceneManagement;
-
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 0.8.1 跨模组只读运行态桥（供 LMaxMonstersAndSpawning 等独立模组通过可选反射接入，不互相引用程序集）。
-    /// 语义：当前这台机器的战斗世界是否由远端主机权威驱动。
-    /// 只有“本地是联机房客且处于 Battle 场景”返回 true；单机与房主始终 false。
-    /// 被调方据此跳过本地刷怪 / 树系统 / Boss 排期等权威模拟，避免把主机同步禁用的本地场景对象误判成击杀。
+    /// 跨模组只读运行态桥（供独立模组通过可选反射查询，不互相引用程序集）。
+    /// 语义：当前这台机器的战斗世界是否由远端主机权威驱动（RemoteReplica）。
+    /// 0.8.2 起改由 CoopSession 的“房客 Battle 世界副本标记”驱动：
+    /// 从房客开始加载 Battle 前切为 true，一直保持到该局 Battle 场景卸载（涵盖加载中、战斗、结算、断线重连等待阶段）；
+    /// 单机、房主以及离开 Battle 后始终为 false。模拟作用域应通过 LanCoopPlugin.RegisterWorldRoleListener 事件驱动切换，
+    /// 本方法仅保留为只读查询入口。
     /// </summary>
     public static class CoopWorldAuthority
     {
-        /// <summary>本地是否为联机房客且处于战斗场景（加载中 / 已连接 / 结算 / 断线等待都算，房客都不该跑本地权威刷怪）。</summary>
+        /// <summary>本地当前是否运行在远端权威的副本战斗世界（房客）。</summary>
         public static bool IsClientDriven()
         {
             CoopSession session = CoopSession.Instance;
-            if (session == null) return false;
-            if (session.Role != CoopRole.Client) return false;
-            return SceneManager.GetActiveScene().name == "Battle";
+            return session != null && session.IsLocalWorldReplica;
         }
     }
 }

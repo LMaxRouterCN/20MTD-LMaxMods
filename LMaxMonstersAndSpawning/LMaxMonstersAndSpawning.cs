@@ -26,8 +26,10 @@ namespace LMaxMonstersAndSpawning
     //   BrainPrefabCatalog.cs     —— 从已加载地图资产里找 BrainMonster 预制体并生成常驻模板
     //   BrainTreeSpawnDirector.cs —— 树后脑怪的计时、选树、对象池生成、钻出动画与状态还原
     //   EndlessForestCatalog.cs   —— 补齐怪物 / Boss / 罗戈格 / 行走树 / 孢子花的常驻模板与源地图刷怪快照
-    //   EndlessSpawnPatches.cs    —— Harmony Prefix：向原版 HordeSpawner / BossSpawner 注入缺失怪与修格斯数量
-    //   EndlessForestDirector.cs  —— 总导演：主菜单预热 + 新局重置 + 按序驱动各子系统
+    //   EndlessSpawnPatches.cs    —— Harmony Prefix：向原版 HordeSpawner / BossSpawner 注入缺失怪与修格斯数量（仅本地权威世界）
+    //   EndlessForestDirector.cs  —— 总导演：新局重置 + 按序驱动各子系统（挂在仅本地权威运行的环境模拟作用域内）
+    //   EndlessForestTemplatePrewarm.cs —— 常驻资产预热：模板克隆 + 缺失怪对象池（单机/房主/房客都运行）
+    //   WorldSimulationScope.cs   —— 世界角色监听 + 环境模拟作用域总开关（房客副本世界整体停用本模组环境模拟）
     //   EndlessTreeSystem.cs      —— 树槽位、无限补种、行走的树、罗戈格与孢子花奖励
     //   EndlessBossDirector.cs    —— 死神经杀计数、犹格排期与随从、哈斯塔排期 / 清场 / 转换
     //   ShubEscapeSystem.cs       —— 莎布半血逃逸游走与撞自爆虫
@@ -37,7 +39,7 @@ namespace LMaxMonstersAndSpawning
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.spawning";
         public const string PluginName = "LMax的怪物和出怪";
-        public const string PluginVersion = "2.0.2";
+        public const string PluginVersion = "2.0.3";
 
         /// <summary>从开局第几分钟开始让脑怪从树后钻出来（默认 5 分钟）。</summary>
         internal static ConfigEntry<float> StartTimeMinutes;
@@ -165,17 +167,28 @@ namespace LMaxMonstersAndSpawning
                 Logger.LogError("[LMax的怪物和出怪] 安装 Harmony 补丁失败: " + e);
             }
 
-            // 常驻导演：跨场景存活，自己追踪每局的 GameTimer / PlayerController / 地图树木
+            // 2.0.3：常驻根分两层（跨场景存活）：
+            //   root（常驻）        —— 模板预热（表现层资产准备）+ 世界角色监听/模拟作用域总开关
+            //   └─ 环境模拟作用域   —— 总导演 / 树后脑怪导演 / 树系统 / Boss 排期 / 莎布系统，仅本地权威（单机/房主）运行时激活；
+            //                          房客副本世界由联机模组世界角色事件整体 SetActive(false)，各导演内部不再写联机判断。
             var root = new GameObject("LMax的怪物和出怪");
             DontDestroyOnLoad(root);
-            var brainDirector = root.AddComponent<BrainTreeSpawnDirector>();
+            // 资产预热不属于环境模拟：单机/房主/房客都常驻运行，保证房客端木偶/特效回放有模板可用
+            root.AddComponent<EndlessForestTemplatePrewarm>();
+
+            var simulationRoot = new GameObject("LMax环境模拟作用域（仅本地权威运行）");
+            simulationRoot.transform.SetParent(root.transform, false);
+            var brainDirector = simulationRoot.AddComponent<BrainTreeSpawnDirector>();
             brainDirector.Configure(
                 SpawningSettings.BrainStartTimeSeconds,
                 SpawningSettings.BrainSpawnIntervalSeconds,
                 SpawningSettings.BrainMaxAlive,
                 SpawningSettings.BrainEmergeDurationSeconds);
-            // 总导演 Awake 会自动补齐 EndlessTreeSystem / EndlessBossDirector / ShubEscapeSystem
-            root.AddComponent<EndlessForestDirector>();
+            // 总导演 Awake 会自动在同一模拟作用域节点上补齐 EndlessTreeSystem / EndlessBossDirector / ShubEscapeSystem
+            simulationRoot.AddComponent<EndlessForestDirector>();
+
+            var worldScope = root.AddComponent<WorldSimulationScope>();
+            worldScope.Bind(simulationRoot);
 
             // 通过 LMaxCodex 的可选入口协议，把本模组的出没来源追加进怪物图鉴的「出没」行；Codex 未安装时静默跳过
             RegisterCodexSpawnSource();
