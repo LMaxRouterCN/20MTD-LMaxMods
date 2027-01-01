@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Reflection;
 using flanne;
+using flanne.AISpecials;
 using TMPro;
 using UnityEngine;
 
@@ -264,6 +266,12 @@ namespace LMaxLanCoop
 
             string wantPrefab = NormalizeName(prefabName);
             string wantTag = NormalizeName(tag);
+
+            // 0.8.1：范围落点弹体（EnemyAreaProjectile）的指示圈 / 爆炸预制体不在 ObjectPooler 里，
+            // 但挂在已加载的 EnemyAreaProjectile 或 AIRandomAreaProjectileSpecial 资产字段上；按名字匹配取回模板。
+            GameObject areaTemplate = FindAreaProjectileTemplate(wantPrefab, wantTag);
+            if (areaTemplate != null) return areaTemplate;
+
             GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
             for (int i = 0; i < all.Length; i++)
             {
@@ -279,6 +287,60 @@ namespace LMaxLanCoop
                 return go;
             }
             return null;
+        }
+
+        // 0.8.1：从已加载的范围弹体组件 / 范围弹体技能资产上取指示圈与爆炸预制体引用，
+        // 供纯视觉回放按预制体名匹配（不硬编码任何具体 Boss 的预制体名）。
+        private static readonly FieldInfo AreaIndicatorPrefabField =
+            typeof(EnemyAreaProjectile).GetField("indicatorPrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo AreaDamagePrefabField =
+            typeof(EnemyAreaProjectile).GetField("damagePrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo AreaSpecialProjectileField =
+            typeof(AIRandomAreaProjectileSpecial).GetField("projectilePrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static GameObject FindAreaProjectileTemplate(string wantPrefab, string wantTag)
+        {
+            try
+            {
+                EnemyAreaProjectile[] loaded = Resources.FindObjectsOfTypeAll<EnemyAreaProjectile>();
+                for (int i = 0; i < loaded.Length; i++)
+                {
+                    GameObject hit = MatchAreaProjectileTemplate(loaded[i], wantPrefab, wantTag);
+                    if (hit != null) return hit;
+                }
+                AIRandomAreaProjectileSpecial[] specials = Resources.FindObjectsOfTypeAll<AIRandomAreaProjectileSpecial>();
+                for (int i = 0; i < specials.Length; i++)
+                {
+                    AIRandomAreaProjectileSpecial special = specials[i];
+                    if (special == null || AreaSpecialProjectileField == null) continue;
+                    EnemyAreaProjectile proj = AreaSpecialProjectileField.GetValue(special) as EnemyAreaProjectile;
+                    GameObject hit = MatchAreaProjectileTemplate(proj, wantPrefab, wantTag);
+                    if (hit != null) return hit;
+                }
+            }
+            catch (System.Exception)
+            {
+                // 资产扫描失败时回退到下方按 GameObject 名字扫描的通用路径
+            }
+            return null;
+        }
+
+        private static GameObject MatchAreaProjectileTemplate(EnemyAreaProjectile projectile, string wantPrefab, string wantTag)
+        {
+            if (projectile == null) return null;
+            GameObject indicator = AreaIndicatorPrefabField != null ? AreaIndicatorPrefabField.GetValue(projectile) as GameObject : null;
+            if (MatchesNormalizedName(indicator != null ? indicator.name : null, wantPrefab, wantTag)) return indicator;
+            GameObject damage = AreaDamagePrefabField != null ? AreaDamagePrefabField.GetValue(projectile) as GameObject : null;
+            if (MatchesNormalizedName(damage != null ? damage.name : null, wantPrefab, wantTag)) return damage;
+            return null;
+        }
+
+        private static bool MatchesNormalizedName(string candidate, string wantPrefab, string wantTag)
+        {
+            string n = NormalizeName(candidate);
+            if (string.IsNullOrEmpty(n)) return false;
+            return (!string.IsNullOrEmpty(wantPrefab) && n == wantPrefab)
+                || (!string.IsNullOrEmpty(wantTag) && n == wantTag);
         }
 
         private static string NormalizeName(string name)

@@ -83,6 +83,13 @@
 - `BrainTreeSpawnDirector.cs` 在测试地图中直接返回，不生成树后脑怪。
 - 因此在测试地图里召唤 `ShubNiggurath`、把时间跳到 30:00 并把血量打到 50% 以下即可单独验证上面的莎布逃逸游走与撞自爆虫逻辑。
 
+### 10. 与 `LMaxLanCoop` 的软适配（2.0.2）
+
+- 联机房客端的战斗世界由主机权威驱动（原版 `HordeSpawner` / `BossSpawner` 被禁用、本地场景树被隐藏）；若本地无尽导演继续运行，树系统会把房客本地那批被禁用的 36 棵场景树全部当成“已砍死”，提前在房客端排出一只只存在于房客本地、且伤害会被主机快照覆盖的罗戈格。
+- `SpawningSettings.cs` 的 `EndlessRunContext.IsCoopClientDriven()` 通过可选反射接入 `LMaxLanCoop.CoopWorldAuthority.IsClientDriven()`（不引用联机程序集；未装联机模组时恒为 false）。
+- `EndlessForestDirector` 与 `BrainTreeSpawnDirector` 在房客端直接跳过本地模拟（仅保留主菜单模板预热）；`EndlessTreeSystem.TriggerWalkingEvent` 增加自保护：没有任何存活静态树被转化为行走的树时不再预约罗戈格。
+- 主机端行为不变：12 棵树死亡后仍正常转化剩余静态树并预约罗戈格；罗戈格范围攻击的落点圈 / 爆炸视觉由 `LMaxLanCoop 0.8.1` 广播给房客，代理受击盒在主机权威结算伤害。
+
 ## 配置
 
 首次运行会在 `BepInEx\config\com.lmaxrouter.mtd.spawning.cfg` 自播种（BepInEx 按插件 GUID 命名配置文件；改完重进游戏生效）：
@@ -118,7 +125,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.1）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
+| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.2）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
 | `SpawningSettings.cs` | 全部可调数值的运行时静态表（由配置写入）+ `EndlessRunContext` 森林·无尽判定 |
 | `BrainPrefabCatalog.cs` | 从已加载地图资产找到 `BrainMonster` 预制体并生成常驻模板 |
 | `BrainTreeSpawnDirector.cs` | 树后脑怪的计时、选树、钻树动画与状态还原；提供指定树锚点入口给行走的树释放脑怪 |

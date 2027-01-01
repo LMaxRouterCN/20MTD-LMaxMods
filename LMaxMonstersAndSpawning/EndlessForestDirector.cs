@@ -28,6 +28,8 @@ namespace LMaxMonstersAndSpawning
         private float _nextWarmupUnscaled;
         private bool _coreWarmDone;
         private bool _brainWarmDone;
+        // 0.8.1：联机房客端跳过本地怪物导演时只打一次日志，避免每帧刷屏
+        private bool _loggedCoopClientSkip;
 
         private void Awake()
         {
@@ -68,6 +70,23 @@ namespace LMaxMonstersAndSpawning
 
             try
             {
+                // 0.8.1：联机房客端的战斗世界由主机权威驱动，本地不跑树系统 / Boss 排期 / 莎布系统；
+                // 否则房客本地被联机模组禁用的 36 棵场景树会被树系统当成“已砍死”，提前刷出只存在于房客端的罗戈格。
+                if (EndlessRunContext.IsCoopClientDriven())
+                {
+                    if (_runActive)
+                    {
+                        StopRun();
+                    }
+                    if (!_loggedCoopClientSkip)
+                    {
+                        _loggedCoopClientSkip = true;
+                        Debug.Log("[LMax的怪物和出怪] 检测到联机房客端：跳过本地无尽导演（树/Boss/莎布由主机权威驱动）");
+                    }
+                    return;
+                }
+                _loggedCoopClientSkip = false;
+
                 GameTimer timer = GameTimer.SharedInstance;
                 PlayerController player = PlayerController.Instance;
                 if (timer == null || player == null)

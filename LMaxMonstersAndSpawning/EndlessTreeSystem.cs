@@ -313,19 +313,6 @@ namespace LMaxMonstersAndSpawning
         {
             _treeKillsSinceTrigger = 0;
 
-            // 第 12 棵树死亡起等 RhogogDelaySeconds，再对齐到下一个整分钟边界（GameTimer 的整分钟）
-            float delay = Mathf.Max(0f, SpawningSettings.RhogogDelaySeconds);
-            float aligned = Mathf.Ceil((now + delay) / 60f) * 60f;
-            if (_pendingRhogogTime < 0f)
-            {
-                _pendingRhogogTime = aligned;
-            }
-            else
-            {
-                // 已经排了一次但还没出：保留更早的时间，罗戈格同场最多 1 只由 PollRhogog 控制
-                _pendingRhogogTime = Mathf.Min(_pendingRhogogTime, aligned);
-            }
-
             int converted = 0;
             for (int i = 0; i < _slots.Count; i++)
             {
@@ -357,10 +344,30 @@ namespace LMaxMonstersAndSpawning
                 converted++;
             }
 
-            if (converted > 0)
+            if (converted <= 0)
             {
-                _walkingPhase = true;
+                // 0.8.1：没有任何活着的静态树可转化时不预约罗戈格：
+                // 正常流程中砍满阈值时必然还有剩余静态树；若全部树已被外部禁用/清空（例如联机房客场景），
+                // 只重置计数，绝不能凭空排出一只罗戈格。
+                Debug.LogWarning("[LMax的怪物和出怪] 累计砍满 " + SpawningSettings.TreeKillThreshold
+                    + " 棵，但没有可转化为行走的树的存活静态树，忽略本次罗戈格预约（当前 " + now.ToString("0.0") + "s）");
+                return;
             }
+
+            // 第 12 棵树死亡起等 RhogogDelaySeconds，再对齐到下一个整分钟边界（GameTimer 的整分钟）
+            float delay = Mathf.Max(0f, SpawningSettings.RhogogDelaySeconds);
+            float aligned = Mathf.Ceil((now + delay) / 60f) * 60f;
+            if (_pendingRhogogTime < 0f)
+            {
+                _pendingRhogogTime = aligned;
+            }
+            else
+            {
+                // 已经排了一次但还没出：保留更早的时间，罗戈格同场最多 1 只由 PollRhogog 控制
+                _pendingRhogogTime = Mathf.Min(_pendingRhogogTime, aligned);
+            }
+
+            _walkingPhase = true;
 
             Debug.Log("[LMax的怪物和出怪] 砍满 " + SpawningSettings.TreeKillThreshold + " 棵树：已将 " + converted
                 + " 棵剩余静态树转化为行走的树（每棵释放 " + SpawningSettings.WalkingTreeBrainCount

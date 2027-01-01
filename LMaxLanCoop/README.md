@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.0，联机协议 v11）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.1，联机协议 v11）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -94,6 +94,11 @@
     - **配置 `[Bot]` 节（自播种、全部可在配置文件中改）**：`MaxCount`、`MaxHp`、`MaxShp`、`MoveSpeed`、`PreferredRange`、`FireRange`、`RangeHysteresis`、`StandoffStrength`、`ApproachStrength`、`EnemyAvoidPadding`、`EnemyAvoidStrength`、`EnemyPredictionTime`、`OrbitDistance`、`OrbitStrength`、`EnemyDensityRadius`、`EnemyDensityStrength`、`ProjectileAvoidRadius`、`ProjectileClearance`、`ProjectileAvoidStrength`、`ObstacleClearance`、`ObstacleAvoidPadding`、`ObstacleAvoidStrength`、`HazardClearance`、`HazardAvoidStrength`、`HazardScanInterval`、`LeashReturnRange`、`LeashStrength`、`RescueAttractStrength`、`RescueHoldRadius`、`RescueRiskRadius`、`RescueRiskEnemyCount`、`RescueSearchRadius`、`RescueCommitHp`、`CautiousLeashRadius`、`FollowLeashRadius`、`RescueEnemyAvoidScale`、`RescueEnemyHardPadding`、`TurnSharpness`、`StopDeceleration`、`DamageMultiplier`、`VerboseLog`。
     - **实测（0.8.0 双开）**：房主点击真实“添加人机”按钮后房间人数 2→3、房客大厅出现 `[人机] 人机1` 且无添加/移除按钮；进入战斗后人机从出生点持续移动并开火（`shots` 随时间增长），房客场景出现 `NetProxy_人机1` 并同步移动；强制房主倒地后人机在约 3 秒内完成救援（`主机玩家被队友救起`），随后继续战斗，双端无异常。
 
+19. 0.8.1 修复（协议 v11 不变）：
+    - **房客端不再本地模拟无尽怪物模组**：新增公开只读桥 `CoopWorldAuthority.IsClientDriven()`（仅“房客且处于 Battle 场景”为真）；`LMaxMonstersAndSpawning 2.0.2` 通过可选反射接入并跳过本地无尽导演 / 树后脑怪导演。此前房客端本地 36 棵原版场景树被联机准备阶段禁用后，怪物模组的树系统会把它们全部判成“已砍死”，提前在房客本地排出一只只存在于房客端的罗戈格；其红圈只出现在房客窗口，本地伤害又会被主机快照覆盖，因此看起来像“罗戈格打房客没伤害”。`EndlessTreeSystem.TriggerWalkingEvent` 同时加自保护：没有任何存活静态树被转化时不再预约罗戈格。
+    - **范围攻击视觉同步**：原版 `EnemyAreaProjectile`（罗戈格孢子落点等）直接 `Instantiate`、不入对象池；新增 Harmony 补丁在主机 `TargetPos` 时把落点指示圈广播给房客，落点到达时发 `FxStop` 结束指示圈并广播孢子爆炸视觉回放；`CoopFx` 支持从已加载的 `EnemyAreaProjectile` / `AIRandomAreaProjectileSpecial` 资产解析指示圈与爆炸模板，全部为纯视觉克隆，不参与伤害判定。
+    - **实测（0.8.1 双开，无尽森林）**：房客端 `EndlessTreeSystem init=False slots=0 kills=0 pending=-1`，83 秒内本地罗戈格 / 脑怪 / 行走树 AI 均为 0；主机在代理脚下生成 `RhogogSporeExplosion` 后代理血量 4→3；真实 `EnemyAreaProjectile.TargetPos` 广播后房客日志 `SAW indicator replay` 与 `SAW explosion replay`，无模板缺失日志。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -168,7 +173,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.7.1）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.1）、配置绑定、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -177,8 +182,10 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopSession.Skills.cs` | 0.4.3 房客技能桥（技能弹体/WeaponSummon 命中、0.4.5 起 Vacuum 吸引场）、倒地视觉与禁枪状态同步、放弃对局处理、队友出屏标记数据收集；0.5.0 起停用旧 HarmfulOnContact 伤害场上报，登记转发的本地技能弹体立即关闭碰撞体防双计 |
 | `CoopSession.ShadowDamage.cs` | 0.5.0（协议 v8）影子受击体统一伤害意图通道：拦截客户端 `Health.TakeDamage/HPChange/AutoKill`、按原版公式套用房客词条修正、按目标/类型合并节流发送 `ShadowDamage(27)`、主机侧精确复刻原版扣血与死亡/受击通知 |
 | `CoopSession.ShadowState.cs` | 0.6.0（协议 v9）影子敌人状态镜像与反馈：快照写入/读取敌人 HP/maxHP/最近伤害类型/冻结标记、房客影子 Health 受伤/治疗/死亡事件补发、主机真实敌人受击/死亡 Harmony 跟踪与 `EnemyDeath(30)` 广播、`FreezeSystem` 冻结与 `MoveComponent2D` 击退意图发送及主机权威应用；0.7.0（协议 v10）扩展燃烧/诅咒意图与状态镜像（`motionFlags` bit2/bit3）、主机侧 `IsBurning/IsCursed` 镜像合并、冻结本地 `InflictFreezeEvent` 补发 |
-| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v7 追加实例/附着信息与 `FxStop`）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象；0.4.5 起附着型持续特效跟随敌方木偶并在源对象停用时发 `FxStop` |
-| `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收；0.4.5 起隐藏 `FogRevealRed/Blue` 圆盘子物体，并支持按 `originId+fxId` 停止与逐帧跟随敌方附着目标 |
+| `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v7 追加实例/附着信息与 `FxStop`）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象；0.4.5 起附着型持续特效跟随敌方木偶并在源对象停用时发 `FxStop`；0.8.1 起广播原版 `EnemyAreaProjectile` 的落点指示圈与孢子爆炸纯视觉回放 |
+| `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收；0.4.5 起隐藏 `FogRevealRed/Blue` 圆盘子物体，并支持按 `originId+fxId` 停止与逐帧跟随敌方附着目标；0.8.1 起支持从已加载的 `EnemyAreaProjectile` / `AIRandomAreaProjectileSpecial` 资产解析指示圈与爆炸模板 |
+| `CoopAreaFx.cs` | 0.8.1 范围落点弹体同步：`EnemyAreaProjectile.TargetPos` / `OnTargetReached` Harmony 补丁 + 主机侧标记组件 `CoopAreaProjectileSync`，把指示圈与爆炸视觉经 `FxEvent`/`FxStop` 广播给房客 |
+| `CoopWorldAuthority.cs` | 0.8.1 跨模组只读运行态桥 `CoopWorldAuthority.IsClientDriven()`：仅“房客且处于 Battle 场景”为真，供 `LMaxMonstersAndSpawning` 可选反射接入并跳过本地权威刷怪 |
 | `CoopSession.Prediction.cs` | 0.4.2 延迟优化：主机速度采样（组件速度 + 快照位置差兜底）、弹体 shotId 绑定、客户端预测弹道池与 (pid, shotId) 接管/超时回收；0.4.3 加入敌人击退速度读取 |
 | `CoopEdgeMarkersUi.cs` | 0.4.3 队友出屏边缘标记：ScreenSpaceOverlay Canvas + 运行时圆盘 Sprite 的圆形裁剪头像 + 名字 |
 | `CoopDownedVisual.cs` | 0.4.3 本地玩家倒地视觉：身体/枪械染灰，递归压制守护/护盾/被动特效渲染器，复活/起身原样恢复 |

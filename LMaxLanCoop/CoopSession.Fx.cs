@@ -37,6 +37,13 @@ namespace LMaxLanCoop
         private int _fxEmitCount, _fxRecvCount, _fxEmitLogged, _fxRecvLogged;
         private int _fxStopSent, _fxStopRecv, _fxStopLogged;
 
+        // 0.8.1：范围弹体（EnemyAreaProjectile）指示圈 / 爆炸回放使用的合成 fxId（负数，避免与对象实例 ID 冲突）
+        private int _nextSyntheticHostFxId = -1;
+        private static readonly FieldInfo EnemyAreaIndicatorPrefabField =
+            typeof(EnemyAreaProjectile).GetField("indicatorPrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo EnemyAreaDamagePrefabField =
+            typeof(EnemyAreaProjectile).GetField("damagePrefab", BindingFlags.Instance | BindingFlags.NonPublic);
+
         // Harmony 补丁在 ObjectPooler.GetPooledObject 返回后调用；仅在联机对局 Active 中观察特效
         internal void OnLocalPoolObjectAcquired(string tag, GameObject go)
         {
@@ -483,6 +490,96 @@ namespace LMaxLanCoop
             return false;
         }
 
+        // 0.8.1：主机范围弹体开始飞行时调用。原版 EnemyAreaProjectile 会直接 Instantiate 落点指示圈且不入对象池，
+        // 房客端看不到红圈；这里把指示圈作为纯视觉 FxEvent 广播到房客，持续到落点到达（duration + 少量余量）。
+        internal void OnHostEnemyAreaProjectileStarted(EnemyAreaProjectile projectile, Vector2 targetPos, float duration)
+        {
+            if (projectile == null || _role != CoopRole.Host || _phase != CoopPhase.Active) return;
+            try
+            {
+                GameObject indicator = EnemyAreaIndicatorPrefabField != null ? EnemyAreaIndicatorPrefabField.GetValue(projectile) as GameObject : null;
+                GameObject damage = EnemyAreaDamagePrefabField != null ? EnemyAreaDamagePrefabField.GetValue(projectile) as GameObject : null;
+                if (indicator == null || damage == null) return;
+
+                CoopAreaProjectileSync sync = projectile.GetComponent<CoopAreaProjectileSync>();
+                if (sync == null) sync = projectile.gameObject.AddComponent<CoopAreaProjectileSync>();
+                sync.IndicatorPrefabName = indicator.name;
+                sync.DamagePrefabName = damage.name;
+                sync.TargetPos = targetPos;
+                sync.IndicatorFxId = NextSyntheticHostFxId();
+                sync.DamageFxId = NextSyntheticHostFxId();
+                sync.ImpactSent = false;
+
+                float life = Mathf.Clamp(duration + 0.08f, 0.1f, 10f);
+                BroadcastHostSyntheticFx(sync.IndicatorFxId, sync.IndicatorPrefabName, targetPos, life);
+                LogAreaFxBroadcast("indicator", sync.IndicatorPrefabName, targetPos, life);
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop][AreaFx] 广播范围指示圈失败: " + ex.Message);
+            }
+        }
+
+        // 0.8.1：主机范围弹体到达落点时调用（原版生成伤害预制体前）。结束指示圈并广播爆炸视觉回放；
+        // 房客端回放的只是剥掉碰撞/伤害脚本的纯视觉克隆，实际伤害仍由主机对代理受击盒判定。
+        internal void OnHostEnemyAreaProjectileImpact(EnemyAreaProjectile projectile)
+        {
+            if (projectile == null || _role != CoopRole.Host || _phase != CoopPhase.Active) return;
+            try
+            {
+                CoopAreaProjectileSync sync = projectile.GetComponent<CoopAreaProjectileSync>();
+                if (sync == null || sync.ImpactSent) return;
+                sync.ImpactSent = true;
+
+                // 指示圈到达落点后立即消失（可靠 FxStop；即使先到也会由 indicator 的 life 兜底过期）
+                if (!string.IsNullOrEmpty(sync.IndicatorPrefabName))
+                {
+                    try
+                    {
+                        BroadcastFxStopToClients(BuildFxStopPayload(LocalPlayerId, sync.IndicatorFxId), null);
+                    }
+                    catch (Exception) { }
+                }
+
+                GameObject damage = EnemyAreaDamagePrefabField != null ? EnemyAreaDamagePrefabField.GetValue(projectile) as GameObject : null;
+                if (damage == null || string.IsNullOrEmpty(sync.DamagePrefabName)) return;
+                float life = Mathf.Clamp(ReadFxLife(damage), 0.25f, 5f);
+                BroadcastHostSyntheticFx(sync.DamageFxId, sync.DamagePrefabName, sync.TargetPos, life);
+                LogAreaFxBroadcast("explosion", sync.DamagePrefabName, sync.TargetPos, life);
+            }
+            catch (Exception ex)
+            {
+                LanCoopPlugin.Log?.LogWarning("[LMaxLanCoop][AreaFx] 广播范围爆炸失败: " + ex.Message);
+            }
+        }
+
+        private int NextSyntheticHostFxId()
+        {
+            int id = _nextSyntheticHostFxId;
+            _nextSyntheticHostFxId--;
+            return id;
+        }
+
+        private void BroadcastHostSyntheticFx(int fxId, string prefabName, Vector2 position, float life)
+        {
+            if (string.IsNullOrEmpty(prefabName) || prefabName.Length > 64) return;
+            Color32 color = new Color32(255, 255, 255, 255);
+            // 合成特效的 tag 直接使用预制体名：CoopFx 按名字从已加载资源里取模板并剥成纯视觉克隆
+            byte[] payload = BuildFxPayload(LocalPlayerId, fxId, 0, 0, 0f, 0f,
+                prefabName, prefabName, position.x, position.y, 0f, 1f, 1f, life, 0, "", color);
+            BroadcastFxToClients(payload, null);
+            _fxEmitCount++;
+        }
+
+        private int _fxAreaLogged;
+        private void LogAreaFxBroadcast(string kind, string prefabName, Vector2 position, float life)
+        {
+            if (_fxAreaLogged >= 8) return;
+            _fxAreaLogged++;
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop][AreaFx] emit host " + kind + " prefab=" + prefabName
+                + " pos=" + position.ToString("F2") + " life=" + life.ToString("F2"));
+        }
+
         private void ResetFxRuntimeForNewBattle()
         {
             _fxWatch.Clear();
@@ -490,6 +587,8 @@ namespace LMaxLanCoop
             _fxTagCache.Clear();
             _fxEmitCount = 0; _fxRecvCount = 0; _fxEmitLogged = 0; _fxRecvLogged = 0;
             _fxStopSent = 0; _fxStopRecv = 0; _fxStopLogged = 0;
+            _nextSyntheticHostFxId = -1;
+            _fxAreaLogged = 0;
             CoopFx.ResetAll();
         }
     }

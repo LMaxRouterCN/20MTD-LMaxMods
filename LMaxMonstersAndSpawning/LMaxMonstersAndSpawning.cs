@@ -37,7 +37,7 @@ namespace LMaxMonstersAndSpawning
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.spawning";
         public const string PluginName = "LMax的怪物和出怪";
-        public const string PluginVersion = "2.0.1";
+        public const string PluginVersion = "2.0.2";
 
         /// <summary>从开局第几分钟开始让脑怪从树后钻出来（默认 5 分钟）。</summary>
         internal static ConfigEntry<float> StartTimeMinutes;

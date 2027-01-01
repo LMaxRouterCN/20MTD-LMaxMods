@@ -47,6 +47,8 @@ namespace LMaxMonstersAndSpawning
         private bool _treeListBuilt;
         private Transform _lastTree;
         private bool _loggedFirstSpawn;
+        // 0.8.1：联机房客端跳过本地脑怪导演时只打一次日志
+        private bool _loggedCoopClientSkip;
 
         internal void Configure(float startTimeSeconds, float intervalSeconds, int maxAlive, float emergeDuration)
         {
@@ -60,6 +62,22 @@ namespace LMaxMonstersAndSpawning
         {
             try
             {
+                // 0.8.1：联机房客端不本地生成脑怪，避免与主机快照木偶重复；由主机刷怪并同步给房客。
+                if (EndlessRunContext.IsCoopClientDriven())
+                {
+                    if (_trackedTimer != null)
+                    {
+                        ResetRun();
+                    }
+                    if (!_loggedCoopClientSkip)
+                    {
+                        _loggedCoopClientSkip = true;
+                        Debug.Log("[LMax的怪物和出怪] 检测到联机房客端：跳过本地树后脑怪导演");
+                    }
+                    return;
+                }
+                _loggedCoopClientSkip = false;
+
                 GameTimer timer = GameTimer.SharedInstance;
                 if (timer == null)
                 {

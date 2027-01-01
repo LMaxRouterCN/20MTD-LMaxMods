@@ -1,5 +1,7 @@
 using System;
+using System.Reflection;
 using flanne;
+using UnityEngine;
 
 namespace LMaxMonstersAndSpawning
 {
@@ -133,6 +135,54 @@ namespace LMaxMonstersAndSpawning
         internal static bool IsTestMapRun(GameTimer timer)
         {
             return timer != null && timer.endless && IsTestMap();
+        }
+
+        // 0.8.1 联机兼容：可选反射接入 LMaxLanCoop.CoopWorldAuthority.IsClientDriven()，不引用联机程序集。
+        // 联机房客的战斗世界由主机权威驱动，本地原版静态树 / 刷怪器会被联机模组禁用；
+        // 如果本地怪物导演继续运行，会把那批被禁用的场景树误判为“砍死”，提前在房客本地刷出罗戈格等假 Boss。
+        private static Func<bool> _coopClientDrivenProbe;
+        private static bool _coopProbeScanned;
+        private static float _nextCoopProbeAt;
+
+        internal static bool IsCoopClientDriven()
+        {
+            if (_coopClientDrivenProbe == null)
+            {
+                // 未安装联机模组时不会找到类型：每 2 秒低频重试即可（联机程序集一定先于战斗场景加载）
+                if (!_coopProbeScanned || Time.unscaledTime >= _nextCoopProbeAt)
+                {
+                    _coopProbeScanned = true;
+                    _nextCoopProbeAt = Time.unscaledTime + 2f;
+                    try
+                    {
+                        Type gateType = Type.GetType("LMaxLanCoop.CoopWorldAuthority, LMaxLanCoop", false);
+                        if (gateType != null)
+                        {
+                            MethodInfo method = gateType.GetMethod("IsClientDriven", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null);
+                            if (method != null && method.ReturnType == typeof(bool))
+                            {
+                                _coopClientDrivenProbe = (Func<bool>)method.CreateDelegate(typeof(Func<bool>));
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        _coopClientDrivenProbe = null;
+                    }
+                }
+                if (_coopClientDrivenProbe == null)
+                {
+                    return false;
+                }
+            }
+            try
+            {
+                return _coopClientDrivenProbe();
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
     }
 }
