@@ -12,8 +12,9 @@ namespace LMaxMonstersAndSpawning
     //   - 保留并配置化树后脑怪：开局 5 分钟后每 4 秒从树后钻出，同时最多 50 只；
     //   - 补齐原版不在无尽循环里的 6 种普通怪（南瓜田 / 神殿来源，按原地图时段与数量原样混入，20 分钟后按 0.5 倍时间压缩循环）；
     //   - 无尽循环的修格斯由 3 只改为 2 只；
-    //   - 树位无限刷新（4 块地 × 9 位 = 36 棵），累计砍死 12 棵树触发行走的树并每棵钻出 5 只脑怪，
+    //   - 树位无限刷新（4 块地 × 9 位 = 36 棵），累计砍死 12 棵树触发行走的树并每棵钻出 15 只脑怪（默认，可配置），
     //     第 12 棵死亡后等 60 秒并对齐整分钟刷罗戈格（同场唯一，击杀给玩家 1 个孢子花）；
+    //   - 2.1.0：森林·无尽普通怪刷怪表与树后脑怪的刷怪量、刷怪速度、刷怪上限随时间线性增加（见 SpawnTimeScaling.cs）；
     //   - 累计击杀 5000 刷死神（登场 1–2 点伤害，可被信仰守护挡掉）；
     //   - 开局随机 10–20 分钟刷犹格（携带 5 只巨型自爆虫，同侧出现），之后每次独立随机；
     //   - 27:00 首次刷哈斯塔，之后每升 10 级刷 1 只并重置 27 分钟；27 分钟到点清小怪 + 把非罗戈格 Boss 变成哈斯塔（继承血量比例），
@@ -30,6 +31,7 @@ namespace LMaxMonstersAndSpawning
     //   EndlessForestDirector.cs  —— 总导演：新局重置 + 按序驱动各子系统（挂在仅本地权威运行的环境模拟作用域内）
     //   EndlessForestTemplatePrewarm.cs —— 常驻资产预热：模板克隆 + 缺失怪对象池（单机/房主/房客都运行）
     //   WorldSimulationScope.cs   —— 世界角色监听 + 环境模拟作用域总开关（房客副本世界整体停用本模组环境模拟）
+    //   SpawnTimeScaling.cs       —— 2.1.0 新增：刷怪量 / 刷怪速度 / 刷怪上限随时间线性成长的纯计算与活跃 SpawnSession 应用
     //   EndlessTreeSystem.cs      —— 树槽位、无限补种、行走的树、罗戈格与孢子花奖励
     //   EndlessBossDirector.cs    —— 死神经杀计数、犹格排期与随从、哈斯塔排期 / 清场 / 转换
     //   ShubEscapeSystem.cs       —— 莎布半血逃逸游走与撞自爆虫
@@ -39,11 +41,12 @@ namespace LMaxMonstersAndSpawning
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.spawning";
         public const string PluginName = "LMax的怪物和出怪";
+        // 2.1.0：刷怪量 / 刷怪速度 / 刷怪上限按时间线性成长（普通怪刷怪表 + 树后脑怪），行走的树默认每棵吐 15 只
         // 2.0.4：修复罗戈格奖励的孢子花轨道圆心指向自身 Firepoint 导致不跟玩家、漂出屏幕的问题
         // 2.0.3：与 LMaxLanCoop 软适配（世界角色事件 + 环境模拟作用域），房客副本世界停用本模组环境模拟
         // 2.0.2：Shub 逃逸游走 / 撞自爆虫；2.0.1：修复行走树 / 罗戈格初始速度和池对象预热
         // 2.0.0：补齐原版 6 种普通怪、行走的树与罗戈格、死神、犹格、哈斯塔
-        public const string PluginVersion = "2.0.4";
+        public const string PluginVersion = "2.1.0";
 
         /// <summary>从开局第几分钟开始让脑怪从树后钻出来（默认 5 分钟）。</summary>
         internal static ConfigEntry<float> StartTimeMinutes;
@@ -94,8 +97,8 @@ namespace LMaxMonstersAndSpawning
                 Config.Bind("EndlessForest", "TreeKillThreshold", 12,
                     "累计砍死多少棵静止树后触发行走的树与罗戈格排期（默认 12）").Value, 1, 999);
             SpawningSettings.WalkingTreeBrainCount = Mathf.Clamp(
-                Config.Bind("EndlessForest", "WalkingTreeBrainCount", 5,
-                    "每棵行走的树出现时从树里钻出的脑怪数量（默认 5）").Value, 0, 50);
+                Config.Bind("EndlessForest", "WalkingTreeBrainCount", 15,
+                    "每棵行走的树出现时从树里钻出的脑怪数量（默认 15）").Value, 0, 50);
             SpawningSettings.WalkingTreeBrainReleaseIntervalSeconds = Mathf.Clamp(
                 Config.Bind("EndlessForest", "WalkingTreeBrainReleaseIntervalSeconds", 0.12f,
                     "行走树钻出脑怪之间的错峰间隔（秒，默认 0.12）").Value, 0.01f, 2f);
@@ -108,6 +111,19 @@ namespace LMaxMonstersAndSpawning
             SpawningSettings.MissingMonsterPoolPrewarm = Mathf.Clamp(
                 Config.Bind("EndlessForest", "MissingMonsterPoolPrewarm", 64,
                     "补入的 6 种普通怪对象池预热数量（默认 64）").Value, 1, 1000);
+
+            // ---------- TimeScaling：刷怪随时间线性成长（2.1.0） ----------
+            // 三项都是线性倍率：1 + 已过分钟数 × 该值；默认每分钟 +5%，即 20:00 时正好 2 倍；0 关闭对应成长。
+            // 玩家可在 cfg 里分别调整，不需要改代码。
+            SpawningSettings.SpawnAmountGrowthPerMinute = Mathf.Clamp(
+                Config.Bind("TimeScaling", "AmountGrowthPerMinute", 0.05f,
+                    "刷怪量成长速率：单次刷出数量倍率 = 1 + 已过分钟数 × 该值（默认 0.05，即每分钟 +5%、20:00 时 2 倍；0 关闭）。对森林·无尽的普通怪刷怪表和树后脑怪都生效").Value, 0f, 1f);
+            SpawningSettings.SpawnSpeedGrowthPerMinute = Mathf.Clamp(
+                Config.Bind("TimeScaling", "SpeedGrowthPerMinute", 0.05f,
+                    "刷怪速度成长速率：刷怪频率倍率 = 1 + 已过分钟数 × 该值（默认 0.05，即每分钟 +5%、20:00 时 2 倍；0 关闭）。实际间隔 = 原间隔 / 倍率，对普通怪刷怪表和树后脑怪都生效").Value, 0f, 1f);
+            SpawningSettings.SpawnCapGrowthPerMinute = Mathf.Clamp(
+                Config.Bind("TimeScaling", "CapGrowthPerMinute", 0.05f,
+                    "刷怪上限成长速率：同时在场上限倍率 = 1 + 已过分钟数 × 该值（默认 0.05，即每分钟 +5%、20:00 时 2 倍；0 关闭）。对普通怪每个刷怪时段的上限和树后脑怪在场上限都生效").Value, 0f, 1f);
 
             // ---------- Bosses：死神 / 犹格 / 哈斯塔 ----------
             SpawningSettings.ReaperKillInterval = Mathf.Clamp(
@@ -215,13 +231,13 @@ namespace LMaxMonstersAndSpawning
                 string intervalText = interval.ToString("0.##", CultureInfo.InvariantCulture) + " 秒";
                 CodexBridge.AddSpawnSource("BrainMonster",
                     "LMax的怪物和出怪：森林·无尽开局 " + startText + "后，每 " + intervalText
-                    + "从玩家附近的树后钻出（最多同时 " + maxAlive + " 只）");
+                    + "从玩家附近的树后钻出（基础同时最多 " + maxAlive + " 只）；2.1.0 起单次数量 / 刷怪频率 / 同时在场上限随游戏时间线性增长（默认每分钟 +5%）");
 
                 // 6 种原本不在森林·无尽里的普通怪：统一说明补入规则
                 for (int i = 0; i < EndlessForestCatalog.MissingMonsterPrefabNames.Length; i++)
                 {
                     CodexBridge.AddSpawnSource(EndlessForestCatalog.MissingMonsterPrefabNames[i],
-                        "LMax的怪物和出怪：森林·无尽已补入出怪表，开局到 20 分钟按来源地图原时段混入，20 分钟后随每轮 10 分钟循环按 0.5 倍时间轴循环出现（数量与单波上限不变）");
+                        "LMax的怪物和出怪：森林·无尽已补入出怪表，开局到 20 分钟按来源地图原时段混入，20 分钟后随每轮 10 分钟循环按 0.5 倍时间轴循环出现（基础数量与单波上限不变，运行时刷怪量 / 速度 / 上限再随时间线性增长）");
                 }
 
                 string treeThreshold = SpawningSettings.TreeKillThreshold.ToString(CultureInfo.InvariantCulture);
@@ -233,7 +249,7 @@ namespace LMaxMonstersAndSpawning
                 CodexBridge.AddSpawnSource("PF_WalkingTree",
                     "LMax的怪物和出怪：森林·无尽累计砍死 " + treeThreshold
                     + " 棵树后剩余活树变成行走的树，每棵出现时钻出 " + walkingBrainCount
-                    + " 只脑怪；树位补种时若场上还有行走的树，新树直接变成行走的树；罗戈格被击败时所有行走的树原地变回普通树");
+                    + " 只脑怪（固定数量，不随时间成长）；树位补种时若场上还有行走的树，新树直接变成行走的树；罗戈格被击败时所有行走的树原地变回普通树");
                 CodexBridge.AddSpawnSource("Rhogog",
                     "LMax的怪物和出怪：森林·无尽砍死第 " + treeThreshold + " 棵树后等 " + rhogogDelay
                     + " 秒并对齐到下一个整分钟出现；同场最多 1 只；每杀 1 只给玩家 1 个孢子花，并让场上所有行走的树原地变回普通树");

@@ -8,7 +8,8 @@
 
 ### 1. 树后脑怪（原有功能，继续保留）
 
-- 开局计时 5 分钟后，每 4 秒从玩家附近的一棵**静止树**后面钻出 1 只原版 `BrainMonster`，同时最多 50 只（均已配置化）。
+- 开局计时 5 分钟后，每 4 秒从玩家附近的一棵**静止树**后面钻出 1 只原版 `BrainMonster`，同时最多 50 只（均为可配置基础值）。
+- 2.1.0 起树后脑怪的**单次数量 / 刷怪频率 / 同时在场上限**也随游戏时间线性增长（与普通怪刷怪表共用 `TimeScaling` 配置，默认每分钟 +5%，20:00 时约 2 倍；见第 5 节）。
 - 钻树表现：生成点藏在树背面 → 全部 `SpriteRenderer` 压在树下面 → 关闭碰撞、冻结 AI、临时 `Untagged` → 沿二次贝塞尔曲线从树后绕到树侧边 → 恢复排序 / 标签 / 碰撞并解冻。全程约 0.8 秒。
 - 血量 / 伤害 / 速度沿用本局 `HordeSpawner` 的无尽倍率；死亡、对象池与掉落全部走原版。
 - 行走的树不参与这套定时出怪，它们只在出现时一次性钻出固定数量的脑怪。
@@ -18,7 +19,7 @@
 - 来源：**南瓜田**（`PF_PumpkinMonster` / `PF_GhostMonster` / `PF_EyeBat` / `PF_WitchMonster`）与 **神殿**（`PF_SquidMonster` / `PF_Cultist`）。
 - 用 Harmony Prefix 在 `HordeSpawner.LoadSpawners` 中把源地图对应时段克隆后追加进刷怪表，**不修改原 `MapData` 资产**。
 - 开局 0–20 分钟：沿源地图原时段（`startTime` / `duration` / `spawnCooldown`）混入；普通怪密度不减少（原无尽刷怪表原样保留）。
-- 20 分钟后每轮 10 分钟循环：按 `endlessLoopTime / source.timeLimit`（1200 秒 → 600 秒，即 **0.5 倍**）整体压缩 `startTime` / `duration` / `spawnCooldown`；`maximum` / `numPerSpawn` / HP 不变。
+- 20 分钟后每轮 10 分钟循环：按 `endlessLoopTime / source.timeLimit`（1200 秒 → 600 秒，即 **0.5 倍**）整体压缩 `startTime` / `duration` / `spawnCooldown`；`maximum` / `numPerSpawn` / HP 的基础值不变，运行时再叠加 2.1.0 的随时间线性成长。
 - 对象池预热：默认先给每种怪建 64 只的池，避免原版 `AddObject(..., 1000)` 首次同帧克隆上千对象造成卡顿；后续不够由原版 `shouldExpand` 按需扩容。
 
 ### 3. 修格斯数量
@@ -30,7 +31,7 @@
 - 无尽森林地图由 4 块 `Tile` × 9 棵树位 = **36 棵树**组成（修正旧 README 写的 32）。
 - **树无限刷新（方案 A）**：树位不主动定时刷新，只在 `WorldScroller` 把失去树的 Tile 搬到玩家前方（玩家跨 Tile 边界）时补种；玩家原地不动或小幅转圈不会刷新。场上静止树 + 行走的树合计最多 36 棵。
 - **12 棵树事件**：累计砍死 12 棵 `PF_TreeMonster` 后，累计数归零，当前所有活着的静止树立即变成 `PF_WalkingTree`（不触发击杀 / 不计入 5000 击杀）；剩余空位之后补种。
-- **行走的树**：每棵出现时从树里依次钻出 5 只脑怪（全局错峰队列，默认每 0.12 秒 1 只）；只要场上有任意活着的行走的树，Tile 轮转补种出来的新树也直接生成为行走的树并同样释放 5 只脑怪。
+- **行走的树**：每棵出现时从树里依次钻出 15 只脑怪（全局错峰队列，默认每 0.12 秒 1 只，固定数量不随时间成长）；只要场上有任意活着的行走的树，Tile 轮转补种出来的新树也直接生成为行走的树并同样释放 15 只脑怪。
 - **恢复普通树**：行走的树全部死亡后退出「行走阶段」；之后再轮转补种的树恢复为普通静止树，重新累计砍满 12 棵可再次触发整个事件。
 - **击杀罗戈格终止拉锯**：罗戈格被击败时，场上所有还活着的行走的树立即原地变成普通静止树（保留当时位置），并退出行走阶段；之后轮转补种只出普通树，避免「打死一棵又补一棵」的无限拉锯。
 - **罗戈格**：第 12 棵树死亡起等待 60 秒，再向上对齐到下一个整分钟边界（`ceil((now + 60) / 60) * 60`）在玩家右侧 20 格出现；**同场最多 1 只**。若它提前处于预约状态或场上已有罗戈格，处理规则：
@@ -38,7 +39,19 @@
   - 新事件排队而旧罗戈格还活着：预约仍在，旧的死亡奖励照发，不丢奖励。
 - **孢子花奖励**：每击杀 1 只罗戈格，给玩家挂 1 个 `SporeFlower`（可叠加）；模板若尚未加载会排队，加载后统一下发。2.0.4 起发放时会把模板上误指向自身 `Firepoint` 的 `Orbital.center` 改回玩家，并按轨道半径把多朵花均匀排在玩家周围，花会绕着玩家转、不再被落在原地飘出屏幕。
 
-### 5. 死神（击杀里程碑）
+### 5. 刷怪随时间线性成长（2.1.0）
+
+- **范围**：森林·无尽的所有普通怪 `SpawnSession`（原版开局 / 无尽循环刷怪表 + 补入的 6 种普通怪）以及树后脑怪导演；特殊 Boss（死神 / 犹格 / 哈斯塔 / 罗戈格 / 莎布）和行走的树一次吐出的固定 15 只脑怪不参与。普通地图、快速模式、测试地图不生效。
+- **公式**（时间取 `GameTimer.timer`，暂停 / 升级慢动作按原版计时规则同步暂停或变慢）：
+  - 线性倍率 `mul(time) = 1 + (elapsedSeconds / 60) × 每分钟增长率`，默认三项均为 `0.05`，即每分钟 +5%、20:00 时 2 倍、40:00 时 3 倍，一直线性增长不封顶（可在配置里分别设为 0~1，0 关闭对应项）。
+  - 刷怪量：`numPerSpawn = max(基础值, roundHalfUp(基础值 × 数量倍率))`
+  - 刷怪上限：`maximum = max(基础值, roundHalfUp(基础值 × 上限倍率))`
+  - 刷怪速度：`实际间隔 = 基础 spawnCooldown / 速度倍率`（间隔为 0 的原版特殊时段保持 0）
+  - 树后脑怪同样套用三项：基础单次 1 只、间隔 4 秒、上限 50 只，按全局游戏时间线性缩放（间隔保底 0.02 秒）；每次按当前数量一次最多生成对应只数，但不超过当前上限。
+- **实现**：`SpawnTimeScaling.cs` 只负责纯计算与 `SpawnSession` 基础值登记；`HordeSpawner.LoadSpawners` 前缀把原版基础表和注入表都克隆一份并登记基础值（不改 `MapData` 原版资产）；`HordeSpawner.Update` 的时间缩放前缀排在 `LMaxLanCoop` 的 `HordeSpawner.Update` 前缀之前（`Priority.First` + `HarmonyBefore("com.lmaxrouter.mtd.lancoop")`），每次只刷新当前活跃 `SpawnSession` 的三个字段后放行，因此单机原版 Update 和联机多刷怪区 Update 直接读同一份缩放结果，无需联机模组配合修改；每个联机玩家刷怪锚点共享同一倍率，各自仍按自己的 `maximum` 上限结算。
+- **实测（2.1.0 + LMaxLanCoop 双开，无尽森林，20:00 时间点）**：开局 3 个活跃时段（BrainMonster / 南瓜怪 / 鱿鱼怪基础 `n=4 max=20 cd=3.000`）在 1200 秒时全部变为 `n=8 max=40 cd=1.500`，原版资产未被改写；树后脑怪单次从 1 只变为 2 只、间隔从 4 秒缩到 2 秒（同倍率下在场上限计算为 100）；`WalkingTreeBrainCount=15` 正常读入。
+
+### 6. 死神（击杀里程碑）
 
 - 每累计击杀 **5000** 个敌方单位刷 1 只，累计不因循环重置，跨多个阈值可连续多帧各刷 1 只。
 - 计入击杀：所有 tag 为 `Enemy` 或 `EnemyChampion` 的死亡（小怪、精英、召唤物、行走的树、全部 Boss、罗戈格）；静止树（`EnemyPassive`）不计。
@@ -46,13 +59,13 @@
 - 死神登场位置为玩家上方 10 格；生成规格 = 基础 HP 35000 × 当前 `BossSpawner.healthMultiplier`，伤害 = `BossSpawner.enemyDamage`，特殊冷却 = 模板基础值 / `cooldownRate`。
 - **登场直接伤害**：对玩家造成随机 1–2 点伤害；先判断玩家无敌，再消耗「信仰守护（`isProtected`）」的一次吸收挡掉，否则直接调用原版 `PlayerHealth.TakeDamage(int)`（先扣护盾 SHP 再扣 HP，不走闪避骰）。
 
-### 6. 犹格
+### 7. 犹格
 
 - 开局独立随机一次 **10–20 分钟** 间隔，到点出现；每刷完一只立刻重新独立随机 10–20 分钟并循环。
 - 登场位置：玩家右侧 16 格（对应原版 `PF_Yog` 源位置 `(16,0,0)`）。
 - 每次登场额外携带 **5 只 `BigBoomer`**，与犹格同方向、在出生点附近簇拥出现；HP 基准为原版无尽循环的 20000 × 当前 `HordeSpawner.healthMultiplier`，伤害与速度同样吃当前 `HordeSpawner` 倍率。
 
-### 7. 哈斯塔
+### 8. 哈斯塔
 
 - **27:00 固定首次出现**；27 分钟前完全不刷（提前到 10 级也不刷、不追溯）。
 - 27:00 之后：玩家每升到 **10 的倍数等级**（10、20、30…）刷 1 只，并**重置 27 分钟计时**；升级触发的哈斯塔只清空非 Boss 敌人，不做 Boss 转换。
@@ -64,7 +77,7 @@
   5. 事件之后才刷出的新 Boss 不追溯转换；罗戈格不参与转换。
 - 每次哈斯塔登场（定时 / 升级）都清空小怪；清场击杀可能当场跨过 5000 刷死神；若罗戈格延迟预约恰好到点，可能同时面对哈斯塔 + 死神 + 罗戈格（设计允许，不加防重叠保护）。
 
-### 8. 莎布·尼古拉丝（30:00 后半血逃逸）
+### 9. 莎布·尼古拉丝（30:00 后半血逃逸）
 
 - 30:00 后扫描任意活着的 `ShubNiggurath`；只要出现一次 `HP <= 50%`（默认阈值）就永久挂上逃逸控制器，之后回血也不退出，跨循环复用的新莎布重新判断。
 - 逃逸状态：不冻结 AI，也不直接改刚体位置。只把这只莎布的 `AIComponent.maxMoveSpeed` 压到极小、清空 `specialRangeSqr` / `specialTimer` 并关闭朝玩家翻面，让原版 `AIController` 不再追玩家或冲撞（对象仍保留在 `AIController.enemies` 中，其它武器索敌不受影响）。每帧在 `FixedUpdate` 里按加速度平滑转向，把 `MoveComponent2D.vector` 调向「随机游走目标点 + 远离玩家斥力 + 屏幕边界回拉」的期望速度，仍由原版 `MoveSystem2D` 负责拖拽、移动与碰撞，击退和玩家冻结效果都照常生效；对象禁用 / 回池时恢复原版 AI 字段。
@@ -75,7 +88,7 @@
   - **罗戈格（`AIRandomAreaProjectileSpecial` → `SpecialWindupSlideFix`）**：不改变原版 AI / 移动 / 冷却。根因同源：原版 `AIController` 在进入 `specialRangeSqr` 或 `specialTimer > 0` 时只停止加速、不清零 `MoveComponent2D.vector`，且 `ShootCR` 的 `SetTrigger("Windup")` 在玩家移动造成相位漂移时会落在上一轮 Windup/Special 期间残留，`Special` 结束回 `Walk` 的瞬间又把它拖回 `Windup`，同时 `specialTimer` 已归零、AI 会在 `Windup` 状态下继续加速，表现为一直蹲着蓄力姿势在地上滑。修复包含两点：进入 `A_MonsterWindup`（含过渡到 Windup）那一帧把 AI 移动向量清零一次，刹掉 `Walk` 带过来的残余速度（之后玩家碰撞/击退写入的速度仍按原版 `drag` 生效）；并在 `A_MonsterSpecial` 期间 `ResetTrigger("Windup")`，让 `Special` 结束干净回到 `Walk` 继续追击。
 - 身边 `Shub.BoomerKickRadius`（默认 3）内出现 `Boomer` 或 `BigBoomer` 时，锁定最近目标并发动完整踹击：先播放原版 `Windup` 完整蓄力动画与 `windupSFX`（时长取原版 `ShubCharge.windupTime`，0.75 秒，期间平滑刹停并跟踪目标方向），到点后播放 `Special` 动画与 `runningSFX`，以原版 `AIRunAtSpecial.runSpeed`（20）的 `Shub.BoomerKickChargeFactor` 倍（默认 0.5，即 10）作为初速冲锋；沿用原版 `MoveSystem2D` 的 `drag` 与 `specialCooldown - windupTime` 时长，积分距离正好是战斗冲锋的一半（约 4.9 世界单位）。只有冲锋途中莎布与自爆虫的圆形碰撞体真正重叠时，才把被撞到的那只以 `Shub.BoomerKickSpeed`（默认 18）踹向玩家；不在冲锋阶段提前踹，也不按靠近直接触发。
 
-### 9. 与 `LMaxTestMap` 的软适配
+### 10. 与 `LMaxTestMap` 的软适配
 
 - 不硬依赖 `LMaxTestMap`；只通过 `SelectedMap.MapData.name == "LMaxTestMap"` 识别测试地图。
 - `SpawningSettings.cs` 新增 `TestMapName = "LMaxTestMap"`、`IsTestMap()`、`IsTestMapRun(timer)`；`IsEndlessForestMap()` 显式排除测试地图，避免把测试地图当成原版无尽森林注入补怪 / 修格斯数量。
@@ -83,7 +96,7 @@
 - `BrainTreeSpawnDirector.cs` 在测试地图中直接返回，不生成树后脑怪。
 - 因此在测试地图里召唤 `ShubNiggurath`、把时间跳到 30:00 并把血量打到 50% 以下即可单独验证上面的莎布逃逸游走与撞自爆虫逻辑。
 
-### 10. 与 `LMaxLanCoop` 的软适配（2.0.3：世界角色事件 + 环境模拟作用域）
+### 11. 与 `LMaxLanCoop` 的软适配（2.0.3：世界角色事件 + 环境模拟作用域）
 
 - **结构**：插件常驻根 `LMax的怪物和出怪` 分成两层：
   - 常驻根：`EndlessForestTemplatePrewarm`（资产预热）+ `WorldSimulationScope`（世界角色监听与作用域开关）。
@@ -100,15 +113,18 @@
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `Spawning.StartTimeMinutes` | `5` | 树后脑怪开局第几分钟开始 |
-| `Spawning.SpawnIntervalSeconds` | `4` | 树后脑怪间隔（秒） |
-| `Spawning.MaxAlive` | `50` | 树后脑怪同时在场上限 |
+| `Spawning.SpawnIntervalSeconds` | `4` | 树后脑怪基础间隔（秒，运行时按 `TimeScaling.SpeedGrowthPerMinute` 缩短） |
+| `Spawning.MaxAlive` | `50` | 树后脑怪基础同时在场上限（运行时按 `TimeScaling.CapGrowthPerMinute` 放大） |
 | `Spawning.EmergeDurationSeconds` | `0.8` | 单只脑怪钻树动画时长（秒） |
 | `EndlessForest.TreeKillThreshold` | `12` | 累计砍死多少棵静止树触发事件 |
-| `EndlessForest.WalkingTreeBrainCount` | `5` | 每棵行走的树钻出的脑怪数 |
+| `EndlessForest.WalkingTreeBrainCount` | `15` | 每棵行走的树钻出的脑怪数（固定数量，不随时间成长） |
 | `EndlessForest.WalkingTreeBrainReleaseIntervalSeconds` | `0.12` | 行走树钻脑怪的全局错峰间隔（秒） |
 | `EndlessForest.RhogogDelaySeconds` | `60` | 第 12 棵树死后等待时间（再对齐整分钟） |
 | `EndlessForest.ShoggothPerLoop` | `2` | 无尽每轮循环修格斯数量（原版 3） |
 | `EndlessForest.MissingMonsterPoolPrewarm` | `64` | 补入的 6 种普通怪对象池预热数量 |
+| `TimeScaling.AmountGrowthPerMinute` | `0.05` | 刷怪量线性成长速率（倍率 = 1 + 已过分钟数 × 该值，默认每分钟 +5% / 20:00 2 倍；0 关闭；范围 0~1） |
+| `TimeScaling.SpeedGrowthPerMinute` | `0.05` | 刷怪速度线性成长速率（频率倍率，实际间隔 = 基础间隔 / 倍率；默认每分钟 +5%；0 关闭；范围 0~1） |
+| `TimeScaling.CapGrowthPerMinute` | `0.05` | 刷怪上限线性成长速率（同时在场上限倍率；默认每分钟 +5%；0 关闭；范围 0~1） |
 | `Bosses.ReaperKillInterval` | `5000` | 每累计击杀多少敌方单位刷 1 只死神 |
 | `Bosses.YogIntervalMinMinutes` | `10` | 犹格随机间隔下限（分钟） |
 | `Bosses.YogIntervalMaxMinutes` | `20` | 犹格随机间隔上限（分钟） |
@@ -128,12 +144,13 @@
 
 | 文件 | 职责 |
 |---|---|
-| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.4）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
+| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.1.0）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
 | `SpawningSettings.cs` | 全部可调数值的运行时静态表（由配置写入）+ `EndlessRunContext` 森林·无尽判定（2.0.3 起不再包含联机探测，世界角色由 `WorldSimulationScope` 统一处理） |
 | `BrainPrefabCatalog.cs` | 从已加载地图资产找到 `BrainMonster` 预制体并生成常驻模板 |
-| `BrainTreeSpawnDirector.cs` | 树后脑怪的计时、选树、钻树动画与状态还原；提供指定树锚点入口给行走的树释放脑怪 |
+| `SpawnTimeScaling.cs` | 2.1.0 新增：刷怪量 / 刷怪速度 / 刷怪上限随时间线性成长的计算层；把基础值登记在 `ConditionalWeakTable<SpawnSession>` 上，并提供只改活跃 `SpawnSession` 克隆体字段的 `ApplyToActiveSessions` |
+| `BrainTreeSpawnDirector.cs` | 树后脑怪的计时、选树、钻树动画与状态还原；2.1.0 起单次数量 / 间隔 / 在场上限按 `SpawnTimeScaling` 随游戏时间线性成长；提供指定树锚点入口给行走的树释放脑怪 |
 | `EndlessForestCatalog.cs` | 核心预制体模板（6 种缺失怪 + BigBoomer + Reaper/Yog/Hastur + Rhogog/WalkingTree）与南瓜田 / 神殿刷怪表快照；源地图资产只在主菜单阶段可靠，所以常驻的 `EndlessForestTemplatePrewarm` 会在主菜单预热 |
-| `EndlessSpawnPatches.cs` | Harmony Prefix：`HordeSpawner.LoadSpawners` 注入缺失怪时段、`BossSpawner.LoadSpawners` 把循环修格斯限制为 2；2.0.3 起仅在本地权威世界生效（`WorldSimulationScope.IsReplicaWorld` 为假） |
+| `EndlessSpawnPatches.cs` | Harmony Prefix：`HordeSpawner.LoadSpawners` 克隆全部刷怪时段并登记基础值后注入缺失怪时段、`HordeSpawner.Update` 在 `LMaxLanCoop` 之前应用时间缩放、`BossSpawner.LoadSpawners` 把循环修格斯限制为 2；2.0.3 起仅在本地权威世界生效（`WorldSimulationScope.IsReplicaWorld` 为假） |
 | `EndlessForestDirector.cs` | 总导演：新局检测与统一重置、非暂停时按序驱动各子系统；2.0.3 起挂在“环境模拟作用域”子节点内，联机判断与模板预热已移出，`OnDisable` 时收尾本局状态 |
 | `EndlessForestTemplatePrewarm.cs` | 2.0.3 新增，常驻根资产预热：主菜单模板克隆 + 每次进入 Battle 为新 `ObjectPooler` 补齐缺失普通怪对象池（表现层准备，单机/房主/房客都运行） |
 | `WorldSimulationScope.cs` | 2.0.3 新增：按 BepInEx 插件 GUID 找到联机插件并注册世界角色监听事件，收到 `RemoteReplica` 时整体关闭/本地权威时开启环境模拟作用域子节点；提供只读 `IsReplicaWorld` 给原版边界补丁使用 |
@@ -152,8 +169,17 @@
 5. **树的槽位与补种**：`WorldScroller.tiles` 是私有 `List<Transform>`，反射读取（兜底按 `Tile` 子物体名扫描）。每块 Tile 下 `GetComponentsInChildren<Health>(true)` 过滤 `PF_TreeMonster*` 建槽；槽位存相对 Tile 的位置 / 旋转 / 缩放。Tile 位置变化才补种；原静态树对象留作补种复用（关开一次让 `Health.OnEnable` 重置），对象丢失时用场景第一棵树克隆的常驻模板补种。
 6. **脑怪队列与暂停**：`GameTimer.timer` 用 `Time.deltaTime` 累加，升级慢动作会让计时变慢、暂停会停下；导演在 `PauseController.isPaused || Time.timeScale <= 0` 时整体跳过 Tick，因此所有排期（罗戈格、犹格、哈斯塔、莎布逃逸游走）都随游戏时间走，不会在菜单背后偷跑。
 7. **图鉴联动**：`CodexBridge.AddSpawnSource` 给所有相关条目追加动态「模组来源」文本（含当前配置数值）；`LMaxCodex` 的 `MonsterCodex.cs` 静态介绍同步写入完整机制。
+8. **时间缩放与联机顺序**：联机模组的 `CoopSpawnZones` 只改 `HordeSpawner.Update` 的调度（多玩家锚点），仍然直接读取 `SpawnSession.numPerSpawn / maximum / spawnCooldown`。本模组把缩放做成 `HordeSpawner.Update` 的前置字段刷新，并用 `Priority.First` + `HarmonyBefore("com.lmaxrouter.mtd.lancoop")` 保证排在联机前缀之前，因此两条 Update 分支自动共用同一份缩放值，不需要在联机模组里写任何怪物特判。
 
 ## 更新日志
+
+### 2.1.0
+- 新增：森林·无尽普通怪刷怪表与树后脑怪的三项指标随时间线性成长——刷怪量（`numPerSpawn`）、刷怪速度（`spawnCooldown` 按频率倍率缩短）、刷怪上限（`maximum`）都按 `1 + 已过分钟数 × 增长率` 线性放大，默认每分钟 +5%（20:00 为 2 倍），三项独立可配置（0~1，默认 0.05）。
+- 新增 `SpawnTimeScaling.cs`：纯计算层 + `ConditionalWeakTable<SpawnSession>` 基础值登记 + `ApplyToActiveSessions`；`HordeSpawner.LoadSpawners` 改为把原版基础表和补入怪表全部克隆并登记基础值，不修改 `MapData` 原版资产；`HordeSpawner.Update` 新增优先级最高的前置前缀，位于 `LMaxLanCoop` 多刷怪区前缀之前，单机原版与联机多锚点共用缩放后的字段。
+- 修改 `BrainTreeSpawnDirector.cs`：树后脑怪按 `SpawnTimeScaling` 计算单次数量、间隔（保底 0.02 秒）和同时在场上限，支持一次生成多只并受当前上限约束；`ResetRun`/`PruneSpawned` 逻辑不变。
+- 修改 `SpawningSettings.cs` 与 `LMaxMonstersAndSpawning.cs`：新增 `[TimeScaling] AmountGrowthPerMinute / SpeedGrowthPerMinute / CapGrowthPerMinute` 配置（默认 0.05，钳制 0~1）；`WalkingTreeBrainCount` 默认值从 5 改成 15；版本号 2.1.0；同步图鉴来源文本。
+- 修改 `EndlessTreeSystem.cs`：只更新注释（默认 15 只），核心队列逻辑不变。
+- 实测（双开无尽森林 + LMaxLanCoop 多刷怪区接管下，把计时拨到 20:00）：活跃的 BrainMonster / 南瓜怪 / 鱿鱼怪时段从 `n=4 max=20 cd=3.000` 全部变为 `n=8 max=40 cd=1.500`；树后脑怪单次从 1 变 2、间隔从 4 秒缩到 2 秒；`WalkingTreeBrainCount=15` 正常读入。Release 构建 0 警告 0 错误。
 
 ### 2.0.4
 - 修复：击杀罗戈格奖励的孢子花不跟玩家、越漂越远并飘出屏幕。根因是原版 `PF_SporeFlower` 模板上的 `Orbital.center` 序列化指向了自身子物体 `Firepoint`，`Orbital` 把它当成固定世界圆心转动；现在发放时在激活前把同种花的 `center` 统一改回玩家，并按 `Orbital.radius` 均匀排在玩家周围（多朵叠加也保持等角间距）。

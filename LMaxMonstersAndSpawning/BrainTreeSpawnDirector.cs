@@ -36,6 +36,7 @@ namespace LMaxMonstersAndSpawning
         private float _intervalSeconds = 5f;
         private int _maxAlive = 50;
         private float _emergeDuration = 0.8f;
+        // 说明：以上四项都是基础配置值；2.1.0 起实际的单次数量 / 间隔 / 同时在场上限由 SpawnTimeScaling 按 GameTimer 时间实时缩放。
 
         private GameTimer _trackedTimer;
         private ObjectPooler _trackedPooler;
@@ -154,15 +155,29 @@ namespace LMaxMonstersAndSpawning
                     return;
                 }
 
-                if (_spawned.Count >= _maxAlive)
+                // 2.1.0：树后脑怪也按游戏时间线性成长——单次数量、刷出频率（间隔缩短）、同时在场上限三项分别随 GameTimer 计时增加。
+                int spawnAmount = SpawnTimeScaling.ScaleAmount(1, now);
+                float spawnInterval = Mathf.Max(0.02f, SpawnTimeScaling.ScaleCooldown(_intervalSeconds, now));
+                int maxAlive = SpawnTimeScaling.ScaleCap(_maxAlive, now);
+
+                if (_spawned.Count >= maxAlive)
                 {
                     // 满员时短间隔重试，有脑怪死掉后能尽快补下一只
                     _nextSpawnTimer = now + RetryIntervalSeconds;
                     return;
                 }
 
-                bool spawned = TrySpawnFromTree(player.transform, _trackedHorde, pooler);
-                _nextSpawnTimer = now + (spawned ? _intervalSeconds : RetryIntervalSeconds);
+                // 单次可能刷多只（随时间线性增长），但不超过当前时间下的在场上限；任意一只失败就停在本次，等下一个间隔再试。
+                int spawnedCount = 0;
+                for (int i = 0; i < spawnAmount && _spawned.Count < maxAlive; i++)
+                {
+                    if (!TrySpawnFromTree(player.transform, _trackedHorde, pooler))
+                    {
+                        break;
+                    }
+                    spawnedCount++;
+                }
+                _nextSpawnTimer = now + (spawnedCount > 0 ? spawnInterval : RetryIntervalSeconds);
             }
             catch (Exception e)
             {
@@ -375,7 +390,7 @@ namespace LMaxMonstersAndSpawning
             return TrySpawnFromTree(tree, player, horde, pooler);
         }
 
-        // 指定树锚点生成一只脑怪（行走的树一次性释放 5 只脑怪时也复用这里的钻树动画与状态还原）
+        // 指定树锚点生成一只脑怪（行走的树一次性释放配置数量（默认 15 只）脑怪时也复用这里的钻树动画与状态还原）
         internal bool TrySpawnFromTree(Transform tree, Transform player, HordeSpawner horde, ObjectPooler pooler)
         {
             if (tree == null || player == null || pooler == null)

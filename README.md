@@ -46,7 +46,7 @@
    ├─ LMaxBalance.cs / BalancePatches.cs / ProjectileSizeCurve.cs / .csproj
    └─ README.md
 └─ LMaxMonstersAndSpawning/                    # ⑫ LMax的怪物和出怪（无尽森林扩展：脑怪 / 行走的树 / 罗戈格 / 死神 / 犹格 / 哈斯塔 / 莎布）
-   ├─ LMaxMonstersAndSpawning.cs / BrainPrefabCatalog.cs / BrainTreeSpawnDirector.cs / EndlessForestDirector.cs / ShubEscapeSystem.cs / .csproj
+   ├─ LMaxMonstersAndSpawning.cs / BrainPrefabCatalog.cs / BrainTreeSpawnDirector.cs / EndlessForestDirector.cs / ShubEscapeSystem.cs / SpawnTimeScaling.cs / .csproj
    └─ README.md
 └─ LMaxTestMap/                     # ⑬ LMax的测试地图（独立测试场景：作弊面板 + 怪物召唤，软兼容「LMax的怪物和出怪」）
    ├─ TestMapPlugin.cs / TestMapFactory.cs / TestMonsterCatalog.cs / TestMapSession.cs / TestMapSession.Ui.cs / UiKit.cs / .csproj
@@ -74,7 +74,7 @@
 | `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.26 |
 | `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.6.2 |
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
-| `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.4 |
+| `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.1.0 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
 | `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.8.5 |
 | `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.2.0 |

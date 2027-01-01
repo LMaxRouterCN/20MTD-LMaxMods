@@ -18,13 +18,25 @@ namespace LMaxMonstersAndSpawning
         private static bool _loggedInjection;
         private static bool _loggedShoggothFilter;
 
-        // 把 6 种缺失普通怪的源地图时段克隆后追加到传进来的刷怪表
+        // 把传进来的基础刷怪表与 6 种缺失普通怪源时段全部克隆成独立的 SpawnSession 并登记基础值，
+        // 2.1.0 起原版 HordeSpawner.Update 每次执行前会按时间线性改写这些克隆体的数量 / 速度 / 上限，
+        // 不能直接改 map.spawnSessions / map.endlessSpawnSessions 里的原版资产对象。
         private static List<SpawnSession> BuildInjectedSessionList(List<SpawnSession> baseList, bool endlessLoop, MapData endlessMap)
         {
             List<SpawnSession> result = new List<SpawnSession>();
             if (baseList != null)
             {
-                result.AddRange(baseList);
+                for (int i = 0; i < baseList.Count; i++)
+                {
+                    SpawnSession source = baseList[i];
+                    if (source == null)
+                    {
+                        continue;
+                    }
+                    SpawnSession baseClone = EndlessForestCatalog.CloneSession(source);
+                    SpawnTimeScaling.RegisterBase(baseClone);
+                    result.Add(baseClone);
+                }
             }
 
             IReadOnlyList<SourceSessionEntry> entries = EndlessForestCatalog.GetMissingSessionEntries();
@@ -39,7 +51,8 @@ namespace LMaxMonstersAndSpawning
                 if (endlessLoop)
                 {
                     // 20 分钟后每轮 10 分钟：按 无尽循环时长 / 源地图 20 分钟 的比例整体压缩时间轴，
-                    // 让 startTime / duration / spawnCooldown 都同步缩放；maximum / numPerSpawn / HP 不变。
+                    // 让 startTime / duration / spawnCooldown 都同步缩放；maximum / numPerSpawn / HP 的基础值不变
+                    // （运行时还会叠加 SpawnTimeScaling 的随时间线性成长）。
                     float sourceLimit = entry.SourceTimeLimit > 0f ? entry.SourceTimeLimit : 1200f;
                     float scale = endlessMap != null && endlessMap.endlessLoopTime > 0f
                         ? endlessMap.endlessLoopTime / sourceLimit
@@ -53,6 +66,8 @@ namespace LMaxMonstersAndSpawning
                     clone.spawnCooldown *= scale;
                     clone.timer = 0f;
                 }
+                // 登记的是压缩后的基础值：时间缩放只在这个基础值之上继续线性增长。
+                SpawnTimeScaling.RegisterBase(clone);
                 result.Add(clone);
             }
             return result;
@@ -91,11 +106,8 @@ namespace LMaxMonstersAndSpawning
                     EndlessForestCatalog.TryAcquireCore();
 
                     List<SpawnSession> injected = BuildInjectedSessionList(spawnSessions, endlessLoop, map);
-                    // 即使没有缺失出怪表也保留原列表引用，避免无意义重建
-                    if (injected.Count > spawnSessions.Count)
-                    {
-                        spawnSessions = injected;
-                    }
+                    // 2.1.0：森林·无尽里即使没有新增缺失怪也使用克隆表，保证原版 MapData 资产里的 SpawnSession 不被运行时缩放改写。
+                    spawnSessions = injected;
 
                     if (!_loggedInjection)
                     {
@@ -107,6 +119,39 @@ namespace LMaxMonstersAndSpawning
                 catch (Exception e)
                 {
                     Debug.LogWarning("[LMax的怪物和出怪] HordeSpawner.LoadSpawners 注入失败: " + e);
+                }
+            }
+        }
+
+        // 2.1.0：在 HordeSpawner.Update 执行前刷新当前活跃 SpawnSession 的时间缩放字段。
+        // 必须排在 LMaxLanCoop 的 HordeSpawner.Update 前缀（多刷怪区接管）之前：
+        // Harmony 中前面的前缀返回 false 会跳过后续前缀，而联机的多刷怪区 Update 也直接读 SpawnSession 字段，
+        // 所以这里只做“改字段”并放行，无论后面走原版 Update 还是联机多锚点 Update 都拿到缩放后的值。
+        [HarmonyPatch(typeof(HordeSpawner), "Update")]
+        internal static class HordeSpawnerUpdateTimeScalingPatch
+        {
+            [HarmonyPriority(Priority.First)]
+            [HarmonyBefore("com.lmaxrouter.mtd.lancoop")]
+            [HarmonyPrefix]
+            private static void Prefix(HordeSpawner __instance)
+            {
+                try
+                {
+                    if (WorldSimulationScope.IsReplicaWorld)
+                    {
+                        return;
+                    }
+                    GameTimer timer = GameTimer.SharedInstance;
+                    if (!EndlessRunContext.IsEndlessForestRun(timer))
+                    {
+                        return;
+                    }
+                    SpawnTimeScaling.ApplyToActiveSessions(__instance, timer.timer);
+                }
+                catch (Exception e)
+                {
+                    // 缩放逻辑自身已有一次性的失败日志；这里兜底避免 Update 前缀异常影响原版/联机出怪。
+                    Debug.LogWarning("[LMax的怪物和出怪] HordeSpawner.Update 时间缩放前缀失败: " + e);
                 }
             }
         }

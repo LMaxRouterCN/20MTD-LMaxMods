@@ -16,9 +16,15 @@ namespace LMaxMonstersAndSpawning
 
         // ---------- 树无限刷新 / 行走的树 / 罗戈格 ----------
         internal static int TreeKillThreshold = 12;
-        internal static int WalkingTreeBrainCount = 5;
+        internal static int WalkingTreeBrainCount = 15;
         internal static float WalkingTreeBrainReleaseIntervalSeconds = 0.12f;
         internal static float RhogogDelaySeconds = 60f;
+
+        // ---------- 刷怪随时间线性成长（2.1.0） ----------
+        // 倍率 = 1 + 已过分钟数 × 对应字段；默认三项均为每分钟 +5%（20:00 时为 2 倍），0 表示关闭该项成长。
+        internal static float SpawnAmountGrowthPerMinute = 0.05f;
+        internal static float SpawnSpeedGrowthPerMinute = 0.05f;
+        internal static float SpawnCapGrowthPerMinute = 0.05f;
 
         // ---------- 原版出怪表注入 / 修格斯数量 ----------
         internal static int ShoggothPerLoop = 2;
@@ -54,9 +60,12 @@ namespace LMaxMonstersAndSpawning
             BrainMaxAlive = 50;
             BrainEmergeDurationSeconds = 0.8f;
             TreeKillThreshold = 12;
-            WalkingTreeBrainCount = 5;
+            WalkingTreeBrainCount = 15;
             WalkingTreeBrainReleaseIntervalSeconds = 0.12f;
             RhogogDelaySeconds = 60f;
+            SpawnAmountGrowthPerMinute = 0.05f;
+            SpawnSpeedGrowthPerMinute = 0.05f;
+            SpawnCapGrowthPerMinute = 0.05f;
             ShoggothPerLoop = 2;
             MissingMonsterPoolPrewarm = 64;
             ReaperKillInterval = 5000;

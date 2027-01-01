@@ -459,7 +459,7 @@ namespace LMaxMonstersAndSpawning
             }
         }
 
-        // 行走的树出现时一次性释放 5 只脑怪；所有树共享一条顺序队列，避免多棵树同时出现时同帧爆出上百只
+        // 行走的树出现时一次性释放配置数量的脑怪（默认 15 只，不随时间成长）；所有树共享一条顺序队列，避免多棵树同时出现时同帧爆出上百只
         private void QueueWalkingBrains(GameObject walkingTree, float now)
         {
             int count = Mathf.Max(0, SpawningSettings.WalkingTreeBrainCount);
