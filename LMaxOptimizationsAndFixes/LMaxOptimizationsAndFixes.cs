@@ -15,7 +15,8 @@ namespace LMaxOptimizationsAndFixes
     /// <summary>
     /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复 + 选枪/选人界面描述溢出修复（含左下角操作提示）
     /// + 原版性能优化 + 升级/武器/角色/符文描述修正（从 LMaxBalance 挪入，不改玩法行为，见 DescriptionPatches.cs / DescriptionCatalog.cs）
-    /// + 子弹大小曲线描述修正（不改变玩法，玩法曲线在 LMaxBalance）。
+    /// + 子弹大小曲线描述修正（不改变玩法，玩法曲线在 LMaxBalance）
+    /// + 每实例独立窗口控制与窗口自由拖拽缩放（1.6.0，见 WindowControl.cs）。
     ///
     /// 虚无附魔光效：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
     /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
@@ -52,7 +53,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.5.0";
+        public const string PluginVersion = "1.6.0";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -95,6 +96,27 @@ namespace LMaxOptimizationsAndFixes
 
         /// <summary>扫掠夹点到接触点后额外嵌入目标碰撞体的 skin 厚度（世界单位，必须略大于 0 才能保证产生 OnCollisionEnter2D）。</summary>
         internal static ConfigEntry<float> ProjectileSweepSkin;
+
+        /// <summary>1.6.0 每实例独立窗口控制：本实例是否全屏（每个副本目录读自己的 cfg，互不影响）。</summary>
+        internal static ConfigEntry<bool> WindowFullscreen;
+
+        /// <summary>1.6.0 窗口化时的初始客户区宽度（像素）；拖拽结束/退出时若开启 RememberSize 会写回这个值。</summary>
+        internal static ConfigEntry<int> WindowWidth;
+
+        /// <summary>1.6.0 窗口化时的初始客户区高度（像素）；拖拽结束/退出时若开启 RememberSize 会写回这个值。</summary>
+        internal static ConfigEntry<int> WindowHeight;
+
+        /// <summary>1.6.0 窗口化时是否允许鼠标拖拽窗口边缘/四角自由改大小，并显示最大化按钮。</summary>
+        internal static ConfigEntry<bool> WindowResizable;
+
+        /// <summary>1.6.0 可拖拽窗口的最小客户区宽度（像素）。</summary>
+        internal static ConfigEntry<int> WindowMinWidth;
+
+        /// <summary>1.6.0 可拖拽窗口的最小客户区高度（像素）。</summary>
+        internal static ConfigEntry<int> WindowMinHeight;
+
+        /// <summary>1.6.0 拖拽结束/退出时是否把实际窗口大小写回 Width/Height，下次启动沿用。</summary>
+        internal static ConfigEntry<bool> WindowRememberSize;
 
         // 给补丁代码读取的运行时属性：每次读取时做范围钳制，改 cfg 重进游戏即生效
         internal static int PerfFlockRefreshFrames => Mathf.Clamp(FlockNeighborRefreshFrames != null ? FlockNeighborRefreshFrames.Value : 4, 1, 16);
@@ -191,6 +213,45 @@ namespace LMaxOptimizationsAndFixes
                 "ProjectileSweepSkin",
                 0.01f,
                 "扫掠夹点后额外嵌入目标碰撞体的 skin 厚度（世界单位，默认 0.01，钳制范围 0.0001..0.1；必须是正数才能保证物理步产生 OnCollisionEnter2D）");
+
+            // 1.6.0 每实例独立窗口控制：每个游戏副本各自读取自己 BepInEx/config 下的这一节配置，
+            // 不再依赖所有实例共享的 HKCU\Software\flanne\MinutesTillDawn。想开多个窗口化实例时，
+            // 分别在各自副本的 cfg 里把 Fullscreen 设为 false 并按需改 Width/Height 即可。
+            WindowFullscreen = Config.Bind(
+                "Window",
+                "Fullscreen",
+                true,
+                "本实例是否全屏（每个游戏副本读自己的 cfg，互不影响；默认 true 保持原版全屏；false = 窗口化并按 Width/Height 打开）");
+            WindowWidth = Config.Bind(
+                "Window",
+                "Width",
+                1280,
+                "窗口化时的窗口客户区宽度（像素，默认 1280；实际使用时会夹在 MinWidth..7680 之间；开启 RememberSize 后拖拽结束/退出会自动写回）");
+            WindowHeight = Config.Bind(
+                "Window",
+                "Height",
+                720,
+                "窗口化时的窗口客户区高度（像素，默认 720；实际使用时会夹在 MinHeight..4320 之间；开启 RememberSize 后拖拽结束/退出会自动写回）");
+            WindowResizable = Config.Bind(
+                "Window",
+                "Resizable",
+                true,
+                "窗口化时允许鼠标拖拽窗口边缘/四角自由改大小并显示最大化按钮（默认开启）；false = 固定大小窗口");
+            WindowMinWidth = Config.Bind(
+                "Window",
+                "MinWidth",
+                640,
+                "可拖拽窗口的最小客户区宽度（像素，默认 640，钳制范围 320..3840）");
+            WindowMinHeight = Config.Bind(
+                "Window",
+                "MinHeight",
+                360,
+                "可拖拽窗口的最小客户区高度（像素，默认 360，钳制范围 180..2160）");
+            WindowRememberSize = Config.Bind(
+                "Window",
+                "RememberSize",
+                true,
+                "拖拽结束或退出游戏时把当前窗口客户区大小写回本实例 cfg 的 Width/Height（默认开启；全屏或最大化时不覆盖）");
 
             // 1.3.0 子弹大小对数递减曲线配置已随玩法曲线挪到 LMaxBalance，
             // 参数 b 在 Shared/LMaxTuning.cs 的 Tuning.ProjectileSizeCurveB；这里只保留描述修正。
@@ -298,7 +359,31 @@ namespace LMaxOptimizationsAndFixes
                 Logger.LogError("[LMaxOptimizationsAndFixes] 描述修正补丁失败: " + e);
             }
 
-            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）+ 升级选择慢动作渐停/渐恢复 + 选枪/选人描述溢出修复（悬停或 Ctrl 时深绿外扩边框 / 展开与滚轮 / 左下角操作提示 / Alt 大窗口）+ 原版性能优化（敌人查询 / AI 群聚错峰 / 音效池 / 伤害通知零分配 / 对象池索引 / 移动系统活跃注册表 / 零散 GC / 原版静态爆炸 Trigger 化）+ 高速弹体扫掠防穿透 + 常量同步的升级/武器/角色/符文描述修正 + 子弹大小曲线描述修正");
+            // 1.6.0 每实例独立窗口控制：按本实例 cfg 决定全屏/窗口化/尺寸/可拖拽缩放，并同步原版设置页中的对应入口。
+            // 单独包 try，避免窗口 API 异常影响上面已有功能。
+            try
+            {
+                var windowDriver = root.AddComponent<WindowControlDriver>();
+                WindowControlRuntime.Initialize(
+                    Config,
+                    WindowFullscreen,
+                    WindowWidth,
+                    WindowHeight,
+                    WindowResizable,
+                    WindowMinWidth,
+                    WindowMinHeight,
+                    WindowRememberSize,
+                    windowDriver);
+                var windowHarmony = new Harmony(PluginGuid + ".window");
+                WindowControlPatches.Install(windowHarmony);
+                WindowControlRuntime.ApplyInitialConfig();
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("[LMaxOptimizationsAndFixes] 窗口控制初始化失败: " + e);
+            }
+
+            Logger.LogInfo(PluginName + " " + PluginVersion + " 已加载：虚无状态附魔光效（人物环 / 准星环扩散）+ 升级选择慢动作渐停/渐恢复 + 选枪/选人描述溢出修复（悬停或 Ctrl 时深绿外扩边框 / 展开与滚轮 / 左下角操作提示 / Alt 大窗口）+ 原版性能优化（敌人查询 / AI 群聚错峰 / 音效池 / 伤害通知零分配 / 对象池索引 / 移动系统活跃注册表 / 零散 GC / 原版静态爆炸 Trigger 化）+ 高速弹体扫掠防穿透 + 常量同步的升级/武器/角色/符文描述修正 + 子弹大小曲线描述修正 + 每实例独立窗口控制（全屏 / 窗口化初始尺寸 / 自由拖拽缩放 / 记住大小）");
         }
     }
 

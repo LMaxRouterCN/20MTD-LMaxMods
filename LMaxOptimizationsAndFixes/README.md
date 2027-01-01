@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.5.0
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.6.0
 
 ## 功能一：虚无状态附魔光效
 
@@ -168,7 +168,56 @@
 - 爆炸狙击枪 1000 弹速单目标：直伤 10 + 爆炸 10 共 20（HP 24→4），爆炸对象生成在接触点 `(3.9,0)`，不再跑到池位 23.9；直接调用 `SpawnExplosionAt` 的 Trigger 爆炸链路由 4 HP 继续击杀验证正常。
 - `Release` 构建 0 警告 0 错误；`com.lmaxrouter.mtd.optimizationsandfixes.cfg` 已自动写入 `ProjectileSweptCollision = true` 与 `ProjectileSweepSkin = 0.01`。
 
+## 功能七：每实例独立窗口控制与自由拖拽缩放（1.6.0）
+
+**问题**：原版窗口模式/分辨率只存在 `HKCU\Software\flanne\MinutesTillDawn` 的 `PlayerPrefs` 里，同一台电脑上的多个游戏副本共享同一份状态。之前用「启动前改注册表 + 顺序启动」只能做到启动瞬间不同，任何一个实例打开设置页或改全屏/分辨率都会把其它实例带偏；而且原版窗口化是 `WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX` 的固定大小窗口，不能拖边缘改大小。
+
+**方案**：把窗口控制并入本模组（不新建独立插件、不改联机模组），配置写在各游戏副本自己的 `BepInEx/config/com.lmaxrouter.mtd.optimizationsandfixes.cfg` 里：
+
+- `[Window]` 配置（每个副本独立自播种）：
+  - `Fullscreen`：本实例是否全屏（`true` 默认，保持原版全屏；`false` = 窗口化并按 `Width` / `Height` 打开）
+  - `Width`：窗口化初始客户区宽度（默认 `1280`，实际使用时夹在 `MinWidth..7680`）
+  - `Height`：窗口化初始客户区高度（默认 `720`，实际使用时夹在 `MinHeight..4320`）
+  - `Resizable`：窗口化时是否允许鼠标拖拽窗口边缘/四角自由改大小并显示最大化按钮（默认 `true`）
+  - `MinWidth` / `MinHeight`：自由拖拽时的最小客户区尺寸（默认 `640` / `360`，钳制范围 `320..3840` / `180..2160`）
+  - `RememberSize`：拖拽结束或退出时是否把实际客户区大小写回本实例 cfg 的 `Width` / `Height`（默认 `true`；全屏或最大化时不覆盖）
+- 多开示例：主实例保持默认全屏；把测试副本 A 的 cfg 设为 `Fullscreen = false`、`Width = 960`、`Height = 540`，副本 B 设为 `Fullscreen = false`、`Width = 1040`、`Height = 585`，直接同时启动即可各自打开成自己的窗口尺寸，不需要再改共享注册表，也不再需要 `启动窗口化.bat` 的注册表 priming。
+- 自由拖拽：窗口化且 `Resizable = true` 时，通过 Win32 给 Unity 主窗口补上 `WS_THICKFRAME | WS_MAXIMIZEBOX`（`SetWindowLongPtr` + `SetWindowPos(...SWP_FRAMECHANGED)`），窗口边缘/四角拖拽、标题栏双击最大化/最小化按钮都可用；同时用 `SetWindowLongPtr(GWLP_WNDPROC)` 子类化窗口过程，在 `WM_GETMINMAXINFO` 里把最小拖拽外框限制为「`MinWidth/MinHeight` 客户区 + 当前边框厚度」，在 `WM_EXITSIZEMOVE` 鼠标拖拽结束时立刻把真实客户区大小写回本实例 cfg。Unity 会自动跟随窗口尺寸重排画面。
+- 原版设置页仍然可用且互不干扰：
+  - 打开选项页触发 `OptionsSetter.Refresh` 时，前缀先快照共享 `PlayerPrefs` 的 `Fullscreen` / `ResolutionIndex`，临时换成本实例配置让原版刷新全屏文字、分辨率按钮状态等 UI，后缀立刻还原共享值；窗口化分支的 `SetResolution` 被前缀跳过，所以打开选项页不会把玩家拖好的窗口打回原版预设大小，也不会让本实例被别的实例的共享注册表状态切走。
+  - 点击设置页的「全屏」按钮会切换本实例窗口并写回本实例 cfg 的 `Fullscreen`；点击「分辨率」按钮会在原版四个预设间循环，把结果写回本实例 cfg 的 `Width` / `Height` 并立即应用（同时保留可拖拽样式）；两个按钮造成的共享 `PlayerPrefs` 改动都会在后缀还原。
+  - 打开选项页时分辨率文字更新为当前真实客户区尺寸（例如自由拖拽后的 `1164x661`），不再固定显示原版预设值。
+- 手动改 cfg 后需重启对应实例生效；在设置页里改全屏/分辨率或拖拽窗口会即时生效并自动写回 cfg。
+
+### 怎么实现的
+
+| 模块 | 职责 |
+|---|---|
+| `WindowControlRuntime`（`WindowControl.cs`） | 配置读取与范围钳制、启动应用、设置页同步、Win32 句柄解析/样式维护/最小尺寸子类/拖拽结束保存、退出兜底保存 |
+| `WindowControlPatches` | Harmony 挂点：`OptionsSetter.Refresh` 前后缀（临时注入本实例状态 + 还原共享 PlayerPrefs + 保持当前窗口大小）、`OptionsSetter.SetResolution` 前缀（只跳过 Refresh 内部的预设分辨率切换）、`OnClickFullscreen` / `OnClickResolution` 前后缀（写回本实例 cfg、立即应用、还原共享 PlayerPrefs） |
+| `WindowControlDriver` | 挂在常驻根对象上的组件，只在 `OnApplicationQuit` 兜底调用一次尺寸保存；不逐帧轮询 |
+| `Native`（内嵌于 `WindowControlRuntime`） | 纯 Win32 P/Invoke 声明：`Get/SetWindowLongPtr`、`SetWindowPos`、`EnumThreadWindows`、`GetWindowRect/GetClientRect`、`IsZoomed`、`CallWindowProc`、`MINMAXINFO` 结构等 |
+
+关键点：
+- **每实例配置是唯一权威**：启动时 `ApplyInitialConfig()` 在插件 `Awake` 就按本实例 cfg 应用窗口；标题页/选项页 `Refresh` 只做 UI 同步和兜底，不再读共享注册表来决定本实例窗口模式。
+- **Unity 分辨率提交会重置窗口样式**：`Screen.SetResolution(..., false)` 后 Unity 会用固定窗口样式重建外框，所以应用窗口化后会在当前帧立即尝试补样式，并在接下来两帧用一次性协程再补两次（`EnsureResizableAfterFrameCR`，事件驱动的生命周期等待，不是定时轮询）。
+- **最小尺寸顺序**：`WM_GETMINMAXINFO` 必须先调用原窗口过程（DefWindowProc 会把 `ptMinTrackSize` 填成默认的 128x128），返回后再覆盖 `ptMinTrackSize`，否则会被默认值盖掉；边框厚度在普通窗口状态下用 `GetWindowRect - GetClientRect` 实时计算并缓存，最大化/全屏时用最近缓存。
+- **不把自动尺寸写歪**：`RememberSize` 在全屏、最大化、`Screen.fullScreen` 或窗口句柄不可用时跳过；`Width/Height` 只在真实客户区尺寸变化时才写文件。
+- **不污染共享 PlayerPrefs**：`Refresh` 与两个点击按钮的共享 `Fullscreen` / `ResolutionIndex` 都会在后缀恢复原值；其它选项（音量、震动、自动换弹、描边）仍走原版共享逻辑，不受影响。
+
+**实机验证**（Release 构建 0 警告 0 错误，隐藏桌面双开 + 临时探针插件测试后已移除）：
+- 共享注册表 `Fullscreen=1` 不动，Host cfg `Fullscreen=false 960x540` 与 Client cfg `Fullscreen=false 1040x585` 同时启动：两窗口分别得到客户区 `960x540` 与 `1040x585`，样式均为 `0x14CF0000`（含 `WS_THICKFRAME | WS_MAXIMIZEBOX`）。
+- 程序化模拟拖拽到外框 `1180x700`（客户区 `1164x661`）：窗口内容完整重排为 16:9 标题画面，样式保持可拖拽；`WM_GETMINMAXINFO` 返回最小外框 `656x399`（= 640+16、360+39）；发送 `WM_EXITSIZEMOVE` 后 Host cfg 立即写回 `Width = 1164 / Height = 661`，重启后直接以 `1164x661` 打开；最大化/还原正常且还原后样式与尺寸保持。
+- Client cfg `Fullscreen=true` 启动：实际窗口 `1920x1080` 全屏（`style=0x94000000`，无窗口边框），证明全屏也由本实例 cfg 独立决定。
+- 临时探针测试设置页：拖到 `1164x661` 后调用 `Refresh()`（共享 PlayerPrefs 故意设为 `Fullscreen=1 / ResolutionIndex=3`）→ 窗口保持 `1164x661` 窗口化、可拖拽样式保持、共享值仍为 `1 / 3`、全屏文字显示「关」、分辨率文字显示 `1164x661`；`OnClickResolution()` → 切到 `1200x675` 且 cfg 写回 `Width/Height`、共享 `ResolutionIndex` 不变；`OnClickFullscreen()` → 切到 `1920x1080` 全屏且 cfg `Fullscreen=true`、共享 `Fullscreen` 仍为 `1`；再次点击 → 回到窗口化 `1200x675`、可拖拽样式恢复、共享值仍为 `1`。
+- 仅 Windows 生效（原版游戏本身也是 Windows 平台）；非 Windows 平台或 Wine 下 `user32.dll` 不可用时会捕获异常并记录日志，窗口控制跳过，其余功能不受影响。
+
 ## 更新日志
+
+### 1.6.0
+- 新增 `WindowControl.cs`：每实例独立窗口控制并入 `LMaxOptimizationsAndFixes`（不新建独立插件）：`[Window]` 配置 `Fullscreen` / `Width` / `Height` / `Resizable` / `MinWidth` / `MinHeight` / `RememberSize`；窗口化时 Win32 补 `WS_THICKFRAME | WS_MAXIMIZEBOX` 支持自由拖拽缩放与最大化，`WM_GETMINMAXINFO` 限制最小客户区尺寸，`WM_EXITSIZEMOVE` / 退出时写回实际窗口大小；Harmony 挂 `OptionsSetter.Refresh` / `SetResolution` / `OnClickFullscreen` / `OnClickResolution` 让原版设置页与本实例 cfg 同步并还原共享 `PlayerPrefs`，不与其它实例互相干扰。
+- 修改 `LMaxOptimizationsAndFixes.cs`：版本号 1.6.0；新增 `[Window]` 七个配置项并在 `Awake` 绑定/初始化 `WindowControlRuntime`、安装 `WindowControlPatches`、尽早应用本实例窗口配置；启动日志加入窗口控制说明。
+- 实机验证：见上方「功能七」；Release 构建 0 警告 0 错误，双开独立尺寸 / 拖拽 / 最小尺寸 / 最大化还原 / 配置写回 / 全屏切换 / 设置页同步全部通过，临时探针 DLL 已移除。
 
 ### 1.5.0
 - 新增 `SweptMotionSystem.cs`：高速弹体扫掠防穿透（`Rigidbody2D.Cast` 按真实碰撞体形状夹到接触点，保留原版 `OnCollisionEnter2D` 全部后续逻辑）；接触点后原地停留 1 物理步，保证 `OnCollisionEnter2D` 回调里的 `transform.position` 是真实接触坐标（修复高速爆炸狙爆炸生成在子弹飞出去位置、目标吃不到爆炸伤害的问题）。

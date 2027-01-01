@@ -39,8 +39,8 @@
 │  ├─ LMaxWeapons.cs / .csproj
 │  └─ README.md
 ├─ Shared/                      # 共享源码（LMaxTuning.cs：Tuning + 子弹大小曲线纯公式，源码级编译进平衡调整与优化修复；BotSteeringCore.cs：LMaxAutoGame 与 LMaxLanCoop 人机共用的纯函数走位求解器，不产生 DLL 互相引用）
-├─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（不改玩法行为：虚无附魔光效 + 升级慢动作过渡 + 描述溢出修复 + 原版性能优化 + 从平衡调整挪入的描述修正 / 子弹大小曲线描述修正）
-   ├─ LMaxOptimizationsAndFixes.cs / DescriptionOverflowFix.cs / DescriptionCatalog.cs / DescriptionPatches.cs / ProjectileSizeDescriptionCorrection.cs / PerformanceOptimizations.cs / ExplosionTriggerOptimizations.cs / .csproj
+├─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（不改玩法行为：虚无附魔光效 + 升级慢动作过渡 + 描述溢出修复 + 原版性能优化 + 从平衡调整挪入的描述修正 / 子弹大小曲线描述修正 + 每实例独立窗口控制 / 窗口自由拖拽缩放）
+   ├─ LMaxOptimizationsAndFixes.cs / WindowControl.cs / DescriptionOverflowFix.cs / DescriptionCatalog.cs / DescriptionPatches.cs / ProjectileSizeDescriptionCorrection.cs / PerformanceOptimizations.cs / ExplosionTriggerOptimizations.cs / .csproj
    └─ README.md
 ├─ LMaxBalance/                 # ⑪ LMax 的平衡调整（改原版行为：数值调整 + 子弹大小对数递减曲线）
    ├─ LMaxBalance.cs / BalancePatches.cs / ProjectileSizeCurve.cs / .csproj
@@ -72,7 +72,7 @@
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
 | `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.26 |
-| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.5.0 |
+| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.6.0 |
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
 | `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.3 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
