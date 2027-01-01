@@ -16,7 +16,7 @@ namespace LMaxOptimizationsAndFixes
     /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复 + 选枪/选人界面描述溢出修复（含左下角操作提示）
     /// + 原版性能优化 + 升级/武器/角色/符文描述修正（从 LMaxBalance 挪入，不改玩法行为，见 DescriptionPatches.cs / DescriptionCatalog.cs）
     /// + 子弹大小曲线描述修正（不改变玩法，玩法曲线在 LMaxBalance）
-    /// + 每实例独立窗口控制与窗口自由拖拽缩放（1.6.0，见 WindowControl.cs）。
+    /// + 每实例独立窗口控制与窗口自由拖拽缩放（1.6.0；1.6.1 修复关闭/退出/切全屏时未恢复原窗口过程导致的退出崩溃，见 WindowControl.cs）。
     ///
     /// 虚无附魔光效：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
     /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
@@ -53,7 +53,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.6.0";
+        public const string PluginVersion = "1.6.1";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;

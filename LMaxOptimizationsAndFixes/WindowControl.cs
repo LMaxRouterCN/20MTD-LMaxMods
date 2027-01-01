@@ -157,6 +157,9 @@ namespace LMaxOptimizationsAndFixes
         /// <summary>重启/退出游戏时兜底保存窗口大小（拖拽结束已经保存过一次，这里覆盖最大化恢复等边界情况）。</summary>
         internal static void OnApplicationQuit()
         {
+            // 关键：Unity 退出流程会销毁窗口，必须先把窗口过程恢复成原版 WndProc，
+            // 否则 DestroyWindow 的 WM_DESTROY / WM_NCDESTROY 还会回调已随退出流程失效的托管委托，导致进程退出时崩溃
+            RemoveWindowSubclass();
             if (!Enabled) return;
             try
             {
@@ -171,6 +174,12 @@ namespace LMaxOptimizationsAndFixes
             {
                 WindowLog.Warn("[Window] 退出时保存窗口大小失败：" + e);
             }
+        }
+
+        /// <summary>插件/组件销毁时的最终兜底：确保托管窗口过程被卸掉（OnApplicationQuit 已卸时为空操作）。</summary>
+        internal static void Shutdown()
+        {
+            RemoveWindowSubclass();
         }
 
         // —— 原版设置页 harmony 回调实现（由 WindowControlPatches 转发）——
@@ -210,6 +219,7 @@ namespace LMaxOptimizationsAndFixes
                 if (s_fullscreen.Value)
                 {
                     // 全屏配置：原版 Refresh 内部已经按临时 Fullscreen=1 调过全屏；这里只兜底外部切回窗口化的情况
+                    RemoveWindowSubclass();
                     if (!s_initialized || !Screen.fullScreen)
                         ApplyFullscreen();
                 }
@@ -319,6 +329,8 @@ namespace LMaxOptimizationsAndFixes
 
         private static void ApplyFullscreen()
         {
+            // 切全屏前先卸掉窗口化用的窗口过程子类，避免全屏状态下仍挂着托管 WndProc（退出时同样会崩）
+            RemoveWindowSubclass();
             Resolution current = Screen.currentResolution;
             Screen.SetResolution(current.width, current.height, true);
         }
@@ -353,9 +365,18 @@ namespace LMaxOptimizationsAndFixes
         /// <summary>窗口化且开启 Resizable 时，给窗口加上可拖拽边框和最大化按钮，并安装最小尺寸子类。</summary>
         private static bool EnsureResizableStyle()
         {
-            if (!Enabled || !s_resizable.Value) return false;
-            // 全屏或全屏↔窗口过渡的帧里不动样式，避免改坏全屏窗口
-            if (s_fullscreen.Value || Screen.fullScreen) return false;
+            if (!Enabled) return false;
+            if (!s_resizable.Value)
+            {
+                RemoveWindowSubclass();
+                return false;
+            }
+            // 全屏或全屏↔窗口过渡的帧里不动样式，避免改坏全屏窗口；如果之前装过窗口过程子类也一并卸掉
+            if (s_fullscreen.Value || Screen.fullScreen)
+            {
+                RemoveWindowSubclass();
+                return false;
+            }
 
             IntPtr hwnd = ResolveGameWindow();
             if (hwnd == IntPtr.Zero) return false;
@@ -409,8 +430,48 @@ namespace LMaxOptimizationsAndFixes
             s_oldWndProc = oldProc;
         }
 
+        /// <summary>
+        /// 恢复原版窗口过程。仅当当前窗口过程仍指向我们的托管委托时才恢复，
+        /// 避免万一有其它代码在我们之后又子类化窗口时把别人的链打断。
+        /// </summary>
+        private static void RemoveWindowSubclass()
+        {
+            IntPtr hwnd = s_subclassHwnd;
+            IntPtr oldProc = s_oldWndProc;
+            s_subclassHwnd = IntPtr.Zero;
+            s_oldWndProc = IntPtr.Zero;
+            if (hwnd == IntPtr.Zero || oldProc == IntPtr.Zero) return;
+
+            try
+            {
+                if (!Native.IsWindow(hwnd)) return;
+                IntPtr ourProc = s_windowProcDelegate != null
+                    ? Marshal.GetFunctionPointerForDelegate(s_windowProcDelegate)
+                    : IntPtr.Zero;
+                IntPtr current = Native.GetWindowLongPtr(hwnd, Native.GWLP_WNDPROC);
+                if (ourProc != IntPtr.Zero && current == ourProc)
+                    Native.SetWindowLongPtr(hwnd, Native.GWLP_WNDPROC, oldProc);
+            }
+            catch (Exception e)
+            {
+                WindowLog.Warn("[Window] 恢复原窗口过程失败：" + e);
+            }
+        }
+
         private static IntPtr WindowProcImpl(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
+            // 关闭/销毁窗口前必须第一时间把窗口过程换回原版：
+            // 1) 点叉（WM_CLOSE）后 Unity 会销毁窗口，后续 WM_DESTROY / WM_NCDESTROY 不再回调托管代码；
+            // 2) 即便窗口因其它原因直接销毁（WM_DESTROY），也先摘掉钩子再转发给原窗口过程作为兜底。
+            if ((msg == Native.WM_CLOSE || msg == Native.WM_DESTROY) && hWnd == s_subclassHwnd)
+            {
+                IntPtr oldProc = s_oldWndProc;
+                RemoveWindowSubclass();
+                if (oldProc != IntPtr.Zero)
+                    return Native.CallWindowProc(oldProc, hWnd, msg, wParam, lParam);
+                return IntPtr.Zero;
+            }
+
             if (msg == Native.WM_GETMINMAXINFO && lParam != IntPtr.Zero)
             {
                 // 先让 Unity/DefWindowProc 填好默认 MINMAXINFO（它们会把 ptMinTrackSize 重置成 128x128 之类的默认值），
@@ -732,6 +793,8 @@ namespace LMaxOptimizationsAndFixes
             public const int SWP_NOACTIVATE = 0x0010;
             public const int SWP_FRAMECHANGED = 0x0020;
 
+            public const uint WM_DESTROY = 0x0002;
+            public const uint WM_CLOSE = 0x0010;
             public const uint WM_GETMINMAXINFO = 0x0024;
             public const uint WM_EXITSIZEMOVE = 0x0232;
 
@@ -905,12 +968,18 @@ namespace LMaxOptimizationsAndFixes
         public static void OnClickResolutionPostfix(OptionsSetter __instance) => WindowControlRuntime.HandleClickResolutionPostfix(__instance);
     }
 
-    /// <summary>常驻组件：只在退出时兜底保存窗口大小，不参与逐帧轮询。</summary>
+    /// <summary>常驻组件：只在退出时卸掉窗口钩子并兜底保存窗口大小，不参与逐帧轮询。</summary>
     public sealed class WindowControlDriver : MonoBehaviour
     {
         private void OnApplicationQuit()
         {
             WindowControlRuntime.OnApplicationQuit();
+        }
+
+        private void OnDestroy()
+        {
+            // 退出流程或插件卸载时的最终兜底：确保不再保留指向托管委托的窗口过程
+            WindowControlRuntime.Shutdown();
         }
     }
 }

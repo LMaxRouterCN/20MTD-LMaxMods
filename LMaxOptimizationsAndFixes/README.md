@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.6.0
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.6.1
 
 ## 功能一：虚无状态附魔光效
 
@@ -182,7 +182,7 @@
   - `MinWidth` / `MinHeight`：自由拖拽时的最小客户区尺寸（默认 `640` / `360`，钳制范围 `320..3840` / `180..2160`）
   - `RememberSize`：拖拽结束或退出时是否把实际客户区大小写回本实例 cfg 的 `Width` / `Height`（默认 `true`；全屏或最大化时不覆盖）
 - 多开示例：主实例保持默认全屏；把测试副本 A 的 cfg 设为 `Fullscreen = false`、`Width = 960`、`Height = 540`，副本 B 设为 `Fullscreen = false`、`Width = 1040`、`Height = 585`，直接同时启动即可各自打开成自己的窗口尺寸，不需要再改共享注册表，也不再需要 `启动窗口化.bat` 的注册表 priming。
-- 自由拖拽：窗口化且 `Resizable = true` 时，通过 Win32 给 Unity 主窗口补上 `WS_THICKFRAME | WS_MAXIMIZEBOX`（`SetWindowLongPtr` + `SetWindowPos(...SWP_FRAMECHANGED)`），窗口边缘/四角拖拽、标题栏双击最大化/最小化按钮都可用；同时用 `SetWindowLongPtr(GWLP_WNDPROC)` 子类化窗口过程，在 `WM_GETMINMAXINFO` 里把最小拖拽外框限制为「`MinWidth/MinHeight` 客户区 + 当前边框厚度」，在 `WM_EXITSIZEMOVE` 鼠标拖拽结束时立刻把真实客户区大小写回本实例 cfg。Unity 会自动跟随窗口尺寸重排画面。
+- 自由拖拽：窗口化且 `Resizable = true` 时，通过 Win32 给 Unity 主窗口补上 `WS_THICKFRAME | WS_MAXIMIZEBOX`（`SetWindowLongPtr` + `SetWindowPos(...SWP_FRAMECHANGED)`），窗口边缘/四角拖拽、标题栏双击最大化/最小化按钮都可用；同时用 `SetWindowLongPtr(GWLP_WNDPROC)` 子类化窗口过程，在 `WM_GETMINMAXINFO` 里把最小拖拽外框限制为「`MinWidth/MinHeight` 客户区 + 当前边框厚度」，在 `WM_EXITSIZEMOVE` 鼠标拖拽结束时立刻把真实客户区大小写回本实例 cfg。Unity 会自动跟随窗口尺寸重排画面。**窗口过程子类只存在于“窗口化 + Resizable”期间**：收到 `WM_CLOSE` / `WM_DESTROY`、`OnApplicationQuit` / `OnDestroy` 以及切到全屏之前都会先把 `GWLP_WNDPROC` 恢复成原版窗口过程，避免 Unity 销毁窗口时回调已失效的托管委托。
 - 原版设置页仍然可用且互不干扰：
   - 打开选项页触发 `OptionsSetter.Refresh` 时，前缀先快照共享 `PlayerPrefs` 的 `Fullscreen` / `ResolutionIndex`，临时换成本实例配置让原版刷新全屏文字、分辨率按钮状态等 UI，后缀立刻还原共享值；窗口化分支的 `SetResolution` 被前缀跳过，所以打开选项页不会把玩家拖好的窗口打回原版预设大小，也不会让本实例被别的实例的共享注册表状态切走。
   - 点击设置页的「全屏」按钮会切换本实例窗口并写回本实例 cfg 的 `Fullscreen`；点击「分辨率」按钮会在原版四个预设间循环，把结果写回本实例 cfg 的 `Width` / `Height` 并立即应用（同时保留可拖拽样式）；两个按钮造成的共享 `PlayerPrefs` 改动都会在后缀还原。
@@ -193,9 +193,9 @@
 
 | 模块 | 职责 |
 |---|---|
-| `WindowControlRuntime`（`WindowControl.cs`） | 配置读取与范围钳制、启动应用、设置页同步、Win32 句柄解析/样式维护/最小尺寸子类/拖拽结束保存、退出兜底保存 |
+| `WindowControlRuntime`（`WindowControl.cs`） | 配置读取与范围钳制、启动应用、设置页同步、Win32 句柄解析/样式维护/最小尺寸子类/拖拽结束保存、退出时恢复原窗口过程并兜底保存 |
 | `WindowControlPatches` | Harmony 挂点：`OptionsSetter.Refresh` 前后缀（临时注入本实例状态 + 还原共享 PlayerPrefs + 保持当前窗口大小）、`OptionsSetter.SetResolution` 前缀（只跳过 Refresh 内部的预设分辨率切换）、`OnClickFullscreen` / `OnClickResolution` 前后缀（写回本实例 cfg、立即应用、还原共享 PlayerPrefs） |
-| `WindowControlDriver` | 挂在常驻根对象上的组件，只在 `OnApplicationQuit` 兜底调用一次尺寸保存；不逐帧轮询 |
+| `WindowControlDriver` | 挂在常驻根对象上的组件，只在 `OnApplicationQuit` 恢复窗口过程并兜底调用一次尺寸保存、`OnDestroy` 做最终清理；不逐帧轮询 |
 | `Native`（内嵌于 `WindowControlRuntime`） | 纯 Win32 P/Invoke 声明：`Get/SetWindowLongPtr`、`SetWindowPos`、`EnumThreadWindows`、`GetWindowRect/GetClientRect`、`IsZoomed`、`CallWindowProc`、`MINMAXINFO` 结构等 |
 
 关键点：
@@ -204,6 +204,7 @@
 - **最小尺寸顺序**：`WM_GETMINMAXINFO` 必须先调用原窗口过程（DefWindowProc 会把 `ptMinTrackSize` 填成默认的 128x128），返回后再覆盖 `ptMinTrackSize`，否则会被默认值盖掉；边框厚度在普通窗口状态下用 `GetWindowRect - GetClientRect` 实时计算并缓存，最大化/全屏时用最近缓存。
 - **不把自动尺寸写歪**：`RememberSize` 在全屏、最大化、`Screen.fullScreen` 或窗口句柄不可用时跳过；`Width/Height` 只在真实客户区尺寸变化时才写文件。
 - **不污染共享 PlayerPrefs**：`Refresh` 与两个点击按钮的共享 `Fullscreen` / `ResolutionIndex` 都会在后缀恢复原值；其它选项（音量、震动、自动换弹、描边）仍走原版共享逻辑，不受影响。
+- **退出时必须摘掉窗口过程子类**：1.6.0 点叉退出时 Unity 先销毁窗口，`DestroyWindow` 还会把 `WM_DESTROY / WM_NCDESTROY` 发给我们的托管 `WndProc`，此时 Mono/Unity 退出流程已回收托管代码，`CallWindowProcW` 回调到失效地址导致进程以 `0xc0000005`（BEX64）崩溃。1.6.1 在 `WM_CLOSE` 和 `WM_DESTROY` 进入时先保存原过程、把 `GWLP_WNDPROC` 换回原版，再用原过程处理当前消息；`OnApplicationQuit` / `OnDestroy` 再各兜底一次，并保证从窗口化切全屏前就摘掉子类（全屏窗口不再挂托管窗口过程）。恢复前会核对当前窗口过程是否仍指向我们的委托，不会误伤其它子类。
 
 **实机验证**（Release 构建 0 警告 0 错误，隐藏桌面双开 + 临时探针插件测试后已移除）：
 - 共享注册表 `Fullscreen=1` 不动，Host cfg `Fullscreen=false 960x540` 与 Client cfg `Fullscreen=false 1040x585` 同时启动：两窗口分别得到客户区 `960x540` 与 `1040x585`，样式均为 `0x14CF0000`（含 `WS_THICKFRAME | WS_MAXIMIZEBOX`）。
@@ -211,8 +212,20 @@
 - Client cfg `Fullscreen=true` 启动：实际窗口 `1920x1080` 全屏（`style=0x94000000`，无窗口边框），证明全屏也由本实例 cfg 独立决定。
 - 临时探针测试设置页：拖到 `1164x661` 后调用 `Refresh()`（共享 PlayerPrefs 故意设为 `Fullscreen=1 / ResolutionIndex=3`）→ 窗口保持 `1164x661` 窗口化、可拖拽样式保持、共享值仍为 `1 / 3`、全屏文字显示「关」、分辨率文字显示 `1164x661`；`OnClickResolution()` → 切到 `1200x675` 且 cfg 写回 `Width/Height`、共享 `ResolutionIndex` 不变；`OnClickFullscreen()` → 切到 `1920x1080` 全屏且 cfg `Fullscreen=true`、共享 `Fullscreen` 仍为 `1`；再次点击 → 回到窗口化 `1200x675`、可拖拽样式恢复、共享值仍为 `1`。
 - 仅 Windows 生效（原版游戏本身也是 Windows 平台）；非 Windows 平台或 Wine 下 `user32.dll` 不可用时会捕获异常并记录日志，窗口控制跳过，其余功能不受影响。
+- 1.6.1 退出回归：窗口化实例发送 `WM_CLOSE` 模拟点叉，进程正常退出且 Windows Application 日志无新的 `1000` 崩溃事件；设置页探针走完“拖拽 → 刷新 → 切分辨率 → 切全屏 → 切回窗口化 → `Application.Quit()`”正常退出无崩溃；窗口化实例先切全屏（此时样式已恢复 `WS_POPUP` 无边框、子类已卸载）再发 `WM_CLOSE` 也正常退出无崩溃。
 
 ## 更新日志
+
+### 1.6.1
+- 修复：窗口化（`Resizable = true`）实例点右上角叉关闭游戏时进程崩溃（Windows 事件 `0xc0000005` / BEX64，`Player.log` 崩溃堆栈为 `NtUserDestroyWindow → CallWindowProcW → UnityPlayer`）。
+- 修改 `WindowControl.cs`：
+  - 新增 `RemoveWindowSubclass()`：先核对当前 `GWLP_WNDPROC` 仍是本模组委托，再恢复保存的原版窗口过程并清空缓存。
+  - `WindowProcImpl` 在收到 `WM_CLOSE` 或 `WM_DESTROY` 时先摘掉子类，再用原窗口过程转发当前消息，确保 Unity 销毁窗口期间不再回调托管窗口过程；新增 `Native.WM_DESTROY` / `Native.WM_CLOSE` 常量。
+  - `OnApplicationQuit()` 开头无条件调用 `RemoveWindowSubclass()`（即使处于全屏/窗口配置已改也先保证摘钩）；新增 `Shutdown()` 供组件销毁兜底。
+  - `ApplyFullscreen()`、`EnsureResizableStyle()` 的非可拖拽/全屏分支、`OptionsSetter.Refresh` 的全屏分支都会调用 `RemoveWindowSubclass()`，避免从窗口化切到全屏后还残留托管窗口过程。
+  - `WindowControlDriver` 新增 `OnDestroy()` 调用 `WindowControlRuntime.Shutdown()`。
+- 修改 `LMaxOptimizationsAndFixes.cs`：版本号 1.6.1；顶部注释补充 1.6.1 修复说明。
+- 实机验证：窗口化点叉关闭、设置页全流程 + `Application.Quit()`、窗口化切全屏后点叉关闭三条退出路径均正常退出且无崩溃事件；Release 构建 0 警告 0 错误，临时探针已移除。
 
 ### 1.6.0
 - 新增 `WindowControl.cs`：每实例独立窗口控制并入 `LMaxOptimizationsAndFixes`（不新建独立插件）：`[Window]` 配置 `Fullscreen` / `Width` / `Height` / `Resizable` / `MinWidth` / `MinHeight` / `RememberSize`；窗口化时 Win32 补 `WS_THICKFRAME | WS_MAXIMIZEBOX` 支持自由拖拽缩放与最大化，`WM_GETMINMAXINFO` 限制最小客户区尺寸，`WM_EXITSIZEMOVE` / 退出时写回实际窗口大小；Harmony 挂 `OptionsSetter.Refresh` / `SetResolution` / `OnClickFullscreen` / `OnClickResolution` 让原版设置页与本实例 cfg 同步并还原共享 `PlayerPrefs`，不与其它实例互相干扰。
