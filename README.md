@@ -38,7 +38,7 @@
 ├─ LMaxWeapons/                 # ⑨ LMax 的武器（爆炸狙击枪 + M.A.D.M.A.N.）
 │  ├─ LMaxWeapons.cs / .csproj
 │  └─ README.md
-├─ Shared/                      # 共享常量源（LMaxTuning.cs：Tuning + 子弹大小曲线纯公式，源码级编译进平衡调整与优化修复，不产生 DLL 互相引用）
+├─ Shared/                      # 共享源码（LMaxTuning.cs：Tuning + 子弹大小曲线纯公式，源码级编译进平衡调整与优化修复；BotSteeringCore.cs：LMaxAutoGame 与 LMaxLanCoop 人机共用的纯函数走位求解器，不产生 DLL 互相引用）
 ├─ LMaxOptimizationsAndFixes/   # ⑩ LMax 的优化和修复（不改玩法行为：虚无附魔光效 + 升级慢动作过渡 + 描述溢出修复 + 原版性能优化 + 从平衡调整挪入的描述修正 / 子弹大小曲线描述修正）
    ├─ LMaxOptimizationsAndFixes.cs / DescriptionOverflowFix.cs / DescriptionCatalog.cs / DescriptionPatches.cs / ProjectileSizeDescriptionCorrection.cs / PerformanceOptimizations.cs / ExplosionTriggerOptimizations.cs / .csproj
    └─ README.md
@@ -51,12 +51,12 @@
 └─ LMaxTestMap/                     # ⑬ LMax的测试地图（独立测试场景：作弊面板 + 怪物召唤，软兼容「LMax的怪物和出怪」）
    ├─ TestMapPlugin.cs / TestMapFactory.cs / TestMonsterCatalog.cs / TestMapSession.cs / TestMapSession.Ui.cs / UiKit.cs / .csproj
    └─ README.md
-└─ LMaxLanCoop/                     # ⑭ LMax的局域网状态同步联机（原版风格多人游戏大厅 + 主机权威合作：局域网房间发现 + 状态快照 + 可靠事件/开火请求 + 倒地救援/重连）
-   ├─ LanCoopPlugin.cs / CoopLobbyUi.cs / LobbyDiscovery.cs / CoopBattleMap.cs / CoopSession.cs / CoopSession.Battle.cs / CoopSession.ShadowDamage.cs / CoopSession.ShadowState.cs / CoopModels.cs / CoopUpgradeReset.cs
+└─ LMaxLanCoop/                     # ⑭ LMax的局域网状态同步联机（原版风格多人游戏大厅 + 主机权威合作：局域网房间发现 + 状态快照 + 可靠事件/开火请求 + 倒地救援/重连 + 大厅人机）
+   ├─ LanCoopPlugin.cs / CoopLobbyUi.cs / LobbyDiscovery.cs / CoopBattleMap.cs / CoopSession.cs / CoopSession.Battle.cs / CoopSession.ShadowDamage.cs / CoopSession.ShadowState.cs / CoopBots.cs / CoopModels.cs / CoopUpgradeReset.cs
    ├─ CoopSharedCamera.cs / CoopPatches.cs / CoopVisuals.cs / CoopProxyAvatar.cs / CoopTargetFeed.cs / NetTransport.cs / .csproj
    ├─ tools/hidden_desktop_launch.py
    └─ README.md
-└─ LMaxAutoGame/                    # ⑮ LMax的自动游戏模组（进战斗后自动走位/瞄准/开火，屏幕显示「正在托管中」，Ctrl+Alt+Space 开关）
+└─ LMaxAutoGame/                    # ⑮ LMax的自动游戏模组（进战斗后自动走位/瞄准/开火，屏幕显示「正在托管中」，Ctrl+Alt+Space 开关；与联机人机共用 Shared/BotSteeringCore.cs）
    ├─ AutoGamePlugin.cs / AutoGameSettings.cs / AutoGameSteering.cs / AutoGameBot.cs / AutoGameHud.cs / .csproj
    └─ README.md
 ```
@@ -76,8 +76,8 @@
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
 | `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.1 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
-| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.7.1 |
-| `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.1.0 |
+| `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.8.0 |
+| `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.2.0 |
 
 ## 构建
 

@@ -25,6 +25,8 @@ namespace LMaxLanCoop
         public string GunTag = "unknown";
         public bool Ready = true;
         public bool IsHost;
+        // 0.8.0：主机在本机创建的人机成员（无网络端点，由 CoopBots 驱动代理体）
+        public bool IsBot;
         public IPEndPoint EndPoint;
         public float LastPacketAt;
         // 结算后各自回房间：记录该成员是否已经点过“重玩”回到大厅；房主先回时未返回的成员置为未准备，防止提前开局
@@ -71,6 +73,8 @@ namespace LMaxLanCoop
         public string GunName = "";
         public bool Ready;
         public bool IsHost;
+        // 0.8.0：大厅列表标记人机行（显示 [人机] 与主机侧移除按钮）
+        public bool IsBot;
         public CoopLifeState LifeState = CoopLifeState.Alive;
     }
 

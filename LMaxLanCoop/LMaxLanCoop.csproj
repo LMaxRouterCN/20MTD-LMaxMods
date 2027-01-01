@@ -7,5 +7,7 @@
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
     <!-- 特效回放需要识别并重启粒子系统（0.4.1） -->
     <Reference Include="UnityEngine.ParticleSystemModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.ParticleSystemModule.dll</HintPath><Private>false</Private></Reference>
+    <!-- 0.8.0：人机与 LMaxAutoGame 共用同一份纯函数走位求解器源码 -->
+    <Compile Include="..\Shared\BotSteeringCore.cs" Link="Shared\BotSteeringCore.cs" />
   </ItemGroup>
 </Project>

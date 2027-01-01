@@ -6,6 +6,7 @@ using flanne.Core;
 using flanne.Pickups;
 using flanne.Player;
 using HarmonyLib;
+using LMaxBotCore;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -73,10 +74,16 @@ namespace LMaxAutoGame
         private readonly List<Vector3> _coopTargetCenters = new List<Vector3>(64);
         private readonly List<float> _coopTargetRadii = new List<float>(64);
 
-        // 复用的数据缓冲，避免每帧分配
-        private readonly List<AutoGameEnemyInfo> _threats = new List<AutoGameEnemyInfo>(64);
-        private readonly List<AutoGameProjectileInfo> _projectiles = new List<AutoGameProjectileInfo>(32);
+        // 复用的数据缓冲，避免每帧分配（1.2.0 起改用共享求解器数据类型，额外支持障碍物与爆炸危险区）
+        private readonly List<BotEnemyInfo> _threats = new List<BotEnemyInfo>(64);
+        private readonly List<BotProjectileInfo> _projectiles = new List<BotProjectileInfo>(32);
+        private readonly List<BotObstacleInfo> _obstacles = new List<BotObstacleInfo>(16);
+        private readonly List<BotHazardInfo> _hazards = new List<BotHazardInfo>(16);
+        private readonly HashSet<int> _hazardSeenIds = new HashSet<int>();
         private readonly Collider2D[] _projectileColliders = new Collider2D[32];
+        private float _nextHazardScanTime;
+        // EnemyAreaProjectile 的落点预警是私有字段 _indicator；反射缓存失败时直接广播落点位置兜底
+        private static readonly FieldInfo EnemyAreaIndicatorField = AccessTools.Field(typeof(EnemyAreaProjectile), "_indicator");
         private readonly Dictionary<AIComponent, EnemyShape> _shapeCache = new Dictionary<AIComponent, EnemyShape>(128);
         private readonly List<AIComponent> _shapePruneBuffer = new List<AIComponent>(16);
 
@@ -153,6 +160,10 @@ namespace LMaxAutoGame
             _cursorShownByAutoGame = false;
             _threats.Clear();
             _projectiles.Clear();
+            _obstacles.Clear();
+            _hazards.Clear();
+            _hazardSeenIds.Clear();
+            _nextHazardScanTime = 0f;
             _shapeCache.Clear();
             _enemyProjectileMask = 0;
         }
@@ -314,6 +325,10 @@ namespace LMaxAutoGame
             _cursorShownByAutoGame = false;
             _threats.Clear();
             _projectiles.Clear();
+            _obstacles.Clear();
+            _hazards.Clear();
+            _hazardSeenIds.Clear();
+            _nextHazardScanTime = 0f;
             _shapeCache.Clear();
             _enemyProjectileMask = ResolveEnemyProjectileMask();
 
@@ -428,17 +443,19 @@ namespace LMaxAutoGame
             if (pc == null) return;
             Vector2 playerPos = pc.transform.position;
 
-            // 1) 采集敌人、选最近目标、维护形状缓存
+            // 1) 采集敌人、被动障碍物（树）、选最近目标、维护形状缓存
             if (_aiList == null && AiComponentsField != null)
             {
                 _aiList = AiComponentsField.GetValue(null) as List<AIComponent>;
             }
             _threats.Clear();
+            _obstacles.Clear();
             bool hasTarget = false;
             string targetName = null;
             Vector2 targetCenter = Vector2.zero;
             Vector2 targetVelocity = Vector2.zero;
             float nearestSurface = float.PositiveInfinity;
+            int activeAiCount = 0; // 统计当前活跃 AI 数量：用于判断是否还需要走旧版联机木偶目标桥
 
             if (_aiList != null)
             {
@@ -449,27 +466,32 @@ namespace LMaxAutoGame
                     if (ReferenceEquals(e, null)) continue;
                     GameObject go = e.gameObject;
                     if (go == null || !go.activeInHierarchy) continue;
-                    // 跳过被动单位（与 AIController.GetClosestAIPos 相同的过滤条件）
-                    string tag = go.tag;
-                    if (!string.IsNullOrEmpty(tag) && tag.IndexOf("Passive", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     Health health = e.GetComponentInParent<Health>();
                     if (health != null && health.isDead) continue;
 
+                    string tag = go.tag;
+                    bool passive = !string.IsNullOrEmpty(tag) && tag.IndexOf("Passive", StringComparison.OrdinalIgnoreCase) >= 0;
                     GetEnemyCenterAndRadius(e, out Vector2 center, out float radius);
+                    activeAiCount++;
+
+                    if (passive)
+                    {
+                        // 1.2.0：被动单位（行走的树等）不再跳过，登记为静态障碍物，走位时主动绕开
+                        _obstacles.Add(new BotObstacleInfo { Position = center, Radius = radius });
+                        continue;
+                    }
+
                     Vector2 vel = e.moveComponent != null ? e.moveComponent.vector : Vector2.zero;
                     Vector2 delta = center - playerPos;
                     float centerDist = delta.magnitude;
                     float surface = centerDist - radius;
 
-                    AutoGameEnemyInfo info = new AutoGameEnemyInfo
+                    _threats.Add(new BotEnemyInfo
                     {
                         Position = center,
                         Velocity = vel,
                         Radius = radius,
-                        SurfaceDistance = surface,
-                        CenterDistance = centerDist,
-                    };
-                    _threats.Add(info);
+                    });
 
                     if (surface < nearestSurface)
                     {
@@ -482,13 +504,14 @@ namespace LMaxAutoGame
                 }
             }
 
-            // 联机客户端本地没有启用的 AI 敌人（敌人是主机发来的木偶），这里通过可选只读桥读取木偶位置。
-            if (AppendCoopTargets(playerPos, ref nearestSurface, ref hasTarget, ref targetName, ref targetCenter, ref targetVelocity))
+            // 联机客户端目标桥只作为旧版兼容兜底：0.7.1 起影子敌人（包括影子树）已在 aiComponents 里，
+            // 只要本帧看见任意活跃 AI（含障碍树），就以 AI 列表为准，避免把影子树当成敌人重复加入。
+            if (activeAiCount == 0)
             {
-                // 仅表示桥可用；威胁/目标已在方法内写入
+                AppendCoopTargets(playerPos, ref nearestSurface, ref hasTarget, ref targetName, ref targetCenter, ref targetVelocity);
             }
 
-            // 2) 采集敌方弹幕（EnemyProjectile 层）
+            // 2) 采集敌方弹幕（EnemyProjectile 层），并带上碰撞半径供弹幕闪避使用
             _projectiles.Clear();
             if (_enemyProjectileMask != 0 && AutoGameSettings.ProjectileAvoidStrength > 0f)
             {
@@ -507,8 +530,16 @@ namespace LMaxAutoGame
                         Rigidbody2D rb = col.attachedRigidbody;
                         if (rb != null) vel = rb.velocity;
                     }
-                    _projectiles.Add(new AutoGameProjectileInfo { Position = pos, Velocity = vel });
+                    float prRadius = Mathf.Clamp(Mathf.Max(col.bounds.extents.x, col.bounds.extents.y), 0.08f, 2f);
+                    _projectiles.Add(new BotProjectileInfo { Position = pos, Velocity = vel, Radius = prRadius });
                 }
+            }
+
+            // 2.5) 定期扫描静态危险区：Harmful / HarmfulToPlayer 标签（爆炸、火圈等）以及敌人范围落点预警
+            if (Time.time >= _nextHazardScanTime)
+            {
+                _nextHazardScanTime = Time.time + AutoGameSettings.HazardScanInterval;
+                RefreshHazards();
             }
 
             // 3) 定期扫描经验球（不每帧 FindObjectsOfType），玩家安全时才会去捡
@@ -544,10 +575,10 @@ namespace LMaxAutoGame
                 _retreatTime += Time.deltaTime;
             }
 
-            // 5) 走位：纯函数求解方向 → 平滑 → 写回原版 moveVec
-            Vector2 desired = AutoGameSteering.Solve(_threats, _projectiles, playerPos, _anchor,
+            // 5) 走位：共享纯函数求解器（敌人/稀疏区/射程带/弹幕/树木/爆炸区）→ 平滑 → 写回原版 moveVec
+            Vector2 desired = BotSteering.Solve(_threats, _projectiles, _obstacles, _hazards, playerPos, _anchor,
                 pickup != null, pickup != null ? (Vector2)pickup.transform.position : Vector2.zero,
-                AutoGameSettings.OrbitDirection);
+                false, Vector2.zero, AutoGameSettings.OrbitDirection, AutoGameSteering.BuildParams());
             Vector3 desired3 = new Vector3(desired.x, desired.y, 0f);
             if (desired3.sqrMagnitude < 1e-5f)
             {
@@ -591,7 +622,9 @@ namespace LMaxAutoGame
             bool canShoot = pc.gun != null && pc.gun.gunData != null && pc.ammo != null && !pc.ammo.outOfAmmo
                 && pc.gun.shooters != null && pc.gun.shooters.Count > 0;
             bool retreatAllowShoot = !_retreating || !AutoGameSettings.StopFireWhenRetreating || _retreatTime >= AutoGameSettings.MaxRetreatTime;
-            bool wantShoot = hasTarget && canShoot && retreatAllowShoot;
+            // 1.2.0：最近目标超出开火距离时不空放子弹，先由走位靠近到 FireRange 内再开火
+            bool inFireRange = hasTarget && nearestSurface <= AutoGameSettings.FireRange;
+            bool wantShoot = inFireRange && canShoot && retreatAllowShoot;
 
             if (pc.CurrentState is IdleState)
             {
@@ -616,11 +649,149 @@ namespace LMaxAutoGame
 
             if (AutoGameSettings.VerboseLog && Time.frameCount % 30 == 0)
             {
-                AutoGamePlugin.Log.LogInfo("[LMaxAutoGame] enemies=" + _threats.Count + " proj=" + _projectiles.Count
+                AutoGamePlugin.Log.LogInfo("[LMaxAutoGame] enemies=" + _threats.Count + " obstacles=" + _obstacles.Count
+                    + " hazards=" + _hazards.Count + " proj=" + _projectiles.Count
                     + " nearest=" + nearestSurface.ToString("F2") + " retreat=" + _retreating
-                    + " target=" + (hasTarget ? targetName : "null")
+                    + " inRange=" + inFireRange + " target=" + (hasTarget ? targetName : "null")
                     + " move=" + _smoothedDir.ToString("F2") + " state=" + (pc.CurrentState != null ? pc.CurrentState.GetType().Name : "null"));
             }
+        }
+
+        // 1.2.0：扫描场上会伤害玩家的静态危险区（爆炸、火圈、敌人范围投掷落点预警），统一成 BotHazardInfo。
+        private void RefreshHazards()
+        {
+            _hazards.Clear();
+            _hazardSeenIds.Clear();
+            if (AutoGameSettings.HazardAvoidStrength <= 0f) return;
+
+            // ① 原版/模组所有能伤到玩家的物体都带 HarmfulToPlayer 标签（PlayerHealth.vulnerableTags 规则）
+            try
+            {
+                GameObject[] tagged = GameObject.FindGameObjectsWithTag("HarmfulToPlayer");
+                for (int i = 0; i < tagged.Length; i++)
+                {
+                    AddHazardFromGameObject(tagged[i], 1f);
+                }
+            }
+            catch (Exception)
+            {
+                // 标签缺失时忽略，后续 Harmful 组件扫描仍可兜底
+            }
+
+            // ② 挂着 Harmful 组件的物体（含自定义爆炸伤害），只取确实带玩家伤害标签的对象
+            try
+            {
+                Harmful[] harmfuls = FindObjectsOfType<Harmful>();
+                for (int i = 0; i < harmfuls.Length; i++)
+                {
+                    Harmful h = harmfuls[i];
+                    if (ReferenceEquals(h, null) || h.damageAmount <= 0) continue;
+                    GameObject go = h.gameObject;
+                    if (go == null || !go.activeInHierarchy) continue;
+                    string tag = go.tag;
+                    if (string.IsNullOrEmpty(tag) || tag.IndexOf("HarmfulToPlayer", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    AddHazardFromGameObject(go, 1f);
+                }
+            }
+            catch (Exception)
+            {
+                // 忽略：单个对象异常不影响其他危险区扫描
+            }
+
+            // ③ 敌人范围投掷物：刚出手还没落地时只有落点预警（_indicator），提前避开它的落点
+            try
+            {
+                EnemyAreaProjectile[] areas = FindObjectsOfType<EnemyAreaProjectile>();
+                for (int i = 0; i < areas.Length; i++)
+                {
+                    EnemyAreaProjectile area = areas[i];
+                    if (ReferenceEquals(area, null) || !area.gameObject.activeInHierarchy) continue;
+                    GameObject indicator = EnemyAreaIndicatorField != null ? EnemyAreaIndicatorField.GetValue(area) as GameObject : null;
+                    if (indicator != null && indicator.activeInHierarchy)
+                    {
+                        Vector2 center;
+                        float radius;
+                        if (TryGetDangerBounds(indicator, out center, out radius))
+                        {
+                            AddHazard(center, radius, 0.85f, indicator.GetInstanceID());
+                        }
+                    }
+                    else
+                    {
+                        AddHazardFromGameObject(area.gameObject, 0.85f);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // 忽略：范围投掷物组件可能已被销毁
+            }
+        }
+
+        private void AddHazardFromGameObject(GameObject go, float weight)
+        {
+            if (go == null || !go.activeInHierarchy) return;
+            if (_pc != null && (go.transform.IsChildOf(_pc.transform) || _pc.transform.IsChildOf(go.transform))) return;
+            Vector2 center;
+            float radius;
+            if (!TryGetDangerBounds(go, out center, out radius)) return;
+            AddHazard(center, radius, weight, go.GetInstanceID());
+        }
+
+        private void AddHazard(Vector2 center, float radius, float weight, int instanceId)
+        {
+            if (!_hazardSeenIds.Add(instanceId)) return;
+            _hazards.Add(new BotHazardInfo
+            {
+                Position = center,
+                Radius = Mathf.Clamp(radius, 0.2f, 4f),
+                Weight = weight,
+            });
+        }
+
+        private static bool TryGetDangerBounds(GameObject go, out Vector2 center, out float radius)
+        {
+            center = go.transform.position;
+            radius = 0.8f;
+            bool has = false;
+            Bounds combined = new Bounds(go.transform.position, Vector3.zero);
+            Collider2D[] cols = go.GetComponentsInChildren<Collider2D>();
+            for (int i = 0; i < cols.Length; i++)
+            {
+                Collider2D c = cols[i];
+                if (c == null || !c.enabled) continue;
+                if (!has)
+                {
+                    combined = c.bounds;
+                    has = true;
+                }
+                else
+                {
+                    combined.Encapsulate(c.bounds);
+                }
+            }
+            if (!has)
+            {
+                SpriteRenderer[] renderers = go.GetComponentsInChildren<SpriteRenderer>();
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    SpriteRenderer r = renderers[i];
+                    if (r == null || !r.enabled) continue;
+                    if (!has)
+                    {
+                        combined = r.bounds;
+                        has = true;
+                    }
+                    else
+                    {
+                        combined.Encapsulate(r.bounds);
+                    }
+                }
+            }
+            if (!has) return false;
+            center = combined.center;
+            radius = Mathf.Max(0.2f, Mathf.Max(combined.extents.x, combined.extents.y));
+            return true;
         }
 
         // 追加联机客户端同步到的敌人木偶：只通过反射查找可选的 LMaxLanCoop.CoopTargetFeed，
@@ -650,16 +821,12 @@ namespace LMaxAutoGame
             {
                 Vector2 center = _coopTargetCenters[i];
                 float radius = Mathf.Clamp(_coopTargetRadii[i], 0.12f, 8f);
-                Vector2 delta = center - playerPos;
-                float centerDist = delta.magnitude;
-                float surface = centerDist - radius;
-                _threats.Add(new AutoGameEnemyInfo
+                float surface = (center - playerPos).magnitude - radius;
+                _threats.Add(new BotEnemyInfo
                 {
                     Position = center,
                     Velocity = Vector2.zero,
                     Radius = radius,
-                    SurfaceDistance = surface,
-                    CenterDistance = centerDist,
                 });
                 if (surface < nearestSurface)
                 {

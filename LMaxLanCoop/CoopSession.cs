@@ -23,8 +23,8 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        // 0.7.0（协议 v10）：ShadowStatus 扩展燃烧/诅咒意图，快照 motionFlags 追加燃烧/诅咒镜像位；0.6.0 为协议 v9
-        public const int ProtocolVersion = 10;
+        // 0.8.0（协议 v11）：大厅成员条目追加 IsBot 标志；0.7.0（协议 v10）ShadowStatus 扩展燃烧/诅咒意图
+        public const int ProtocolVersion = 11;
 
         public static CoopSession Instance;
 
@@ -872,7 +872,8 @@ namespace LMaxLanCoop
             for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
-                if (m.IsHost || m.EndPoint != null) n++;
+                // 0.8.0：大厅人机也是在线可见成员，计入房间人数
+                if (m.IsHost || m.IsBot || m.EndPoint != null) n++;
             }
             return Mathf.Max(1, n);
         }
@@ -969,9 +970,10 @@ namespace LMaxLanCoop
             for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
-                if (!m.IsHost && m.EndPoint == null && !m.HasSavedRecord) continue;
-                // 大厅中只展示在线成员；主机端用于 UI 时过滤掉离线尸体记录
-                if (_phase == CoopPhase.Lobby && !m.IsHost && m.EndPoint == null) continue;
+                bool online = m.IsHost || m.IsBot || m.EndPoint != null;
+                if (!online && !m.HasSavedRecord) continue;
+                // 大厅中只展示在线成员（含主机与大厅人机）；主机端用于 UI 时过滤掉离线尸体记录
+                if (_phase == CoopPhase.Lobby && !online) continue;
                 LobbyPlayerView v = new LobbyPlayerView
                 {
                     PlayerId = m.PlayerId,
@@ -980,6 +982,7 @@ namespace LMaxLanCoop
                     GunName = m.GunName,
                     Ready = m.Ready,
                     IsHost = m.IsHost,
+                    IsBot = m.IsBot,
                     LifeState = m.LifeState,
                 };
                 _lobbyViews.Add(v);
@@ -995,7 +998,8 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (!m.IsHost && m.EndPoint == null) continue;
+                    // 人机在大厅算在线且始终就绪；真人客户端必须已连接且已准备
+                    if (!m.IsHost && !m.IsBot && m.EndPoint == null) continue;
                     connected++;
                     if (!m.Ready) return false;
                 }
@@ -1013,7 +1017,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || m.EndPoint != null) n++;
+                    if (m.IsHost || m.IsBot || m.EndPoint != null) n++;
                 }
                 return n;
             }
@@ -1209,20 +1213,22 @@ namespace LMaxLanCoop
             for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
-                if (!m.IsHost && m.EndPoint == null) continue;
+                // 0.8.0：大厅状态包含人机条目，让房客也能在玩家列表看到 [人机]
+                if (!m.IsHost && !m.IsBot && m.EndPoint == null) continue;
                 count++;
             }
             w.Write((ushort)count);
             for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
-                if (!m.IsHost && m.EndPoint == null) continue;
+                if (!m.IsHost && !m.IsBot && m.EndPoint == null) continue;
                 w.Write(m.PlayerId);
                 w.Write(m.Name ?? "");
                 w.Write(m.CharName ?? "");
                 w.Write(m.GunName ?? "");
                 w.Write((byte)(m.Ready ? 1 : 0));
                 w.Write((byte)(m.IsHost ? 1 : 0));
+                w.Write((byte)(m.IsBot ? 1 : 0));
             }
         }
 
@@ -1248,6 +1254,8 @@ namespace LMaxLanCoop
                     GunName = r.ReadString(),
                     Ready = r.ReadByte() != 0,
                     IsHost = r.ReadByte() != 0,
+                    // 协议 v11：人机标志
+                    IsBot = r.ReadByte() != 0,
                 };
                 views.Add(v);
             }
@@ -2357,9 +2365,13 @@ namespace LMaxLanCoop
                     m.Ready = true;
                     continue;
                 }
-                // 已经在房主之前点重玩并进了房间的成员保留其当前准备状态；还没回来的标为未准备，
-                // 防止房主在所有真人回到房间前提前开局，把仍在结算界面的房客强行拽进新战斗
-                if (!m.ReturnedToLobby) m.Ready = false;
+                // 0.8.0：大厅人机不是真人，不参与“是否已点重玩”的等待，回房间后始终保持已返回且已准备
+                if (m.IsBot)
+                {
+                    m.ReturnedToLobby = true;
+                    m.Ready = true;
+                }
+                else if (!m.ReturnedToLobby) m.Ready = false;
                 m.LocalPaused = false;
                 m.InBattleConnected = false;
                 m.PendingBattleJoin = false;

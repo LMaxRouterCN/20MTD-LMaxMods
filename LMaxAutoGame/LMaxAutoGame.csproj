@@ -5,5 +5,7 @@
   <ItemGroup>
     <!-- 托管中提示用 IMGUI（OnGUI / GUIStyle）绘制，IMGUI 模块不在 Directory.Build.props 的默认引用里 -->
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(MTDGameDir)\MinutesTillDawn_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <!-- 1.2.0：与 LMaxLanCoop 人机共用同一份纯函数走位求解器源码，避免两套走位逻辑漂移 -->
+    <Compile Include="..\Shared\BotSteeringCore.cs" Link="Shared\BotSteeringCore.cs" />
   </ItemGroup>
 </Project>

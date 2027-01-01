@@ -99,7 +99,8 @@ namespace LMaxLanCoop
 
         private void CleanupSessionObjectsBattle()
         {
-            // 0.4.2：先回收预测弹道（归还到还活着的 _bulletPool）并清空速度采样历史，再销毁木偶池
+            // 0.8.0：战斗结束/回大厅时清空人机运行时控制器与共享扫描列表
+            ResetHostBotRuntime();
             ResetPredictionRuntime();
             // 0.4.3：清空技能桥状态并恢复本地玩家倒地视觉
             ResetSkillBridgeRuntime();
@@ -236,6 +237,10 @@ namespace LMaxLanCoop
                 m.InBattleConnected = false;
             }
 
+            // 0.8.0：人机没有网络握手，战斗世界一就绪就由主机直接生成代理体并接管
+            ResetHostBotRuntime();
+            SpawnHostBotsForBattle(now);
+
             _localBaseline = CoopBuildBaseline.Capture(_localPlayer);
             CoopPause.ResetForSession();
             GameTimer gt = GameTimer.SharedInstance;
@@ -339,6 +344,8 @@ namespace LMaxLanCoop
             bool paused = PauseController.isPaused;
             if (!paused)
             {
+                // 0.8.0：先驱动人机走位/救援/开火，再结算救援与拾取，保证同帧位置用于后续权威判定
+                UpdateHostBots(now, Time.deltaTime);
                 UpdateHostRevives(Time.deltaTime, now);
                 UpdateHostPickups(now);
                 // 0.4.3：房客上报的技能伤害场（HarmfulOnContact）由主机权威对敌人做进入判定
@@ -372,7 +379,8 @@ namespace LMaxLanCoop
             {
                 LobbyMember m = _members[i];
                 if (m.IsHost) continue;
-                if (m.InBattleConnected && m.EndPoint != null && m.LifeState == CoopLifeState.Alive && (m.Avatar == null || m.Avatar.Hp > 0)) return true;
+                // 0.8.0：人机也算存活玩家（只要未倒地），全灭判负要等真人与全部人机都倒地
+                if (m.InBattleConnected && (m.IsBot || m.EndPoint != null) && m.LifeState == CoopLifeState.Alive && (m.Avatar == null || m.Avatar.Hp > 0)) return true;
             }
             return false;
         }
@@ -461,7 +469,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || !m.InBattleConnected || m.EndPoint == null || m.Avatar == null) continue;
+                    if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null) || m.Avatar == null) continue;
                     if (m.LifeState != CoopLifeState.Alive) continue;
                     if ((m.Avatar.transform.position - hostPos).sqrMagnitude <= radiusSqr) rescuers++;
                 }
@@ -476,7 +484,7 @@ namespace LMaxLanCoop
             for (int i = 0; i < _members.Count; i++)
             {
                 LobbyMember m = _members[i];
-                if (m.IsHost || !m.InBattleConnected || m.EndPoint == null) continue;
+                if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null)) continue;
                 if (m.LifeState != CoopLifeState.Downed) continue;
                 Vector3 corpsePos = GetMemberWorldPos(m);
                 int rescuers = 0;
@@ -488,7 +496,7 @@ namespace LMaxLanCoop
                 {
                     if (j == i) continue;
                     LobbyMember o = _members[j];
-                    if (o.IsHost || !o.InBattleConnected || o.EndPoint == null || o.Avatar == null) continue;
+                    if (o.IsHost || !o.InBattleConnected || (!o.IsBot && o.EndPoint == null) || o.Avatar == null) continue;
                     if (o.LifeState != CoopLifeState.Alive) continue;
                     if ((o.Avatar.transform.position - corpsePos).sqrMagnitude <= radiusSqr) rescuers++;
                 }
@@ -535,7 +543,7 @@ namespace LMaxLanCoop
                 m.MaxShp = m.Avatar.MaxShp;
             }
             if (m.EndPoint != null) _peer.SendReliable(m.EndPoint, MsgType.RevivePlayer, Array.Empty<byte>());
-            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 客户端 " + m.Name + " 被队友救起");
+            LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 成员 " + m.Name + " 被队友救起");
         }
 
         private void FailBattle(string reason)
@@ -741,7 +749,7 @@ namespace LMaxLanCoop
                     {
                         if (entry.FlightToMember)
                         {
-                            if (entry.FlightMember != null && entry.FlightMember.EndPoint != null
+                            if (entry.FlightMember != null && (entry.FlightMember.IsBot || entry.FlightMember.EndPoint != null)
                                 && entry.FlightMember.LifeState == CoopLifeState.Alive)
                             {
                                 AwardPickupToMember(entry.FlightMember, entry.AwardKind, entry.AwardAmount);
@@ -771,7 +779,9 @@ namespace LMaxLanCoop
                 for (int mi = 0; mi < _members.Count; mi++)
                 {
                     LobbyMember m = _members[mi];
-                    if (m.IsHost || !m.InBattleConnected || m.EndPoint == null || m.LifeState != CoopLifeState.Alive) continue;
+                    if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null) || m.LifeState != CoopLifeState.Alive) continue;
+                    // 人机没有经验/升级系统，不去抢经验球，只允许拾取回血/护盾
+                    if (m.IsBot && entry.Kind == 0) continue;
                     if (m.Avatar == null) continue;
                     float d = (m.Avatar.transform.position - ppos).sqrMagnitude;
                     if (d < bestSqr) { bestSqr = d; bestKind = 1; bestMember = m; }
@@ -824,7 +834,7 @@ namespace LMaxLanCoop
 
         private void AwardPickupToMember(LobbyMember m, byte kind, float amount)
         {
-            if (m == null || m.EndPoint == null) return;
+            if (m == null || (!m.IsBot && m.EndPoint == null)) return;
             LobbyMember host = FindHostMember();
             // 主机端先落地到代理体权威状态，并把“结算后的绝对值”随可靠消息一起发给客户端，避免与快照先后顺序造成重复加血
             int newHp = m.Avatar != null ? m.Avatar.Hp : m.Hp;
@@ -846,6 +856,8 @@ namespace LMaxLanCoop
             }
             m.Hp = newHp;
             m.Shp = newShp;
+            // 人机奖励只在主机侧生效，不需要发网络消息
+            if (m.IsBot) return;
             using (MemoryStream ms = new MemoryStream())
             using (BinaryWriter w = new BinaryWriter(ms, Encoding.UTF8, true))
             {
@@ -2015,7 +2027,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || !m.InBattleConnected || m.EndPoint == null || m.Avatar == null) continue;
+                    if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null) || m.Avatar == null) continue;
                     if (m.LifeState != CoopLifeState.Alive) continue;
                     targets.Add(m.Avatar.transform);
                 }
@@ -2032,7 +2044,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || !m.InBattleConnected || m.EndPoint == null) continue;
+                    if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null)) continue;
                     if (m.LifeState == CoopLifeState.Offline) continue;
                     if (m.Avatar != null) anchors.Add(m.Avatar.transform.position);
                     else anchors.Add(m.Pos);
@@ -2071,7 +2083,7 @@ namespace LMaxLanCoop
                 for (int i = 0; i < _members.Count; i++)
                 {
                     LobbyMember m = _members[i];
-                    if (m.IsHost || !m.InBattleConnected || m.EndPoint == null) continue;
+                    if (m.IsHost || !m.InBattleConnected || (!m.IsBot && m.EndPoint == null)) continue;
                     if (m.LifeState != CoopLifeState.Downed) continue;
                     bars.Add(new ReviveBarInfo
                     {

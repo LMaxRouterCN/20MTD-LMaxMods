@@ -1564,11 +1564,14 @@ namespace LMaxLanCoop
             if (_playerContent == null) return;
             IReadOnlyList<LobbyPlayerView> players = s.LobbyPlayers;
             StringBuilder sb = new StringBuilder();
+            // 0.8.0：签名包含“是否房主大厅”与 IsBot，保证人机按钮/移除按钮随身份与行类型正确重建
+            sb.Append(s.IsHostInLobby ? 'H' : 'C').Append(';');
             for (int i = 0; i < players.Count; i++)
             {
                 LobbyPlayerView p = players[i];
                 sb.Append(p.PlayerId).Append('|').Append(p.Name).Append('|').Append(p.CharName).Append('|')
-                  .Append(p.GunName).Append('|').Append(p.Ready ? '1' : '0').Append('|').Append(p.IsHost ? '1' : '0').Append(';');
+                  .Append(p.GunName).Append('|').Append(p.Ready ? '1' : '0').Append('|').Append(p.IsHost ? '1' : '0')
+                  .Append('|').Append(p.IsBot ? '1' : '0').Append(';');
             }
             string sig = sb.ToString();
             if (sig == _playerListSignature) return;
@@ -1579,9 +1582,12 @@ namespace LMaxLanCoop
             _playerListSignature = sig;
 
             const float rowH = 62f;
+            const float addBotRowH = 44f;
+            bool isHost = s.IsHostInLobby;
             float width = _playerContent.rect.width;
             if (width <= 1f) width = 430f;
-            _playerContent.sizeDelta = new Vector2(0f, Mathf.Max(rowH, players.Count * rowH));
+            float contentHeight = Mathf.Max(rowH, players.Count * rowH + (isHost ? addBotRowH : 0f));
+            _playerContent.sizeDelta = new Vector2(0f, contentHeight);
             for (int i = 0; i < players.Count; i++)
             {
                 LobbyPlayerView p = players[i];
@@ -1599,8 +1605,8 @@ namespace LMaxLanCoop
                 RawImage rowBg = CreateRawImage(row.transform, "RowBg", new Color(1f, 0.95f, 0.82f, 0.08f));
                 SetStretch(rowBg.rectTransform);
 
-                // 第一行：名字 + 房主标记，自己的行旁边有改名按钮
-                string nameText = (p.IsHost ? "[主] " : "") + (p.Name ?? "玩家");
+                // 第一行：名字 + 房主/人机标记，自己的行旁边有改名按钮
+                string nameText = (p.IsHost ? "[主] " : (p.IsBot ? "[人机] " : "")) + (p.Name ?? "玩家");
                 TMP_Text nameTmp = CreateText(row.transform, "Name", nameText, 15f, TextAlignmentOptions.Left, new Color(0.97f, 0.93f, 0.82f, 1f));
                 if (nameTmp != null)
                 {
@@ -1640,13 +1646,61 @@ namespace LMaxLanCoop
                     SetAnchored(gunTmp.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(162f, -31f), new Vector2(190f, 24f));
                 }
 
+                // 0.8.0：人机行在准备框左侧加“移除”按钮（仅房主可见/可点）
+                if (p.IsBot && isHost)
+                {
+                    uint botPid = p.PlayerId;
+                    Button removeBtn = CreateButton(row.transform, "RemoveBotButton", "移除",
+                        new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-54f, 0f), new Vector2(48f, 26f),
+                        () => OnClickRemoveBot(botPid), backStyle: true);
+                    SetButtonFontSize(removeBtn, 12f);
+                }
+
                 // 准备框：默认已准备显示带框的绿色 ✓；点自己的框可取消/恢复，别人的框只读
                 bool ready = p.Ready;
                 bool ownRow = p.PlayerId == CoopSession.LocalPlayerId;
                 bool newReady = !ready;
                 CreateReadyBox(row.transform, ready, ownRow, ownRow ? (Action)(() => OnClickReadyToggle(newReady)) : null);
             }
-            if (_playerScroll != null) _playerScroll.verticalNormalizedPosition = players.Count > 0 ? Mathf.Clamp01(scrollPos) : 1f;
+
+            // 0.8.0：在左侧玩家列表末尾追加“添加人机”按钮（仅房主大厅显示）
+            if (isHost)
+            {
+                GameObject addRow = new GameObject("AddBotRow", typeof(RectTransform));
+                addRow.transform.SetParent(_playerContent, false);
+                RectTransform addRt = addRow.GetComponent<RectTransform>();
+                addRt.anchorMin = new Vector2(0f, 1f);
+                addRt.anchorMax = new Vector2(1f, 1f);
+                addRt.pivot = new Vector2(0.5f, 1f);
+                addRt.anchoredPosition = new Vector2(0f, -players.Count * rowH);
+                addRt.sizeDelta = new Vector2(0f, addBotRowH - 4f);
+                _playerRows.Add(addRow);
+                Button addBtn = CreateButton(addRow.transform, "AddBotButton", "添加人机",
+                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(8f, 0f), new Vector2(150f, 30f),
+                    OnClickAddBot, backStyle: true);
+                SetButtonFontSize(addBtn, 15f);
+            }
+
+            if (_playerScroll != null) _playerScroll.verticalNormalizedPosition = contentHeight > 1f ? Mathf.Clamp01(scrollPos) : 1f;
+        }
+
+        // 0.8.0：大厅“添加人机”/“移除”按钮回调
+        private void OnClickAddBot()
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return;
+            s.AddBotToLobby();
+            _playerListSignature = "";
+            _nextLobbyRefreshAt = 0f;
+        }
+
+        private void OnClickRemoveBot(uint botPid)
+        {
+            CoopSession s = CoopSession.Instance;
+            if (s == null) return;
+            s.RemoveBotFromLobby(botPid);
+            _playerListSignature = "";
+            _nextLobbyRefreshAt = 0f;
         }
 
         // 准备框：有可见边框 + 深色底，已准备时画一个绿色矢量对勾（不依赖字体里有没有 √/✓ 字符）

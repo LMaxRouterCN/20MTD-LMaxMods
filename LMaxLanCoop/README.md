@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.7.1，联机协议 v10）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.0，联机协议 v11）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -13,7 +13,7 @@
 3. 点“多人游戏”（再点一次可取消，点任意单人模式也会取消），再点原版“开始游戏”进入多人模式选择页；选模式 → 开始 → 选地图 → 开始，进入 **多人游戏大厅**。房主的大厅会自动创建并出现在其他玩家的房间列表里；其他人也要先进到自己的大厅，右侧“局域网中的房间”就会列出该房间，**双击房间**即可加入。
 4. 大厅布局：
    - 左上大标题“多人游戏大厅”，右上绿色 `IP:端口` 为当前大厅地址。
-   - 左侧顶部只读显示“模式 / 地图”；下方是玩家列表：`[主]` 标记房主，依次是玩家名、改名按钮（只有自己那行有）、头像、人物、武器、准备框。
+   - 左侧顶部只读显示“模式 / 地图”；下方是玩家列表：`[主]` 标记房主，依次是玩家名、改名按钮（只有自己那行有）、头像、人物、武器、准备框。0.8.0 起人机行显示 `[人机] 人机N`，房主视角在人机行准备框左侧有“移除”按钮；房主大厅在玩家列表末尾多一个“添加人机”按钮（最多 `Bot.MaxCount` 个，默认 3）。
    - 准备框默认已准备（√），点击可取消/恢复。改名按钮打开“修改玩家名”弹窗，输入后点“确定”。
    - 右侧“局域网中的房间”列出扫描到的房间：房主名、头像、人物·武器、模式、地图、人数，双击加入。
    - 右下“开始游戏”只给房主：至少 2 人且全员准备后按钮变亮可点；左下“返回”回到地图选择页。
@@ -84,6 +84,15 @@
     - **对象池生命周期**：木偶回收时停用视觉根节点（`activeSelf=false`）并重置动画状态记忆，复用时重新启用；原版 `AIController.GetClosestAIPos` 只检查 `activeSelf`，停用后不会锁定池中旧位置；`AIController.FixedUpdate`、`EnemyFinder` 与血条模组按 `activeInHierarchy` 自然过滤。
     - **消除模组特判**：`SimpleHealthBars` 1.4.1 删除 1.4.0 的联机反射读取，继续只读原版 `AIController.aiComponents`，不感知任何其它模组；房客端血条自然显示影子敌人。
     - **实测**：全 15 模组双开，房客探针 `shadowAI=True registered=True enabled=True activeInHierarchy=True hasHealthOnAI=True move=True maxSpeed=0 specialRangeSqr=-1 specialTimer=0`；`SimpleHealthBars` 缓存 `activePuppets=44 puppetCaches=44 withHealth=44 withSr=44 ownerOnPuppet=44`；`aiList total=83 activeSelfTrue=44 activeInHierarchy=44 inactiveButActiveSelf=0`；冻结本地通知、燃烧/诅咒镜像与击退镜像回归全部通过，双端无异常日志。
+
+18. 0.8.0 扩展（协议 v11：大厅人机 + 共享走位智能）：
+    - **大厅添加/移除人机**：`CoopLobbyUi` 在房主大厅左侧玩家列表末尾追加“添加人机”按钮（人机行左侧“移除”）；`CoopSession.AddBotToLobby()` 以 `IsBot=true, EndPoint=null` 的成员身份加入大厅（房间人数、准备状态、开始条件、房间广告与结算回大厅均把其视为在线成员）。人机默认继承房主大厅选择的角色与枪，名字取未占用的最小 `人机N`，`PlayerId` 使用高位标记 `0x80000000` 避开真人 ID；跨结算回大厅保留且始终已准备，不抢经验球。
+    - **协议 v11**：仅在大厅状态成员条目追加 `IsBot` 字节；`LobbyPlayerView.IsBot` 让房客大厅也能显示 `[人机] 人机N`。战斗玩家快照、弹体快照、名牌/倒地救援条/出屏头像标记复用既有的“非房主成员”路径，因此房客能自然看到人机并与其协作，无需新增战斗消息。
+    - **人机战斗驱动**：主机战斗世界就绪时 `SpawnHostBotsForBattle` 为每个 `IsBot` 创建 `CoopProxyAvatar` 与 `HostBotController`，每帧 `UpdateHostBots` 采集统一世界（敌人/被动障碍/危险区/弹幕）后调用 `Shared/BotSteeringCore.cs` 求解走位，并按 `GunData` 的弹匣/换弹/散射/多重弹规则调用 `ProjectileFactory.SpawnProjectile` 生成主机权威弹体；开火通过代理体 `TriggerShoot`/`NetFiringUntil` 驱动枪械表现。
+    - **走位智能（与 LMaxAutoGame 1.2.0 共用求解器）**：理想射程带滞回（能打到的前提下远离敌人）、朝敌人稀疏方向移动、绕最近敌人切向绕行、树木/被动障碍径向推开 + 切向绕开、敌方弹幕弹道闪避、`HarmfulToPlayer`/`Harmful`/`EnemyAreaProjectile` 落点等爆炸范围预警规避、安全时回缰绳；人机对倒地队友附近敌人数量/其他救援者做风险评估。
+    - **救援与防送死**：人机搜到最近倒地队友（含房主与其他真人/人机）后主动前往；高血量（`RescueCommitHp` 默认 2）、附近怪少（`<= RescueRiskEnemyCount` 默认 3）、有其他存活友军接应或已开始施救时坚决靠近并站定；只有 1 血且被多怪围且无人接应时转入 cautious 模式，以倒地队友为锚点在 `CautiousLeashRadius`（默认 5.5）内周旋清怪，等风险下降再救。
+    - **配置 `[Bot]` 节（自播种、全部可在配置文件中改）**：`MaxCount`、`MaxHp`、`MaxShp`、`MoveSpeed`、`PreferredRange`、`FireRange`、`RangeHysteresis`、`StandoffStrength`、`ApproachStrength`、`EnemyAvoidPadding`、`EnemyAvoidStrength`、`EnemyPredictionTime`、`OrbitDistance`、`OrbitStrength`、`EnemyDensityRadius`、`EnemyDensityStrength`、`ProjectileAvoidRadius`、`ProjectileClearance`、`ProjectileAvoidStrength`、`ObstacleClearance`、`ObstacleAvoidPadding`、`ObstacleAvoidStrength`、`HazardClearance`、`HazardAvoidStrength`、`HazardScanInterval`、`LeashReturnRange`、`LeashStrength`、`RescueAttractStrength`、`RescueHoldRadius`、`RescueRiskRadius`、`RescueRiskEnemyCount`、`RescueSearchRadius`、`RescueCommitHp`、`CautiousLeashRadius`、`FollowLeashRadius`、`RescueEnemyAvoidScale`、`RescueEnemyHardPadding`、`TurnSharpness`、`StopDeceleration`、`DamageMultiplier`、`VerboseLog`。
+    - **实测（0.8.0 双开）**：房主点击真实“添加人机”按钮后房间人数 2→3、房客大厅出现 `[人机] 人机1` 且无添加/移除按钮；进入战斗后人机从出生点持续移动并开火（`shots` 随时间增长），房客场景出现 `NetProxy_人机1` 并同步移动；强制房主倒地后人机在约 3 秒内完成救援（`主机玩家被队友救起`），随后继续战斗，双端无异常。
 
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 

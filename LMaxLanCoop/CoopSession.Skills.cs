@@ -924,7 +924,7 @@ namespace LMaxLanCoop
                 {
                     LobbyMember m = _members[i];
                     if (m == null || m.IsHost) continue;
-                    if (!m.InBattleConnected || m.EndPoint == null || m.LifeState == CoopLifeState.Offline) continue;
+                    if (!m.InBattleConnected || (!m.IsBot && m.EndPoint == null) || m.LifeState == CoopLifeState.Offline) continue;
                     if (m.Avatar == null) continue;
                     list.Add(new TeammateMarkerInfo
                     {

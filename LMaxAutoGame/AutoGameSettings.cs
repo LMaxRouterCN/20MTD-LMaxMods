@@ -29,6 +29,21 @@ namespace LMaxAutoGame
         public static float OrbitDistance = 4.2f;               // 最近敌人进入该体表距离内时叠加切向绕行
         public static float OrbitStrength = 0.65f;              // 切向绕行权重
         public static int OrbitDirection = 1;                   // 绕行方向：1=逆时针，-1=顺时针
+        // 1.2.0：理想射程带与敌人稀疏方向（在“打得到”的前提下主动维持距离）
+        public static float PreferredRange = 4.2f;              // 理想体表距离：比这更近就往后退，比这更远就往敌人方向靠
+        public static float RangeHysteresis = 0.9f;             // 射程带惰性区间，避免在边界来回抖动
+        public static float StandoffStrength = 1.4f;            // 最近敌人体表距离小于理想射程时的后撤权重
+        public static float ApproachStrength = 0.9f;            // 最近敌人体表距离大于理想射程+惰性区间时的接近权重
+        public static float EnemyDensityRadius = 7f;            // 敌人稀疏方向统计半径
+        public static float EnemyDensityStrength = 1.1f;        // 朝敌人稀少方向移动的权重
+        public static float FireRange = 8.5f;                   // 开火距离：最近敌人体表距离在此范围内才射击（更远时只接近不空放）
+        // 1.2.0：树木/静态障碍与爆炸预警规避
+        public static float ObstacleClearance = 0.25f;          // 障碍物实体外额外保留的最小间距
+        public static float ObstacleAvoidPadding = 1.4f;        // 进入障碍物外该距离带内开始径向推开并切向绕行
+        public static float ObstacleAvoidStrength = 3.5f;       // 障碍物规避权重
+        public static float HazardClearance = 0.35f;            // 爆炸/范围伤害危险区外额外保留的安全边距
+        public static float HazardAvoidStrength = 4.0f;         // 爆炸/范围伤害预警规避权重
+        public static float HazardScanInterval = 0.06f;         // 扫描静态危险区（Harmful/落点预警）的最短间隔秒数
         public static float ProjectileAvoidRadius = 4.5f;       // 敌方弹幕检测半径
         public static float ProjectileClearance = 1.0f;         // 弹道到玩家的安全横向距离
         public static float ProjectileAvoidStrength = 3.0f;     // 闪避敌方弹幕的权重
@@ -96,6 +111,33 @@ namespace LMaxAutoGame
                 "绕最近敌人移动的切向权重。").Value, 0f, 10f);
             OrbitDirection = config.Bind("Movement", "OrbitDirection", 1,
                 "绕行方向：1=逆时针，-1=顺时针。").Value >= 0 ? 1 : -1;
+            // 1.2.0：理想射程带 / 稀疏区 / 障碍与爆炸规避
+            PreferredRange = Clamp(config.Bind("Movement", "PreferredRange", 4.2f,
+                "理想交战距离（敌人体表到玩家的距离）：更近后撤、更远接近；同时受 FireRange 约束。").Value, 0.5f, 30f);
+            RangeHysteresis = Clamp(config.Bind("Movement", "RangeHysteresis", 0.9f,
+                "理想射程带上下惰性区间，避免在边界来回抖动。").Value, 0f, 10f);
+            StandoffStrength = Clamp(config.Bind("Movement", "StandoffStrength", 1.4f,
+                "敌人比理想射程更近时的后撤权重。").Value, 0f, 20f);
+            ApproachStrength = Clamp(config.Bind("Movement", "ApproachStrength", 0.9f,
+                "敌人比理想射程+惰性区间更远时的接近权重。").Value, 0f, 20f);
+            EnemyDensityRadius = Clamp(config.Bind("Movement", "EnemyDensityRadius", 7f,
+                "统计周围敌人密度的半径（世界单位），移动时避开敌人稠密的一侧。").Value, 0.5f, 30f);
+            EnemyDensityStrength = Clamp(config.Bind("Movement", "EnemyDensityStrength", 1.1f,
+                "朝敌人稀少方向移动的权重。").Value, 0f, 20f);
+            FireRange = Clamp(config.Bind("Combat", "FireRange", 8.5f,
+                "最近敌人体表距离不超过该值时才射击；超过时只接近不空放。").Value, 0.5f, 50f);
+            ObstacleClearance = Clamp(config.Bind("Movement", "ObstacleClearance", 0.25f,
+                "树木/静态障碍物实体外额外保留的最小间距（世界单位）。").Value, 0f, 10f);
+            ObstacleAvoidPadding = Clamp(config.Bind("Movement", "ObstacleAvoidPadding", 1.4f,
+                "进入障碍物外该距离带内开始径向推开并切向绕行（世界单位）。").Value, 0f, 10f);
+            ObstacleAvoidStrength = Clamp(config.Bind("Movement", "ObstacleAvoidStrength", 3.5f,
+                "树木/障碍物规避权重。").Value, 0f, 20f);
+            HazardClearance = Clamp(config.Bind("Movement", "HazardClearance", 0.35f,
+                "爆炸/范围伤害危险区外额外保留的安全边距（世界单位）。").Value, 0f, 10f);
+            HazardAvoidStrength = Clamp(config.Bind("Movement", "HazardAvoidStrength", 4.0f,
+                "爆炸/范围伤害危险区规避权重。").Value, 0f, 20f);
+            HazardScanInterval = Clamp(config.Bind("Movement", "HazardScanInterval", 0.06f,
+                "扫描场上静态危险区（Harmful、HarmfulToPlayer 标签、敌人范围落点预警）的最短间隔秒数。").Value, 0.02f, 1f);
             ProjectileAvoidRadius = Clamp(config.Bind("Movement", "ProjectileAvoidRadius", 4.5f,
                 "检测敌方弹幕的半径（世界单位）。").Value, 0.5f, 20f);
             ProjectileClearance = Clamp(config.Bind("Movement", "ProjectileClearance", 1.0f,

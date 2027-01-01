@@ -14,7 +14,7 @@ namespace LMaxAutoGame
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.autogame";
         public const string PluginName = "LMax的自动游戏模组";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.2.0";
 
         internal static AutoGamePlugin Instance;
         internal static ManualLogSource Log;
