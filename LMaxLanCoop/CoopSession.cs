@@ -23,8 +23,8 @@ namespace LMaxLanCoop
     /// </summary>
     internal sealed partial class CoopSession : MonoBehaviour
     {
-        // 0.8.0（协议 v11）：大厅成员条目追加 IsBot 标志；0.7.0（协议 v10）ShadowStatus 扩展燃烧/诅咒意图
-        public const int ProtocolVersion = 11;
+        // 0.8.5（协议 v12）：BattleJoin/Input 追加房客真实拾取范围半径（float），主机不再使用固定拾取半径
+        public const int ProtocolVersion = 12;
 
         public static CoopSession Instance;
 
@@ -2267,6 +2267,8 @@ namespace LMaxLanCoop
                 w.Write(ph != null ? ph.shp : 0);
                 w.Write((byte)(_localDowned ? 1 : 0));
                 w.Write(xp != null ? xp.level : 1);
+                // 0.8.5（协议 v12）：附带本机玩家当前真实拾取范围世界半径（含拾取范围升级/Buff 缩放）
+                w.Write(Mathf.Max(0f, GetLocalPlayerPickupRadius(p)));
                 _peer.SendReliable(MsgType.BattleJoin, ms.ToArray());
             }
             _pendingBattleJoin = false;

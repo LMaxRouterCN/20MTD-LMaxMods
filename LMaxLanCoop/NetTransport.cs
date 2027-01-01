@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace LMaxLanCoop
 {
     /// <summary>
-    /// 联机协议的消息类型（0.7.0 / 协议 v10；v10 扩展 ShadowStatus 支持燃烧/诅咒状态意图，并在快照 motionFlags 追加燃烧/诅咒镜像位；0.6.0 为协议 v9）。
+    /// 联机协议的消息类型（0.8.5 / 协议 v12；v12 在 BattleJoin 与 Input 包尾追加房客真实拾取范围半径 float；0.7.0 为协议 v10）。
     /// 相比 0.3.0：支持大厅、多远端、独立属性、拾取归属、倒地救援与断线重连。
     /// </summary>
     public enum MsgType : byte

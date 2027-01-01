@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.4，联机协议 v11）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.5，联机协议 v12）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -118,6 +118,12 @@
     - **单人路径结论**：补丁仍全局注册（Harmony 注册本身无法按局切换），但单人每次进入只做一两个静态 bool 判断后立即返回原版；联机会话、代理、刷怪区、HUD、世界角色场景回调在单人都不生效；`AIComponent.OnDestroy` 守卫保留（避免原版切场景 NRE）。标题页第 1 页的多人入口与分区外观仍是刻意保留的 UI 改造，若需要“单人完全看不出变化”需要另行调整入口形态。
     - **实测（0.8.4）**：纯单人启动停留在标题页 9 秒，日志中 `captured gun bullet catalog` 出现 0 次，仅加载 `0.8.4` 与 `harmony patches applied`，无异常；双开自动测试（Host/Client 各带 `--lmaxmp-auto`）两端各抓取 1 次（`captured gun bullet catalog size=31`），顺利建房/进大厅/开始战斗，客户端 `puppets` 36→55、`spawned=72 matched=72`，两端无 `Exception/ERROR` 日志。
 
+23. 0.8.5 修复（协议 v12：联机拾取范围跟随玩家真实 `PickupRange`）：
+    - **根因**：主机 `UpdateHostPickups` 以前用固定半径 `Gameplay.PickupRadius`（默认 1.3）判断玩家位置与拾取物中心的距离；原版玩家子对象 `PickupRange`（Tag=`Pickupper`）的 `CircleCollider2D` 基础半径其实是 **2.0**，并由 `StatModTransformScale` 监听 `StatsHolder[StatType.PickupRange]` 随升级/Buff/符石缩放；原版触发条件还是玩家 `Pickupper` 与拾取物自身碰撞体（经验球半径约 0.139）重叠。因此联机拾取范围比原版基础值小了约 35%，且升级「拾取范围」完全无效。
+    - **修复**：新增 `CoopPickupRange.cs` 统一解析真实碰撞体——缓存本机玩家的 `Pickupper` 碰撞体引用，实时读取 `CircleCollider2D.radius × 世界缩放`（自动跟随所有修改 `StatType.PickupRange` 的升级/Buff/符石），同时读取每个拾取物自身触发器碰撞体的世界半径；主机判定改为“玩家真实半径 + 拾取物碰撞半径”，不再按枪名/升级名特判，也不再需要每帧重新查找组件。
+    - **协议 v12**：`BattleJoin` 与 `Input` 包尾部各追加一个 `float`（房客当前真实拾取范围世界半径）；主机存入 `LobbyMember.PickupRadius`，战斗每帧用各玩家自己的半径判定，谁在各自可达范围内且离拾取物最近就归谁；人机没有属性升级，使用原版基础半径；只有无法读取碰撞体时 `Gameplay.PickupRadius` 才作为兜底（默认值同步改为 2.0）。
+    - **实测（0.8.5 双开）**：主机 `hostRadius=2.000`、房客上报 `2.000`；在房客代理 2.05 距离生成经验球被房客拾取（旧 1.3 半径够不到，验证了叠加拾取物 0.139 碰撞半径），2.30 距离不被拾取；房客侧把 `PickupRange.localScale` 放大到 1.5 模拟升级后，主机侧 `PickupRadius` 实时变为 `3.000`；双端无异常，临时探针已移除。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -133,7 +139,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 - **延迟优化（0.4.2 / 协议 v5）**：①客户端开火时，除原版本地的 Attack 动画、枪口闪光和枪声外，立即生成一条纯视觉预测弹道（幽灵弹）；开火请求携带 `(发起玩家 pid, shotId)`，主机权威弹体随快照回传同一组标识，本机快照按此接管预测木偶并平滑纠正，不会出现“幽灵弹 + 权威弹”双影，也不会误接管其他房客的弹体（其他玩家的弹体只按普通快照木偶显示）；主机未回匹配弹体时预测弹道在 `LocalFirePredictionTimeoutMs` 后回收。②怪物和弹体在快照间按主机速度外推显示位置，减少 15Hz 快照插值带来的画面延迟；伤害、命中与击杀判定始终只在主机执行，客户端预测不参与任何碰撞/伤害计算。
 - **特效同步（0.4.1）**：`ObjectPooler.GetPooledObject` 后置补丁观察新激活的池对象，筛掉怪物/弹体/拾取物等玩法对象后，把位置、缩放、旋转、TMP 文本（伤害数字/闪避）、翻转与存活时间打包为 `FxEvent` 发给其他玩家；接收端用纯视觉克隆池回放（剥离碰撞、物理、音频和业务脚本，只保留渲染/粒子/`SpriteFX`/`WorldTextPopup`）。主机广播给所有房客，房客本地触发的特效也上报主机回放并转发给其他房客。
 - **伤害与倒地救援**：主机给客户端代理做受击判定（无敌帧、护盾优先、复制原版标签与 `AIComponent.damageToPlayer` 规则）；代理掉血通过快照写回客户端本地 `PlayerHealth`。血量归零转倒地，队友站到尸体上按 `ReviveSeconds` 充满救援条后复活为 1 血、掉 `DropLevelsOnRevive` 级并清空升级（`CoopUpgradeReset`）。
-- **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。0.4.3 起拾取物被认领后先在本地平滑飞向拾取者，到达后才发奖励并隐藏，保留原版吸附动画。
+- **拾取物归属**：主机统一扫描场上原版 `XPPickup` / `HPPickup` / `SHPPickup`，按“存活玩家中谁离得最近”结算给唯一一人，再对房客发 `PickupAward` 可靠消息，保证一份掉落只有一个人吃到。0.4.3 起拾取物被认领后先在本地平滑飞向拾取者，到达后才发奖励并隐藏，保留原版吸附动画。0.8.5（协议 v12）起判定距离改为每个玩家自己真实的 `PickupRange` 碰撞体世界半径（`BattleJoin`/`Input` 上报，随升级/Buff/符石实时更新）加拾取物自身碰撞半径，不再使用固定半径。
 - **技能桥与影子受击体（0.4.3 / 协议 v6，0.4.5 / v7，0.5.0 / v8，0.6.0 / v9，0.7.0 / v10）**：新增可靠消息 `Knockback(23)`、`SkillField(24)`、`SkillHit(25)`、`FxStop(26)`、`ShadowDamage(27)`、`ShadowStatus(28)`、`ShadowKnockback(29)`、`EnemyDeath(30)`。0.5.0 起房客敌方木偶保留模板 `Health` + 受击碰撞体（影子受击体）：本地模组武器/爆炸/技能走 `Health.TakeDamage` / `HPChange` / `AutoKill` 时统一拦截，按原版公式（含房客自身词条/Buff）算好数值后合并经 `ShadowDamage` 可靠发给主机，主机按原版语义在真实敌人 `Health` 上精确结算（不按枪名/技能名特判）；0.6.0 起快照追加敌人 `HP/maxHP/最近伤害类型/冻结标记`，房客影子 `Health` 镜像主机权威血量并补发受伤/治疗/死亡事件，`FreezeSystem.Freeze` 与影子木偶 `MoveComponent2D.vector` 写入分别转为 `ShadowStatus`/`ShadowKnockback` 意图由主机权威施加；0.7.0 起 `ShadowStatus` 扩展燃烧/诅咒状态镜像、快照 `motionFlags` bit2/bit3 回传主机侧燃烧/诅咒状态、冻结前缀恢复本地 `InflictFreezeEvent`；`SkillField` 只继续上报 `Vacuum` 吸引场（伤害场已由影子通道统一接管），房客本地生成的技能 `Projectile` 与召唤物走 `ProjectileFactory` 的弹体按主机的弹体池生成并同步（登记转发时立即关闭本地碰撞体防双计），`WeaponSummon` 召唤武器（魔剑、乌鸦等）由房客检测贴近木偶后上报 `SkillHit`，主机按 netId/位置找真实敌人结算伤害与击退。
 - **每人独立成长**：每个房客的等级、经验、血量、武器、人物由自己的客户端维护，主机只同步对应代理体的血量/位置与拾取结果；0.4.7 起选升级/ESC 只锁本地玩家、不暂停世界，待选升级暂存在本地队列（提示“选择n个升级(F)”，按 F/ESC 打开原版界面一次选一个），20 级枪械进化同样暂存并延后选择。
 - **各自镜头**：0.4.0 起已停用 `CoopSharedCamera` 共享动态镜头，每个玩家各自跟随自己的本地角色视角；`CoopSharedCamera.cs` 仅保留历史实现。
@@ -173,7 +179,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `Latency` | `LocalFirePredictionTimeoutMs` | 500 | 预测弹道等待主机权威弹体接管的最长毫秒数（100～2000，超时回收） |
 | `Gameplay` | `ReviveSeconds` | 3 | 队友站尸体上充满救援条所需秒数（0.5～30） |
 | `Gameplay` | `ReviveRadius` | 1.4 | 救援判定的最大距离（0.3～10） |
-| `Gameplay` | `PickupRadius` | 1.3 | 主机结算拾取物归属的拾取半径（0.3～10） |
+| `Gameplay` | `PickupRadius` | 2.0 | 无法读取玩家真实 `PickupRange` 碰撞体时的兜底拾取半径（0.3～10；正常对局按每个玩家自己的真实拾取范围判定） |
 | `Gameplay` | `PickupScanInterval` | 0.25 | 主机扫描场上拾取物的间隔秒数（0.05～2） |
 | `Gameplay` | `PickupFlyDuration` | 0.3 | 拾取物被认领后飞向拾取者的动画时长（秒，0.05～1） |
 | `Gameplay` | `DropLevelsOnRevive` | 5 | 被救起时掉落的等级数（0～99） |
@@ -194,7 +200,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.4）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot`（0.8.4 起标题页不再常驻扫描全枪目录，改由 `CoopSession` 在多人流程入口抓取/会话结束释放） |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.5）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot`（0.8.4 起标题页不再常驻扫描全枪目录，改由 `CoopSession` 在多人流程入口抓取/会话结束释放） |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -212,7 +218,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopEdgeMarkersUi.cs` | 0.4.3 队友出屏边缘标记：ScreenSpaceOverlay Canvas + 运行时圆盘 Sprite 的圆形裁剪头像 + 名字 |
 | `CoopDownedVisual.cs` | 0.4.3 本地玩家倒地视觉：身体/枪械染灰，递归压制守护/护盾/被动特效渲染器，复活/起身原样恢复 |
 | `CoopLocalKnockback.cs` | 0.4.3 房客本地被怪物击退的衰减冲量位移组件 |
-| `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等） |
+| `CoopModels.cs` | 协议数据模型（成员视图、快照、拾取物、存档记录等；0.8.5 起成员含房客上报的真实 `PickupRadius` 与 `PendingPickupRadius`） |
+| `CoopPickupRange.cs` | 0.8.5（协议 v12）原版拾取范围解析：缓存玩家 `Pickupper` 碰撞体引用，读取其真实世界半径/基础半径，并读取拾取物自身碰撞体世界半径 |
 | `CoopUpgradeReset.cs` | 复活掉级与清空升级的实现（移除已选词条并恢复等级/经验） |
 | `CoopProxyAvatar.cs` | 主机侧客户端代理头像：本地实拍精灵克隆、`GunRoot` 随瞄准旋转、碰撞体/刚体与受击盒 |
 | `CoopVisuals.cs` | 精灵蓝图（只拷贝 SpriteRenderer 数据）、木偶池 `PuppetPool`（0.4.4 起为敌方木偶补 `Enemy` 层触发器 `CircleCollider2D` 供本地技能查询；0.5.0 起敌人克隆保留模板 `Health` + 受击碰撞体作影子受击体，成功时不再附加旧近似圆；0.6.0 起保留停用的 `MoveComponent2D` 供击退拦截，并缓存影子 Health 与镜像 HP/冻结/死亡标记）、带速度外推、纠正衰减与 `TrailRenderer` 宽度同步的 `NetPuppet`；0.4.5 起克隆体隐藏 `FogReveal*` 子物体并在 `LateUpdate` 二次清拖尾；0.4.6 起用 `IsActiveBelowRoot` 排除 root 以下默认禁用的子渲染器，并修复根节点自带渲染器的模板克隆被误判为空而退回蓝图 |
@@ -220,7 +227,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopPatches.cs` | Harmony 补丁与暂停闸门（开火拦截、跳过客户端本地刷怪/计时、死亡/通关广播、拾取与救援钩子、暂停同步、0.4.7 升级与 ESC 接管、菜单期间拦截本地开火、0.5.0 影子 `Health.TakeDamage/HPChange/AutoKill` 拦截、0.6.0 主机受击/死亡跟踪与 `FreezeSystem`/`MoveComponent2D.set_vector` 影子状态补丁、0.7.0 `BurnSystem`/`CurseSystem` 状态上报与 `IsBurning`/`IsCursed` 镜像合并补丁等） |
 | `CoopSharedCamera.cs` | 多人共享动态镜头 |
 | `CoopTargetFeed.cs` | 面向其他模组的只读目标桥 `CoopTargetFeed`，供 `LMaxAutoGame` 可选反射接入 |
-| `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧、多远端；协议 v10 消息枚举含 `ShadowDamage(27)`、`ShadowStatus(28)`、`ShadowKnockback(29)`、`EnemyDeath(30)` |
+| `NetTransport.cs` | `UdpPeer` 传输层：非阻塞单线程 poll；可靠消息（递增 ID + ack/重发 + 按序交付去重）、快消息（输入）、分片快照组装最新完整帧、多远端；协议 v12 消息枚举含 `ShadowDamage(27)`、`ShadowStatus(28)`、`ShadowKnockback(29)`、`EnemyDeath(30)` |
 | `tools/hidden_desktop_launch.py` | Windows 隐藏桌面启动器：用于在独立不可见桌面上自动双开测试，不占用当前桌面 |
 
 ## 构建与安装

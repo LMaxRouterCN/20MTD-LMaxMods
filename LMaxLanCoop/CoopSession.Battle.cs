@@ -79,12 +79,17 @@ namespace LMaxLanCoop
             public LobbyMember FlightMember;
             public byte AwardKind;
             public float AwardAmount;
+            // 0.8.5：拾取物自身触发器碰撞体的世界半径（原版判定是玩家 Pickupper 与拾取物碰撞体重叠）
+            public float ColliderRadius;
         }
         private readonly Dictionary<int, HostPickupEntry> _hostPickups = new Dictionary<int, HostPickupEntry>();
         private readonly List<HostPickupEntry> _hostPickupList = new List<HostPickupEntry>();
         private float _nextPickupScanAt;
         private readonly HashSet<int> _pendingPickups = new HashSet<int>();
         private readonly HashSet<int> _pickupSeenIds = new HashSet<int>();
+        // 0.8.5：本机玩家 PickupRange 碰撞体引用缓存（缩放随升级变化，每次直接读实时世界半径；避免反复 GetComponentsInChildren 分配）
+        private Collider2D _localPickupCollider;
+        private PlayerController _localPickupColliderOwner;
 
         // 反射工具
         private static readonly FieldInfo PlayerXpField = typeof(PlayerXP).GetField("xp", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -117,6 +122,8 @@ namespace LMaxLanCoop
             _snapshotPlayers.Clear();
             _parsedSnapshotPlayers.Clear();
             _localBaseline = null;
+            _localPickupCollider = null;
+            _localPickupColliderOwner = null;
             _localPlayer = null;
         }
 
@@ -233,6 +240,8 @@ namespace LMaxLanCoop
                 m.LocalPaused = false;
                 m.HasSavedRecord = false;
                 m.PendingBattleJoin = false;
+                // 0.8.5：新一局先清空上一局同步的真实拾取范围，等客户端 BattleJoin/Input 重新上报
+                m.PickupRadius = 0f;
                 // InBattleConnected 保持 false，等客户端 BattleJoin 后建立代理体
                 m.InBattleConnected = false;
             }
@@ -678,6 +687,8 @@ namespace LMaxLanCoop
                     entry.Kind = ClassifyPickup(pk);
                     if (entry.Kind > 2) continue; // 只接管原版 XP/HP/SHP 拾取物
                     entry.NetId = GetNetId(pk.gameObject, _pickupNetIds);
+                    // 0.8.5：记录拾取物自身碰撞半径，和玩家实际拾取范围相加
+                    entry.ColliderRadius = CoopPickupRange.PickupColliderRadius(pk);
                     _hostPickups[id] = entry;
                 }
                 _pickupSeenIds.Add(id);
@@ -715,8 +726,14 @@ namespace LMaxLanCoop
                 RefreshHostPickupList();
             }
             if (_hostPickupList.Count == 0) return;
-            float radius = Mathf.Max(0.3f, LanCoopPlugin.PickupRadius);
-            float radiusSqr = radius * radius;
+            // 0.8.5：不再使用固定半径；优先读取本机玩家真实 PickupRange 碰撞体的世界半径（含升级/Buff 缩放），
+            // 只有碰撞体缺失时才退回配置兜底值。人机没有属性升级，用原版基础半径。
+            float fallbackRadius = Mathf.Max(0.3f, LanCoopPlugin.PickupRadius);
+            PlayerController localPickupOwner = _localPlayer;
+            float hostRadius = GetLocalPlayerPickupRadius(localPickupOwner);
+            if (hostRadius <= 0.001f) hostRadius = fallbackRadius;
+            float botBaseRadius = CoopPickupRange.BaseRadius(GetCachedPickupCollider(localPickupOwner));
+            if (botBaseRadius <= 0.001f) botBaseRadius = fallbackRadius;
 
             for (int i = _hostPickupList.Count - 1; i >= 0; i--)
             {
@@ -767,14 +784,17 @@ namespace LMaxLanCoop
                 }
 
                 Vector3 ppos = entry.Pickup.transform.position;
-                float bestSqr = radiusSqr;
+                // 原版触发条件：玩家 Pickupper 碰撞体与拾取物碰撞体重叠，所以判定距离 = 玩家半径 + 拾取物半径
+                float pickupColliderRadius = entry.ColliderRadius > 0f ? entry.ColliderRadius : 0f;
+                float bestSqr = float.MaxValue;
                 int bestKind = -1; // 0 host, 1 member
                 LobbyMember bestMember = null;
 
                 if (HostPlayerAlive() && _localPlayer != null)
                 {
                     float d = (_localPlayer.transform.position - ppos).sqrMagnitude;
-                    if (d <= bestSqr) { bestSqr = d; bestKind = 0; bestMember = null; }
+                    float reach = hostRadius + pickupColliderRadius;
+                    if (d <= reach * reach && d <= bestSqr) { bestSqr = d; bestKind = 0; bestMember = null; }
                 }
                 for (int mi = 0; mi < _members.Count; mi++)
                 {
@@ -783,8 +803,12 @@ namespace LMaxLanCoop
                     // 人机没有经验/升级系统，不去抢经验球，只允许拾取回血/护盾
                     if (m.IsBot && entry.Kind == 0) continue;
                     if (m.Avatar == null) continue;
+                    // 房客使用其随 Input/BattleJoin 上报的真实世界半径（含升级缩放）；尚未上报时退回兜底半径
+                    float memberRadius = m.IsBot ? botBaseRadius
+                        : (m.PickupRadius > 0.001f ? m.PickupRadius : fallbackRadius);
+                    float reach = memberRadius + pickupColliderRadius;
                     float d = (m.Avatar.transform.position - ppos).sqrMagnitude;
-                    if (d < bestSqr) { bestSqr = d; bestKind = 1; bestMember = m; }
+                    if (d <= reach * reach && d < bestSqr) { bestSqr = d; bestKind = 1; bestMember = m; }
                 }
                 if (bestKind < 0) continue;
 
@@ -810,6 +834,29 @@ namespace LMaxLanCoop
                     if (cols[ci] != null) cols[ci].enabled = false;
                 }
             }
+        }
+
+        /// <summary>0.8.5：取本机玩家的 PickupRange 碰撞体引用（同一玩家只查一次，升级只改缩放不影响引用）。</summary>
+        private Collider2D GetCachedPickupCollider(PlayerController p)
+        {
+            if (p == null)
+            {
+                _localPickupCollider = null;
+                _localPickupColliderOwner = null;
+                return null;
+            }
+            if (_localPickupColliderOwner != p || _localPickupCollider == null)
+            {
+                _localPickupColliderOwner = p;
+                _localPickupCollider = CoopPickupRange.FindPickupper(p);
+            }
+            return _localPickupCollider;
+        }
+
+        /// <summary>0.8.5：本机玩家当前真实拾取范围世界半径（随升级/Buff 缩放实时变化）；缺失返回 0。</summary>
+        private float GetLocalPlayerPickupRadius(PlayerController p)
+        {
+            return CoopPickupRange.WorldRadius(GetCachedPickupCollider(p));
         }
 
         private void AwardPickupToHost(byte kind, float amount)
@@ -1184,6 +1231,12 @@ namespace LMaxLanCoop
                 Vector2 aim = ReadVec(r);
                 int maxHp = r.ReadInt32();
                 int maxShp = r.ReadInt32();
+                // 0.8.5（协议 v12）：读取房客上报的真实拾取范围世界半径（旧长度缺省为 0，走兜底）
+                if (ms.Position < ms.Length)
+                {
+                    float reportedPickupRadius = r.ReadSingle();
+                    if (reportedPickupRadius > 0.001f) m.PickupRadius = Mathf.Clamp(reportedPickupRadius, 0.3f, 20f);
+                }
                 Vector3 pos = new Vector3(x, y, 0f);
                 if (m.LifeState == CoopLifeState.Alive)
                 {
@@ -1217,6 +1270,9 @@ namespace LMaxLanCoop
                 int hp = r.ReadInt32(), maxHp = r.ReadInt32(), maxShp = r.ReadInt32(), shp = r.ReadInt32();
                 bool downed = r.ReadByte() != 0;
                 int level = r.ReadInt32();
+                // 0.8.5（协议 v12）：读取房客进战时的真实拾取范围世界半径
+                float reportedPickupRadius = r.ReadSingle();
+                m.PendingPickupRadius = reportedPickupRadius > 0.001f ? Mathf.Clamp(reportedPickupRadius, 0.3f, 20f) : 0f;
 
                 m.PendingPos = new Vector3(x, y, 0f);
                 m.PendingFacing = facing;
@@ -1301,6 +1357,8 @@ namespace LMaxLanCoop
                 m.ReviveProgress = 0f;
                 LanCoopPlugin.Log?.LogInfo("[LMaxLanCoop] 新成员加入战斗: " + m.Name + " hp=" + m.Hp + "/" + m.MaxHp + " pos=" + m.Pos.ToString("F1"));
             }
+            // 0.8.5：用 BattleJoin 携带的真实拾取范围初始化房客半径（重连恢复也刷新）
+            if (m.PendingPickupRadius > 0.001f) m.PickupRadius = m.PendingPickupRadius;
 
             if (m.Avatar != null)
             {
@@ -1506,6 +1564,8 @@ namespace LMaxLanCoop
                 WriteVec(w, GetLocalAimDir());
                 w.Write(p.playerHealth.maxHP);
                 w.Write(p.playerHealth.maxSHP);
+                // 0.8.5（协议 v12）：持续同步本机玩家当前真实拾取范围半径，升级/符石改变缩放后主机立即跟随
+                w.Write(Mathf.Max(0f, GetLocalPlayerPickupRadius(p)));
                 SendToHostFast(MsgType.Input, ms.ToArray());
             }
         }

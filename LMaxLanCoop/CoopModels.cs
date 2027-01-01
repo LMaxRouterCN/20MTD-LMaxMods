@@ -43,6 +43,8 @@ namespace LMaxLanCoop
         public float Facing = 1f;
         public Vector2 Aim = Vector2.right;
         public float ReviveProgress;
+        // 0.8.5（协议 v12）：房客上报的真实拾取范围世界半径（0=未上报，主机使用兜底半径）
+        public float PickupRadius;
         public CoopProxyAvatar Avatar;
         public bool LocalPaused;
         // 客户端最近一次开火请求的时间（0.4.0：用于远端武器开火特效同步，不需要精确弹道）
@@ -62,6 +64,8 @@ namespace LMaxLanCoop
         public Vector2 PendingAim = Vector2.right;
         public int PendingHp = 3, PendingMaxHp = 3, PendingShp = 0, PendingMaxShp = 3;
         public int PendingLevel = 1;
+        // 0.8.5：BattleJoin 暂存的房客真实拾取范围世界半径
+        public float PendingPickupRadius;
     }
 
     /// <summary>大厅列表/游戏内玩家表的只读视图（既可发给客户端，也可给 UGUI 渲染）。</summary>

@@ -20,8 +20,9 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
+        // 0.8.5：拾取范围改为读取玩家真实 PickupRange 碰撞体，本配置仅作为无法读取时的兜底半径（原版基础半径 2.0）
         // 0.8.4：单人隔离（目录懒抓取 + 补丁早退）；0.8.3：房客也拥有普通怪刷怪区（Boss 仍跟随房主位置）
-        public const string PluginVersion = "0.8.4";
+        public const string PluginVersion = "0.8.5";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -90,7 +91,7 @@ namespace LMaxLanCoop
         internal static float ReconnectTimeout = 15f;
         internal static float ReviveSeconds = 3f;
         internal static float ReviveRadius = 1.4f;
-        internal static float PickupRadius = 1.3f;
+        internal static float PickupRadius = 2f;
         internal static float PickupScanInterval = 0.25f;
         internal static int DropLevelsOnRevive = 5;
         // 0.4.3：拾取物被认领后飞向拾取者并播放原版吸附动画的时长（秒）
@@ -149,7 +150,8 @@ namespace LMaxLanCoop
             ConfigEntry<float> reconnectTimeoutCfg = Config.Bind("Network", "ReconnectTimeout", 15f, "客户端自动重连的最长尝试窗口（秒）。");
             ConfigEntry<float> reviveSecCfg = Config.Bind("Gameplay", "ReviveSeconds", 3f, "队友站在尸体上充满救援条所需秒数。");
             ConfigEntry<float> reviveRadiusCfg = Config.Bind("Gameplay", "ReviveRadius", 1.4f, "触发救援判定时队友与尸体的最大距离。");
-            ConfigEntry<float> pickupRadiusCfg = Config.Bind("Gameplay", "PickupRadius", 1.3f, "主机统一结算拾取物归属的拾取半径。");
+            ConfigEntry<float> pickupRadiusCfg = Config.Bind("Gameplay", "PickupRadius", 2f,
+                "无法读取玩家真实 PickupRange 碰撞体时的兜底拾取半径（原版基础半径 2.0；正常对局按每个玩家自己的实际拾取范围判定）。");
             ConfigEntry<float> pickupScanCfg = Config.Bind("Gameplay", "PickupScanInterval", 0.25f, "主机扫描场上拾取物的间隔秒数。");
             ConfigEntry<float> pickupFlyCfg = Config.Bind("Gameplay", "PickupFlyDuration", 0.3f, "拾取物被认领后飞向拾取者的动画时长（秒），到达后才结算奖励。");
             ConfigEntry<float> enemyKbForceCfg = Config.Bind("Gameplay", "EnemyKnockbackForce", 5f, "房客代理体被怪物近身命中时的击退初速度（世界单位/秒）。");
