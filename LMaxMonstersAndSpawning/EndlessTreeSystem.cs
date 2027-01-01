@@ -835,12 +835,60 @@ namespace LMaxMonstersAndSpawning
             }
             while (_pendingSporeFlowers > 0)
             {
-                GameObject flower = UnityEngine.Object.Instantiate(template, player.transform);
-                flower.name = template.name;
-                flower.transform.localPosition = Vector3.zero;
-                flower.transform.localRotation = Quaternion.identity;
-                flower.SetActive(true);
+                AttachSporeFlower(player, template);
                 _pendingSporeFlowers--;
+            }
+        }
+
+        // 2.0.4：挂上一朵孢子花并修正轨道圆心。
+        // 原版 PF_SporeFlower 模板的 Orbital.center 序列化指向自身子物体 Firepoint，
+        // Orbital 会把它当成固定世界圆心，玩家移动后花不会跟随、越落越远；
+        // 激活前统一把同种花的 center 改回玩家，并按轨道半径均匀摆在玩家周围。
+        private static void AttachSporeFlower(PlayerController player, GameObject template)
+        {
+            GameObject flower = UnityEngine.Object.Instantiate(template, player.transform);
+            flower.name = template.name;
+            flower.transform.localPosition = Vector3.zero;
+            flower.transform.localRotation = Quaternion.identity;
+            ArrangeSporeFlowers(player);
+            flower.SetActive(true);
+        }
+
+        private static void ArrangeSporeFlowers(PlayerController player)
+        {
+            SporeFlower[] flowers = player.GetComponentsInChildren<SporeFlower>(true);
+            List<Orbital> orbiters = new List<Orbital>(flowers.Length);
+            for (int i = 0; i < flowers.Length; i++)
+            {
+                SporeFlower flower = flowers[i];
+                if (flower == null)
+                {
+                    continue;
+                }
+                Orbital orbital = flower.GetComponent<Orbital>();
+                if (orbital == null)
+                {
+                    continue;
+                }
+                orbital.center = player.transform;
+                orbiters.Add(orbital);
+            }
+            int count = orbiters.Count;
+            if (count == 0)
+            {
+                return;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                Orbital orbital = orbiters[i];
+                float radius = orbital.radius > 0.01f ? orbital.radius : 1.5f;
+                float angle = i * (360f / count);
+                // 以正下方为起点均匀排布；随后 Orbital.Start 会按 radius 归一化到轨道上
+                orbital.transform.localPosition = Quaternion.Euler(0f, 0f, angle) * new Vector3(0f, -radius, 0f);
+                if (!orbital.dontRotate)
+                {
+                    orbital.transform.localRotation = Quaternion.Euler(0f, 0f, angle);
+                }
             }
         }
 

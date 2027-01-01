@@ -16,7 +16,8 @@ namespace LMaxOptimizationsAndFixes
     /// LMax 的优化和修复 —— 当前功能：虚无状态附魔光效 + 升级选择慢动作渐停/渐恢复 + 选枪/选人界面描述溢出修复（含左下角操作提示）
     /// + 原版性能优化 + 升级/武器/角色/符文描述修正（从 LMaxBalance 挪入，不改玩法行为，见 DescriptionPatches.cs / DescriptionCatalog.cs）
     /// + 子弹大小曲线描述修正（不改变玩法，玩法曲线在 LMaxBalance）
-    /// + 每实例独立窗口控制与窗口自由拖拽缩放（1.6.0；1.6.1 修复关闭/退出/切全屏时未恢复原窗口过程导致的退出崩溃，见 WindowControl.cs）。
+    /// + 每实例独立窗口控制与窗口自由拖拽缩放（1.6.0；1.6.1 修复关闭/退出/切全屏时未恢复原窗口过程导致的退出崩溃，见 WindowControl.cs）
+    /// + 1.6.2 高攻速开火音效：同一音效并发上限默认提升到 32 且达上限时抢占最早一路继续播新声音，不再丢弃新开火音效导致断断续续。
     ///
     /// 虚无附魔光效：当虚无符文触发、玩家进入「无限子弹 / 虚无」状态时，给武器精灵和准星盖上一层
     /// 紫黑色、带斜向闪光条带的动态滤镜（类似 Minecraft 附魔光效）；进入和退出都不是硬切：
@@ -53,7 +54,7 @@ namespace LMaxOptimizationsAndFixes
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.optimizationsandfixes";
         public const string PluginName = "LMax Optimizations and Fixes";
-        public const string PluginVersion = "1.6.1";
+        public const string PluginVersion = "1.6.2";
 
         /// <summary>进入/退出环形波浪扩散时长（秒），写在 BepInEx 配置文件里供玩家调整。</summary>
         internal static ConfigEntry<float> TransitionDuration;
@@ -87,6 +88,9 @@ namespace LMaxOptimizationsAndFixes
 
         /// <summary>音效池启动时预创建的 AudioSource 数量（之后按需自动增长）。</summary>
         internal static ConfigEntry<int> SoundPoolInitialSize;
+
+        /// <summary>同一音效同时最多播放多少路（超过上限时抢占最早一路继续播新声音，避免高攻速开火音效断断续续；原版上限 10）。</summary>
+        internal static ConfigEntry<int> SoundMaxConcurrentPerEffect;
 
         /// <summary>屏幕外敌人 Animator 剔除：true = 敌人 AIComponent.Start 时把 Animator.cullingMode 设为 CullCompletely。</summary>
         internal static ConfigEntry<bool> EnemyAnimatorOffscreenCulling;
@@ -123,6 +127,7 @@ namespace LMaxOptimizationsAndFixes
         internal static float PerfExplosionPlayerKnockbackSpeed => Mathf.Clamp(ExplosionPlayerKnockbackSpeed != null ? ExplosionPlayerKnockbackSpeed.Value : 30f, 0f, 100f);
         internal static int PerfOverlapBufferSize => Mathf.Clamp(OverlapBufferSize != null ? OverlapBufferSize.Value : 64, 8, 512);
         internal static int PerfSoundPoolInitialSize => Mathf.Clamp(SoundPoolInitialSize != null ? SoundPoolInitialSize.Value : 16, 0, 128);
+        internal static int PerfSoundMaxConcurrentPerEffect => Mathf.Clamp(SoundMaxConcurrentPerEffect != null ? SoundMaxConcurrentPerEffect.Value : 32, 1, 128);
         internal static bool PerfEnemyAnimatorOffscreenCulling => EnemyAnimatorOffscreenCulling != null && EnemyAnimatorOffscreenCulling.Value;
         internal static bool PerfProjectileSweptCollision => ProjectileSweptCollision == null || ProjectileSweptCollision.Value;
         internal static float PerfProjectileSweepSkin => Mathf.Clamp(ProjectileSweepSkin != null ? ProjectileSweepSkin.Value : 0.01f, 0.0001f, 0.1f);
@@ -198,6 +203,11 @@ namespace LMaxOptimizationsAndFixes
                 "SoundPoolInitialSize",
                 16,
                 "音效池启动时预创建的 AudioSource 数量（默认 16，之后按需自动增长）");
+            SoundMaxConcurrentPerEffect = Config.Bind(
+                "Performance",
+                "SoundMaxConcurrentPerEffect",
+                32,
+                "同一音效同时最多播放多少路（默认 32，原版为 10；达到上限时抢占最早的一路继续播放新声音而不是丢弃，避免攻速过快时开火音效断断续续；范围 1..128）");
             EnemyAnimatorOffscreenCulling = Config.Bind(
                 "Performance",
                 "EnemyAnimatorOffscreenCulling",
@@ -274,7 +284,7 @@ namespace LMaxOptimizationsAndFixes
 
             // 音效池：常驻驱动组件挂在根对象上，预创建 AudioSource 池并每帧回收播放完毕的池化音源
             root.AddComponent<SoundEffectPoolDriver>();
-            SoundEffectRuntime.Configure(root.transform, PerfSoundPoolInitialSize);
+            SoundEffectRuntime.Configure(root.transform, PerfSoundPoolInitialSize, PerfSoundMaxConcurrentPerEffect);
 
             try
             {

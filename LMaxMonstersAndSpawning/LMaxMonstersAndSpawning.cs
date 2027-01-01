@@ -39,7 +39,11 @@ namespace LMaxMonstersAndSpawning
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.spawning";
         public const string PluginName = "LMax的怪物和出怪";
-        public const string PluginVersion = "2.0.3";
+        // 2.0.4：修复罗戈格奖励的孢子花轨道圆心指向自身 Firepoint 导致不跟玩家、漂出屏幕的问题
+        // 2.0.3：与 LMaxLanCoop 软适配（世界角色事件 + 环境模拟作用域），房客副本世界停用本模组环境模拟
+        // 2.0.2：Shub 逃逸游走 / 撞自爆虫；2.0.1：修复行走树 / 罗戈格初始速度和池对象预热
+        // 2.0.0：补齐原版 6 种普通怪、行走的树与罗戈格、死神、犹格、哈斯塔
+        public const string PluginVersion = "2.0.4";
 
         /// <summary>从开局第几分钟开始让脑怪从树后钻出来（默认 5 分钟）。</summary>
         internal static ConfigEntry<float> StartTimeMinutes;

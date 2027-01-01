@@ -1,6 +1,6 @@
 # LMax 的优化和修复（LMax Optimizations and Fixes）
 
-《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.6.1
+《20 Minutes Till Dawn》模组 · 插件 GUID：`com.lmaxrouter.mtd.optimizationsandfixes` · 版本 1.6.2
 
 ## 功能一：虚无状态附魔光效
 
@@ -108,6 +108,7 @@
 | `ExplosionPlayerKnockbackSpeed` | `30` | 原版静态爆炸转为 Trigger 后，替代原先实心碰撞推挤玩家的手写径向速度；填 `0` 完全不推玩家 |
 | `OverlapBufferSize` | `64` | `BurnOnWalk` / `ThunderGenerator` 的 `OverlapCircleNonAlloc` 复用缓冲初始大小；超过缓冲上限时自动退回 `OverlapCircleAll`，不会漏目标 |
 | `SoundPoolInitialSize` | `16` | 音效池预创建的 `AudioSource` 数量；不够时随用随加，不会因为预建数量限制并发 |
+| `SoundMaxConcurrentPerEffect` | `32` | 同一音效同时最多播放多少路（原版为 10，1.6.2 起可配置，范围 1~128）；达到上限时抢占该音效最早一路并复用它的池化 `AudioSource` 继续播新声音，避免攻速过快时开火音效断断续续（`Gunfire_SFX` 单段约 0.615 秒，攻速翻几倍后同时发声很容易超过原来的 10 路） |
 | `ProjectileSweptCollision` | `true` | 高速弹体扫掠防穿透开关（1.5.0）；关闭后所有移动体恢复原版单步 `MovePosition`，不安装 `MoveSystem2D.FixedUpdate` 替换 |
 | `ProjectileSweepSkin` | `0.01` | 扫掠夹到接触点后向目标内嵌入的皮肤厚度（世界单位，代码钳制在 `0.0001`~`0.1`）；保证 `OnCollisionEnter2D` 稳定触发 |
 
@@ -116,7 +117,7 @@
 | 模块 | 改了什么 | 为什么 |
 |---|---|---|
 | `EnemyAndAIPatches` | `EnemyFinder.GetClosestEnemy` 直接遍历 `AIController.aiComponents` 找最近敌人；`GetRandomEnemy` 改成单次遍历蓄水池采样；`AIController.FixedUpdate` 维护固定帧计数，`GetClosestAI` 按实例 ID 错峰缓存最近邻居，`ignoreFlock` 或 `maxMoveSpeed <= 0` / 非 Enemy 层直接返回 null；`ThunderOverTime.GetNewTarget` 直接遍历注册表挑合法敌人 | 原版每帧每个 AI 都做一次 `AIController.SharedInstance.enemies` 列表拷贝和全量距离计算，群聚时是 O(N²) 且持续产生 GC；另外顺手修掉原版 `ThunderOverTime.GetNewTarget` 最后从「未过滤数组」取随机元素的越界/选错目标 bug |
-| `SoundEffectRuntime` / `SoundEffectPoolDriver` / `SoundEffectPatches` | 完全接管 `SoundEffectSO.Play`：按 `so.name` 统计同时播放数（上限仍为原版 10 声），从常驻源池借 `AudioSource` 播放，到点回收禁用而不是每次 `new GameObject` + `Destroy`；外部传入的 `AudioSource` 仍按原版 `Destroy(go, 时长)` 处理；音量、SFXVolume、半音和音高随机与原版一致 | 原版每次播放都新建 GameObject / AudioSource、再 `Destroy`，并用 `async Task.Delay` 异步减计数，高频射击/爆炸时 GC 和对象创建开销很大 |
+| `SoundEffectRuntime` / `SoundEffectPoolDriver` / `SoundEffectPatches` | 完全接管 `SoundEffectSO.Play`：按 `so.name` 统计同时播放数（1.6.2 起上限由 `SoundMaxConcurrentPerEffect` 控制，默认 32；原版 10；达到上限时抢占最早一路继续播新声音），从常驻源池借 `AudioSource` 播放，到点且确实播完后再回收禁用而不是每次 `new GameObject` + `Destroy`；外部传入的 `AudioSource` 仍按原版 `Destroy(go, 时长)` 处理；音量、SFXVolume、半音和音高随机与原版一致 | 原版每次播放都新建 GameObject / AudioSource、再 `Destroy`，并用 `async Task.Delay` 异步减计数，高频射击/爆炸时 GC 和对象创建开销很大；1.6.2 修复高攻速下超过 10 路并发时直接丢弃新开火音效导致的断断续续 |
 | `FastModifierNotify` / `DamageNotificationPatches` | `IntExtensions.NotifyModifiers(int,...)` 与 `FloatExtensions.NotifyModifiers(float,...)` 先查 `NotificationCenter._table` 有没有监听者，没有就直接返回原值；有监听者时从可复用 `List<ValueModifier>` 池取 buffer，按 `sortOrder` 排序后应用。`Health.TakeDamage` 逐行复刻原版流程，用静态缓存的 `Tweak{Type}Damage` / `Kill{Type}` 事件名和 `<HP>k__BackingField` 直接写血，不再每次插值字符串和分配 List/通知对象 | 原版这两条路径在每次伤害、每次属性计算时都会分配列表和字符串；事件触发顺序与原版保持一致 |
 | `ObjectPoolPatches` | `ObjectPooler.GetPooledObject` 一次取列表和游标，环扫全部 `count` 个槽位；扩容路径与原版一致。`ObjectPoolItemToPooledObject` 前缀挂载静态爆炸 Trigger 化 | 原版从 `pos + 1` 扫到 `pos + count - 1`，会漏掉游标当前指向的槽位；这里顺便修正并减少重复字典查询 |
 | `MoveSystemPatches` | `MoveSystem2D.Register` 去重；`MoveComponent2D` 失活时从移动表移除，重新激活时由挂在同一物体上的 `MoveComponentActivationWatcher` 补回；原版 `Start` 登记路径保留 | 原版每物理帧遍历所有注册过的 `MoveComponent2D`（包括对象池里失活的子弹）再判断 `activeSelf`；由于原版没有 `OnEnable`，不能简单在失活时删除，否则池化复用后子弹不会再移动，所以用启停观察器保证复用正常 |
@@ -215,6 +216,15 @@
 - 1.6.1 退出回归：窗口化实例发送 `WM_CLOSE` 模拟点叉，进程正常退出且 Windows Application 日志无新的 `1000` 崩溃事件；设置页探针走完“拖拽 → 刷新 → 切分辨率 → 切全屏 → 切回窗口化 → `Application.Quit()`”正常退出无崩溃；窗口化实例先切全屏（此时样式已恢复 `WS_POPUP` 无边框、子类已卸载）再发 `WM_CLOSE` 也正常退出无崩溃。
 
 ## 更新日志
+
+### 1.6.2
+- 修复：攻速过快时开火音效断断续续。根因是 `Gunfire_SFX` 单段时长约 `0.615s`，旧音效池沿用原版每个音效最多同时 10 路的上限，攻速提高后并发超过 10 路的新射击被 `SoundEffectSO.Play` 直接返回 `null` 丢弃，听起来就是一阵一阵断音。
+- 修改 `PerformanceOptimizations.cs`：
+  - 并发上限改为可配置（`SoundMaxConcurrentPerEffect`，默认 `32`，范围 1~128）。
+  - 新增 `TryStealOldestPooledVoice`：达到上限时抢占该音效最早开始的一路池化声音，停止旧音并复用它的 `AudioSource` 立即播放新声音，不再丢弃新开火音效；外部传入 `AudioSource` 的调用仍保持原版不抢占语义。
+  - 回收池化音源前额外检查 `AudioSource.isPlaying`（最多兜底等 1 秒），避免音频调度晚一两帧时提前截掉尾音；新增 `DecrementPlaying` 统一维护并发计数。
+- 修改 `LMaxOptimizationsAndFixes.cs`：版本号 1.6.2；新增 `[Performance] SoundMaxConcurrentPerEffect` 配置及运行时属性 `PerfSoundMaxConcurrentPerEffect`，`SoundEffectRuntime.Configure` 传入上限。
+- 实机验证：同一帧连续触发 40 次 `Gunfire_SFX.Play()`，40/40 均成功返回且该音效并发计数稳定封顶在 32（触发了抢占复用），等待片刻后计数与活动 voice 正常归零；Release 构建 0 警告 0 错误，临时探针已移除。
 
 ### 1.6.1
 - 修复：窗口化（`Resizable = true`）实例点右上角叉关闭游戏时进程崩溃（Windows 事件 `0xc0000005` / BEX64，`Player.log` 崩溃堆栈为 `NtUserDestroyWindow → CallWindowProcW → UnityPlayer`）。

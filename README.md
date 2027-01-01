@@ -72,9 +72,9 @@
 | `AutoFire` | `AutoFire.dll` | Auto Fire | `com.lmaxrouter.mtd.autofire` | 1.1.1 |
 | `LMaxInfoPanel` | `LMaxInfoPanel.dll` | LMax Info Panel | `com.lmaxrouter.mtd.infopanel` | 1.0.1 |
 | `LMaxWeapons` | `LMaxWeapons.dll` | LMax Weapons | `com.lmaxrouter.mtd.weapons` | 1.1.26 |
-| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.6.1 |
+| `LMaxOptimizationsAndFixes` | `LMaxOptimizationsAndFixes.dll` | LMax Optimizations and Fixes | `com.lmaxrouter.mtd.optimizationsandfixes` | 1.6.2 |
 | `LMaxBalance` | `LMaxBalance.dll` | LMax Balance | `com.lmaxrouter.mtd.balance` | 1.1.1 |
-| `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.3 |
+| `LMaxMonstersAndSpawning` | `LMaxMonstersAndSpawning.dll` | LMax的怪物和出怪 | `com.lmaxrouter.mtd.spawning` | 2.0.4 |
 | `LMaxTestMap` | `LMaxTestMap.dll` | LMax的测试地图 | `com.lmaxrouter.mtd.testmap` | 1.0.0 |
 | `LMaxLanCoop` | `LMaxLanCoop.dll` | LMax的局域网状态同步联机 | `com.lmaxrouter.mtd.lancoop` | 0.8.5 |
 | `LMaxAutoGame` | `LMaxAutoGame.dll` | LMax的自动游戏模组 | `com.lmaxrouter.mtd.autogame` | 1.2.0 |

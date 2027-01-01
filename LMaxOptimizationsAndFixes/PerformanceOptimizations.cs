@@ -470,7 +470,8 @@ namespace LMaxOptimizationsAndFixes
             public bool inUse;
         }
 
-        private const int PerEffectPlayLimit = 10;
+        // 0.8.5/1.6.2：同一音效并发上限改为可配置（默认 32，原版 10），高攻速时不再丢弃新开火音效
+        private static int s_maxConcurrentPerEffect = 32;
         private static readonly Dictionary<string, int> s_playing = new Dictionary<string, int>(64);
         private static readonly List<ActiveVoice> s_active = new List<ActiveVoice>(32);
         private static readonly Stack<AudioSource> s_freeSources = new Stack<AudioSource>(16);
@@ -483,9 +484,10 @@ namespace LMaxOptimizationsAndFixes
         private static readonly Func<SoundEffectSO, AudioClip> s_getAudioClip =
             (Func<SoundEffectSO, AudioClip>)Delegate.CreateDelegate(typeof(Func<SoundEffectSO, AudioClip>), s_getAudioClipMethod);
 
-        public static void Configure(Transform root, int initialCapacity)
+        public static void Configure(Transform root, int initialCapacity, int maxConcurrentPerEffect)
         {
             s_poolRoot = root;
+            s_maxConcurrentPerEffect = Mathf.Max(1, maxConcurrentPerEffect);
             for (int i = 0; i < initialCapacity; i++)
             {
                 s_freeSources.Push(CreatePooledSource());
@@ -544,23 +546,38 @@ namespace LMaxOptimizationsAndFixes
 
             string key = so.name ?? string.Empty;
             s_playing.TryGetValue(key, out int playing);
-            if (playing >= PerEffectPlayLimit)
-            {
-                return null;
-            }
-            s_playing[key] = playing + 1;
 
             AudioSource audioSource;
             bool pooled;
-            if (audioSourceParam == null)
+            if (audioSourceParam != null)
             {
-                audioSource = BorrowSource();
-                pooled = true;
+                // 外部传入的 AudioSource 保持原版并发上限语义，不抢占别人的源
+                if (playing >= s_maxConcurrentPerEffect)
+                {
+                    return null;
+                }
+                audioSource = audioSourceParam;
+                pooled = false;
+                s_playing[key] = playing + 1;
             }
             else
             {
-                audioSource = audioSourceParam;
-                pooled = false;
+                if (playing >= s_maxConcurrentPerEffect)
+                {
+                    // 0.8.5/1.6.2：达到上限时抢占该音效最早的一路并复用它的池化 AudioSource，
+                    // 让新声音照常播放；避免高攻速下新开火音效被直接丢弃造成断断续续
+                    if (!TryStealOldestPooledVoice(key, out audioSource))
+                    {
+                        return null;
+                    }
+                    s_playing.TryGetValue(key, out playing);
+                }
+                else
+                {
+                    audioSource = BorrowSource();
+                }
+                pooled = true;
+                s_playing[key] = playing + 1;
             }
 
             AudioClip clip = s_getAudioClip(so);
@@ -599,6 +616,59 @@ namespace LMaxOptimizationsAndFixes
             return audioSource;
         }
 
+        /// <summary>扣减某个音效的当前并发计数；归零时移除键。</summary>
+        private static void DecrementPlaying(string key)
+        {
+            if (key == null) return;
+            if (!s_playing.TryGetValue(key, out int count)) return;
+            if (count <= 1)
+            {
+                s_playing.Remove(key);
+            }
+            else
+            {
+                s_playing[key] = count - 1;
+            }
+        }
+
+        /// <summary>
+        /// 达到单音效并发上限时，抢占该音效最早结束（最早开始）的一路池化声音：
+        /// 停掉旧声音并把它正在使用的 AudioSource 交给新声音复用，不丢新声音。
+        /// </summary>
+        private static bool TryStealOldestPooledVoice(string key, out AudioSource stolenSource)
+        {
+            stolenSource = null;
+            int bestIndex = -1;
+            float bestRelease = float.MaxValue;
+            for (int i = 0; i < s_active.Count; i++)
+            {
+                ActiveVoice v = s_active[i];
+                if (!v.pooled || v.source == null) continue;
+                if (!string.Equals(v.key, key, StringComparison.Ordinal)) continue;
+                if (v.releaseTime < bestRelease)
+                {
+                    bestRelease = v.releaseTime;
+                    bestIndex = i;
+                }
+            }
+            if (bestIndex < 0)
+            {
+                return false;
+            }
+            ActiveVoice voice = s_active[bestIndex];
+            stolenSource = voice.source;
+            stolenSource.Stop();
+            DecrementPlaying(voice.key);
+            voice.source = null;
+            voice.key = null;
+            voice.inUse = false;
+            s_freeVoices.Push(voice);
+            int last = s_active.Count - 1;
+            s_active[bestIndex] = s_active[last];
+            s_active.RemoveAt(last);
+            return true;
+        }
+
         public static void Tick()
         {
             if (s_active.Count == 0)
@@ -613,19 +683,14 @@ namespace LMaxOptimizationsAndFixes
                 {
                     continue;
                 }
-
-                string key = voice.key;
-                if (s_playing.TryGetValue(key, out int count))
+                // 池化音源等它真正播完再回收，避免音频调度晚一两帧时截掉尾音；
+                // 最多额外等 1 秒兜底，防止异常情况下某路永远占着音源不释放
+                if (voice.pooled && voice.source != null && voice.source.isPlaying && now < voice.releaseTime + 1f)
                 {
-                    if (count <= 1)
-                    {
-                        s_playing.Remove(key);
-                    }
-                    else
-                    {
-                        s_playing[key] = count - 1;
-                    }
+                    continue;
                 }
+
+                DecrementPlaying(voice.key);
 
                 if (voice.pooled && voice.source != null)
                 {

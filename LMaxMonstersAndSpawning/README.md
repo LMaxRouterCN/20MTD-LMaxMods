@@ -36,7 +36,7 @@
 - **罗戈格**：第 12 棵树死亡起等待 60 秒，再向上对齐到下一个整分钟边界（`ceil((now + 60) / 60) * 60`）在玩家右侧 20 格出现；**同场最多 1 只**。若它提前处于预约状态或场上已有罗戈格，处理规则：
   - 到点时场上已有罗戈格：保持预约，等旧罗戈格死后下一帧立刻接上；
   - 新事件排队而旧罗戈格还活着：预约仍在，旧的死亡奖励照发，不丢奖励。
-- **孢子花奖励**：每击杀 1 只罗戈格，给玩家挂 1 个 `SporeFlower`（可叠加）；模板若尚未加载会排队，加载后统一下发。
+- **孢子花奖励**：每击杀 1 只罗戈格，给玩家挂 1 个 `SporeFlower`（可叠加）；模板若尚未加载会排队，加载后统一下发。2.0.4 起发放时会把模板上误指向自身 `Firepoint` 的 `Orbital.center` 改回玩家，并按轨道半径把多朵花均匀排在玩家周围，花会绕着玩家转、不再被落在原地飘出屏幕。
 
 ### 5. 死神（击杀里程碑）
 
@@ -128,7 +128,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.3）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
+| `LMaxMonstersAndSpawning.cs` | 插件入口（主类 `MonstersAndSpawningPlugin`，显示名「LMax的怪物和出怪」，GUID `com.lmaxrouter.mtd.spawning`，版本 2.0.4）+ BepInEx 配置绑定 + Harmony 安装 + 图鉴来源注册 |
 | `SpawningSettings.cs` | 全部可调数值的运行时静态表（由配置写入）+ `EndlessRunContext` 森林·无尽判定（2.0.3 起不再包含联机探测，世界角色由 `WorldSimulationScope` 统一处理） |
 | `BrainPrefabCatalog.cs` | 从已加载地图资产找到 `BrainMonster` 预制体并生成常驻模板 |
 | `BrainTreeSpawnDirector.cs` | 树后脑怪的计时、选树、钻树动画与状态还原；提供指定树锚点入口给行走的树释放脑怪 |
@@ -137,7 +137,7 @@
 | `EndlessForestDirector.cs` | 总导演：新局检测与统一重置、非暂停时按序驱动各子系统；2.0.3 起挂在“环境模拟作用域”子节点内，联机判断与模板预热已移出，`OnDisable` 时收尾本局状态 |
 | `EndlessForestTemplatePrewarm.cs` | 2.0.3 新增，常驻根资产预热：主菜单模板克隆 + 每次进入 Battle 为新 `ObjectPooler` 补齐缺失普通怪对象池（表现层准备，单机/房主/房客都运行） |
 | `WorldSimulationScope.cs` | 2.0.3 新增：按 BepInEx 插件 GUID 找到联机插件并注册世界角色监听事件，收到 `RemoteReplica` 时整体关闭/本地权威时开启环境模拟作用域子节点；提供只读 `IsReplicaWorld` 给原版边界补丁使用 |
-| `EndlessTreeSystem.cs` | 树槽位、Tile 轮转补种、12 棵树事件、行走的树与脑怪队列、罗戈格排期、击杀罗戈格后行走树原地恢复普通树、孢子花奖励 |
+| `EndlessTreeSystem.cs` | 树槽位、Tile 轮转补种、12 棵树事件、行走的树与脑怪队列、罗戈格排期、击杀罗戈格后行走树原地恢复普通树、孢子花奖励（2.0.4 修正 Orbital 圆心并均匀排布） |
 | `EndlessBossDirector.cs` | 击杀计数与死神、犹格排期与随从、哈斯塔排期 / 清场 / Boss 转换 / 全灭复计 |
 | `ShubEscapeSystem.cs` | 莎布半血逃逸扫描器与远离游走 / 完整蓄力冲锋踹自爆虫控制器 |
 | `MonsterAnimationFixes.cs` | Harmony Postfix `AIController.Register` 全局挂载：`ShubDanglingTriggerFix`（莎布残留 Windup 触发器）与 `SpecialWindupSlideFix`（罗戈格蓄力/特殊姿势滑行） |
@@ -152,6 +152,14 @@
 5. **树的槽位与补种**：`WorldScroller.tiles` 是私有 `List<Transform>`，反射读取（兜底按 `Tile` 子物体名扫描）。每块 Tile 下 `GetComponentsInChildren<Health>(true)` 过滤 `PF_TreeMonster*` 建槽；槽位存相对 Tile 的位置 / 旋转 / 缩放。Tile 位置变化才补种；原静态树对象留作补种复用（关开一次让 `Health.OnEnable` 重置），对象丢失时用场景第一棵树克隆的常驻模板补种。
 6. **脑怪队列与暂停**：`GameTimer.timer` 用 `Time.deltaTime` 累加，升级慢动作会让计时变慢、暂停会停下；导演在 `PauseController.isPaused || Time.timeScale <= 0` 时整体跳过 Tick，因此所有排期（罗戈格、犹格、哈斯塔、莎布逃逸游走）都随游戏时间走，不会在菜单背后偷跑。
 7. **图鉴联动**：`CodexBridge.AddSpawnSource` 给所有相关条目追加动态「模组来源」文本（含当前配置数值）；`LMaxCodex` 的 `MonsterCodex.cs` 静态介绍同步写入完整机制。
+
+## 更新日志
+
+### 2.0.4
+- 修复：击杀罗戈格奖励的孢子花不跟玩家、越漂越远并飘出屏幕。根因是原版 `PF_SporeFlower` 模板上的 `Orbital.center` 序列化指向了自身子物体 `Firepoint`，`Orbital` 把它当成固定世界圆心转动；现在发放时在激活前把同种花的 `center` 统一改回玩家，并按 `Orbital.radius` 均匀排在玩家周围（多朵叠加也保持等角间距）。
+- 修改 `EndlessTreeSystem.cs`：新增 `AttachSporeFlower` / `ArrangeSporeFlowers`，替换原直接 `Instantiate` 后激活的发放方式。
+- 修改 `LMaxMonstersAndSpawning.cs`：版本号 2.0.4。
+- 实机验证：真实走 `TryGrantPendingSporeFlowers` 发放 1 朵和 2 朵孢子花，`Orbital.center` 均为玩家、两朵均匀分布；玩家移动 8.73 格过程中两朵与玩家距离始终为 `1.500`（临时探针已移除）。
 
 ## 构建 / 安装
 
