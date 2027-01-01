@@ -20,8 +20,8 @@ namespace LMaxLanCoop
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.lancoop";
         public const string PluginName = "LMax的局域网状态同步联机";
-        // 0.8.2：世界角色事件化（模拟作用域开关）+ 房客 Battle 副本标记
-        public const string PluginVersion = "0.8.2";
+        // 0.8.3：房客也拥有普通怪刷怪区（Boss 仍跟随房主位置）
+        public const string PluginVersion = "0.8.3";
 
         internal static LanCoopPlugin Instance;
         internal static ManualLogSource Log;
@@ -98,6 +98,9 @@ namespace LMaxLanCoop
         // 0.4.3：房客被怪物近身命中时的击退力度与速度指数衰减系数（世界单位/秒、1/秒）
         internal static float EnemyKnockbackForce = 5f;
         internal static float KnockbackDamping = 16f;
+        // 0.8.3：房客普通怪刷怪区开关与每个刷怪区统计在场怪物数量的半径倍率（相对原版 HordeSpawner.spawnRadius）
+        internal static bool ClientSpawnZones = true;
+        internal static float SpawnZoneCountRadiusMultiplier = 2f;
         // 0.4.3：客户端技能伤害场（HarmfulOnContact）向主机上报的间隔（秒）
         internal static float SkillFieldSendInterval = 0.1f;
         // 0.5.0：影子受击体伤害意图（ShadowDamage）的合并节流发送间隔（秒，可配置，禁止硬编码轮询）
@@ -158,6 +161,10 @@ namespace LMaxLanCoop
             ConfigEntry<float> pickupFlyCfg = Config.Bind("Gameplay", "PickupFlyDuration", 0.3f, "拾取物被认领后飞向拾取者的动画时长（秒），到达后才结算奖励。");
             ConfigEntry<float> enemyKbForceCfg = Config.Bind("Gameplay", "EnemyKnockbackForce", 5f, "房客代理体被怪物近身命中时的击退初速度（世界单位/秒）。");
             ConfigEntry<float> kbDampingCfg = Config.Bind("Gameplay", "KnockbackDamping", 16f, "房客被击退速度的指数衰减系数（1/秒，越大停得越快）。");
+            ConfigEntry<bool> clientSpawnZonesCfg = Config.Bind("Gameplay", "ClientSpawnZones", true,
+                "房客也拥有和房主一样的普通怪刷怪区：主机按每个存活房客所在位置分别运行原版 HordeSpawner 普通怪刷怪；Boss 与模组环境/Boss 排期仍以房主位置为准。");
+            ConfigEntry<float> spawnZoneRadiusCfg = Config.Bind("Gameplay", "SpawnZoneCountRadiusMultiplier", 2f,
+                "每个玩家刷怪区统计在场怪物数量的半径 = 原版 HordeSpawner.spawnRadius × 该倍率（1~6）。玩家相距超过两倍该半径时各自独立计算上限。");
             ConfigEntry<float> skillFieldIntervalCfg = Config.Bind("Gameplay", "SkillFieldSendInterval", 0.1f, "房客本地持续伤害场（HarmfulOnContact）上报主机的间隔秒数。");
             ConfigEntry<float> shadowDamageIntervalCfg = Config.Bind("Gameplay", "ShadowDamageSendInterval", 0.05f, "房客影子受击体拦截到的伤害合并后发送给主机的间隔秒数（0.01~0.5）。");
             ConfigEntry<int> dropLevelsCfg = Config.Bind("Gameplay", "DropLevelsOnRevive", 5, "被队友救起时掉落的等级数（同时清空升级）。");
@@ -230,6 +237,8 @@ namespace LMaxLanCoop
             PickupFlyDuration = Mathf.Clamp(pickupFlyCfg.Value, 0.05f, 2f);
             EnemyKnockbackForce = Mathf.Clamp(enemyKbForceCfg.Value, 0f, 40f);
             KnockbackDamping = Mathf.Clamp(kbDampingCfg.Value, 0.5f, 100f);
+            ClientSpawnZones = clientSpawnZonesCfg.Value;
+            SpawnZoneCountRadiusMultiplier = Mathf.Clamp(spawnZoneRadiusCfg.Value, 1f, 6f);
             SkillFieldSendInterval = Mathf.Clamp(skillFieldIntervalCfg.Value, 0.03f, 1f);
             ShadowDamageSendInterval = Mathf.Clamp(shadowDamageIntervalCfg.Value, 0.01f, 0.5f);
             DropLevelsOnRevive = Mathf.Clamp(dropLevelsCfg.Value, 0, 99);

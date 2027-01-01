@@ -1,6 +1,6 @@
 # LMaxLanCoop / LMax的局域网状态同步联机
 
-《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.2，联机协议 v11）。
+《20 Minutes Till Dawn》的合作联机模组（BepInEx 5 插件，目标框架 .NET Framework 4.6.2，版本 0.8.3，联机协议 v11）。
 
 采用**主机权威（listen server）+ 客户端薄表现层**：主机跑完整的原版游戏逻辑与刷怪，客户端只上报输入/开火请求并播放主机同步过来的世界快照。支持同一局域网自动发现房间，也支持直连 IP（UDP）。人数不设上限，实际能开多少人由主机性能决定。
 
@@ -19,7 +19,7 @@
    - 右下“开始游戏”只给房主：至少 2 人且全员准备后按钮变亮可点；左下“返回”回到地图选择页。
    - 大厅里可随时在右侧找其他房间，双击加入会成为新房客。
 5. 对局规则：
-   - 地图与模式听房主的；房客本地不刷怪，看到的怪物全部按房主世界同步。
+   - 地图与模式听房主的；房客本地不刷怪，看到的怪物全部按房主世界同步。0.8.3 起普通怪的刷怪区由主机按“房主 + 每个存活房客”的位置分别结算，房客跑远后身边仍有普通怪；Boss 与模组 Boss/环境排期依然只跟房主位置。
    - 地上的经验/红心/蓝心全场只有一份，谁先碰到归谁；每个人的经验、等级、血量、武器、人物互相独立。
    - 玩家血量归零不会立刻结束对局，而是原地变成尸体、不可移动；存活的队友站到尸体上会增长救援条，满了之后以 1 点血复活，**掉 5 级并清空已选升级**。
    - 房主点击“退出/离开战斗”会立即结束整局，所有房客一起收到对局结束。
@@ -105,6 +105,12 @@
     - **配合端**：`LMaxMonstersAndSpawning 2.0.3` 通过 BepInEx `Chainloader.PluginInfos` 按 GUID 找到联机插件并反射调用 `RegisterWorldRoleListener` 一次；收到 `RemoteReplica` 时整体关闭本模组的“环境模拟作用域”子节点，各导演内部不再包含联机判断。
     - **实测（0.8.2 双开，scope 流程）**：房客战斗内 `replicaStatic=True sessionReplica=True requested=True directorActive=False brainActive=False treeActive=False`，`EndlessTreeSystem init=False slots=0 kills=0 pending=-1`，常驻预热组件仍激活且模板 `BrainMonster/PF_Rhogog/PF_WalkingTree` 均可用，快照木偶正常（47→65 个，`BrainMonster` 等模板克隆成功，无模板缺失日志）；战斗内模拟断线（仍留在 Battle 场景）后副本标记保持 `True`、作用域仍关闭；加载 `TitleScreen` 触发 Battle 场景卸载后恢复 `LocalAuthority`，`replicaStatic=False sessionReplica=False directorActive=True brainActive=True treeActive=True`。主机端全程保持本地权威：`replicaStatic=False directorActive=True`，`EndlessTreeSystem init=True slots=36 kills=0`，脑怪正常生成（5→8 只），对象池条目数与房客一致（42）。
 
+21. 0.8.3 扩展（协议 v11 不变：房客也带普通怪刷怪区）：
+    - **需求与根因**：原版 `HordeSpawner` 只围绕地图绑定的房主 `playerTransform` 刷普通怪；房客跑远后虽然仍能看到主机快照里的敌人，但那些怪都在房主区域，房客周围没有新怪可打。
+    - **方案（房主侧多锚点刷怪区）**：新增 `CoopSpawnZones.cs`，仅在主机战斗中且场上存在至少一个存活真人房客代理时接管 `HordeSpawner.Update`；按原版节拍推进每个 `SpawnSession`，依次为房主和每个已进入战斗且存活的真人房客（不含人机、倒地/离线房客）各结算一份原版 `numPerSpawn × spawnRateMultiplier`。复用原版私有 `HordeSpawner.Spawn`，通过临时把 `playerTransform` 指向目标锚点让原版自己随机落点，调用后立即还原。每个锚点有独立在场上限：统计该锚点周围 `spawnRadius × SpawnZoneCountRadiusMultiplier` 范围内的同标签活跃怪物，达到 `SpawnSession.maximum` 就跳过该锚点；玩家远离时各自维持原版单人密度，靠近时共享同一片区域计数。只有房主一人在战斗（无存活房客）时交回原版 `Update`，单人/空房行为不变。
+    - **不改的部分**：`BossSpawner`、`LMaxMonstersAndSpawning` 的 `EndlessBossDirector` / `EndlessForestDirector` / `BrainTreeSpawnDirector` / `EndlessTreeSystem` 等 Boss 与环境排期仍以房主位置为锚点；注入 `HordeSpawner` 的普通怪（缺失怪补齐）自然随普通刷怪区一起在各玩家周围出现。房客本地仍然禁用一切刷怪入口。
+    - **实测（0.8.3 双开，标准森林）**：房客把本地角色传送到约 300 单位外后，主机端 `nearHost` 保持在 12~14、`nearClient` 从 0 增长到 4（18 秒内），`enemiesTotal` 52→100；房客端本地木偶 `nearSelf` 持续为 3~5（`puppetsTotal` 46→66），`nearHostStart` 为 12~17，两端检查 `host_far_client_has_spawns ok=True` / `client_far_has_puppets_around_self ok=True`，无异常日志。
+
 不想手动改配置时，也可以用命令行参数临时覆盖（不写回配置文件）：
 
 ```
@@ -115,7 +121,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 - **大厅与房间发现**：UDP 广播房间发现（协议 v2，带房主实例 ID 去重，同一台电脑回环/局域网双回复合并成一条），局域网房间列表实时刷新；也可在配置里指定 `ConnectAddress` 直连。
 - **移动与朝向**：客户端 20Hz 上报自己的位置/瞄准/最大生命，主机把每个客户端角色做成带受击盒的代理头像；跑步/翻滚/枪械朝向按原版精灵在两端各自播放。
-- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放、**速度和可外推标志**；客户端用对象池木偶（`NetPuppet`）在两帧快照间按速度做短外推（默认怪物 120ms、弹体 220ms，冻结/特殊蓄力的怪物不外推），新快照到达后对位置误差做指数平滑纠正；池里没有对应模板时生成一个圆点兜底精灵。房客本地不刷怪，客户端跳过原版 `HordeSpawner` / `BossSpawner` / 计时。
+- **敌人与弹体**：主机 15Hz 发送所有活跃敌人和弹体的池标签、位置、旋转、缩放、**速度和可外推标志**；客户端用对象池木偶（`NetPuppet`）在两帧快照间按速度做短外推（默认怪物 120ms、弹体 220ms，冻结/特殊蓄力的怪物不外推），新快照到达后对位置误差做指数平滑纠正；池里没有对应模板时生成一个圆点兜底精灵。房客本地不刷怪，客户端跳过原版 `HordeSpawner` / `BossSpawner` / 计时；0.8.3 起普通怪 `HordeSpawner` 由主机按“房主 + 每个存活房客”各一个独立刷怪区结算（每个区域独立统计附近在场数量与上限），Boss 仍只跟房主位置。
 - **开火**：客户端本地开火被 `ProjectileFactory.SpawnProjectile` 前缀拦截，改为向主机发可靠开火请求；主机用对应的原版子弹池（或按枪数据临时建池）真正生成子弹，伤害/命中/特效全部由主机裁定。全枪型弹体池目录在标题界面预扫描，客户端任意枪都能解析。
 - **延迟优化（0.4.2 / 协议 v5）**：①客户端开火时，除原版本地的 Attack 动画、枪口闪光和枪声外，立即生成一条纯视觉预测弹道（幽灵弹）；开火请求携带 `(发起玩家 pid, shotId)`，主机权威弹体随快照回传同一组标识，本机快照按此接管预测木偶并平滑纠正，不会出现“幽灵弹 + 权威弹”双影，也不会误接管其他房客的弹体（其他玩家的弹体只按普通快照木偶显示）；主机未回匹配弹体时预测弹道在 `LocalFirePredictionTimeoutMs` 后回收。②怪物和弹体在快照间按主机速度外推显示位置，减少 15Hz 快照插值带来的画面延迟；伤害、命中与击杀判定始终只在主机执行，客户端预测不参与任何碰撞/伤害计算。
 - **特效同步（0.4.1）**：`ObjectPooler.GetPooledObject` 后置补丁观察新激活的池对象，筛掉怪物/弹体/拾取物等玩法对象后，把位置、缩放、旋转、TMP 文本（伤害数字/闪避）、翻转与存活时间打包为 `FxEvent` 发给其他玩家；接收端用纯视觉克隆池回放（剥离碰撞、物理、音频和业务脚本，只保留渲染/粒子/`SpriteFX`/`WorldTextPopup`）。主机广播给所有房客，房客本地触发的特效也上报主机回放并转发给其他房客。
@@ -168,6 +174,8 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `Gameplay` | `KnockbackDamping` | 16 | 房客本地击退速度的指数衰减系数（1～60） |
 | `Gameplay` | `SkillFieldSendInterval` | 0.1 | 房客上报 `SkillField`（仅 Vacuum 吸引场）的间隔秒数（0.03～1） |
 | `Gameplay` | `ShadowDamageSendInterval` | 0.05 | 房客影子受击体拦截到的伤害/冻结/燃烧/诅咒/击退意图合并后发往主机的节流间隔秒数（0.01～0.5） |
+| `Gameplay` | `ClientSpawnZones` | true | 房客也拥有和房主一样的普通怪刷怪区（主机按每个存活房客位置分别运行原版 `HordeSpawner` 普通怪刷怪；Boss 与模组环境/Boss 排期仍跟房主） |
+| `Gameplay` | `SpawnZoneCountRadiusMultiplier` | 2 | 每个玩家刷怪区统计在场怪物数量的半径 = 原版 `HordeSpawner.spawnRadius` × 该倍率（1～6）；玩家间距超过两倍该半径时各自独立计算上限 |
 | `Camera` | `SharedCamera` | false | 已停用：0.4.0 起每个玩家始终使用自己的原版镜头，配置项仅为兼容旧文件保留 |
 | `Camera` | `SharedCameraPadding` | 1.8 | 共享镜头历史实现的世界单位边距（已停用） |
 | `Camera` | `SharedCameraMaxZoom` | 1.75 | 共享镜头历史实现的最大放大倍数（已停用） |
@@ -179,7 +187,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 
 | 文件 | 说明 |
 |---|---|
-| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.2）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
+| `LanCoopPlugin.cs` | BepInEx 插件入口（主类 `LanCoopPlugin`，GUID `com.lmaxrouter.mtd.lancoop`，版本 0.8.3）、配置绑定、世界角色事件注册入口 `RegisterWorldRoleListener(Action<bool>)`、标题界面全枪型目录抓取、战斗内左下紧凑 IMGUI 状态面板/救援条/存活玩家名牌/屏幕中下方“选择n个升级(F)”提示、隐藏自动测试脚本 `AutoTestPilot` |
 | `CoopLobbyUi.cs` | 基于原版 `TitleScreen` 的整套多人 UI：第 1 页“单人游戏”线框 + “多人游戏”按钮、第 2 页多人模式选择、第 3 页多人地图选择、多人游戏大厅（玩家列表/改名/准备/房间列表/开始游戏）、改名弹窗 |
 | `LobbyDiscovery.cs` | UDP 局域网房间发现服务 `LobbyDiscoveryService`：主机应答查询广播，客户端收房间列表并合并回环/局域网重复回复 |
 | `CoopBattleMap.cs` | 模式 × 地图合成：标准/快速/无尽 × 森林/神庙/南瓜乐园的 `MapData` 与刷怪表替换 |
@@ -189,6 +197,7 @@ MinutesTillDawn.exe --lmaxmp-port=47820 --lmaxmp-discport=47821
 | `CoopSession.ShadowDamage.cs` | 0.5.0（协议 v8）影子受击体统一伤害意图通道：拦截客户端 `Health.TakeDamage/HPChange/AutoKill`、按原版公式套用房客词条修正、按目标/类型合并节流发送 `ShadowDamage(27)`、主机侧精确复刻原版扣血与死亡/受击通知 |
 | `CoopSession.ShadowState.cs` | 0.6.0（协议 v9）影子敌人状态镜像与反馈：快照写入/读取敌人 HP/maxHP/最近伤害类型/冻结标记、房客影子 Health 受伤/治疗/死亡事件补发、主机真实敌人受击/死亡 Harmony 跟踪与 `EnemyDeath(30)` 广播、`FreezeSystem` 冻结与 `MoveComponent2D` 击退意图发送及主机权威应用；0.7.0（协议 v10）扩展燃烧/诅咒意图与状态镜像（`motionFlags` bit2/bit3）、主机侧 `IsBurning/IsCursed` 镜像合并、冻结本地 `InflictFreezeEvent` 补发 |
 | `CoopSession.Fx.cs` | 0.4.1 特效事件捕获、分类、收发与转发（`FxEvent`，协议 v4 引入，v7 追加实例/附着信息与 `FxStop`）；0.4.4 起 `ClassifyFxTag` 排除挂有 `AreaProjectile` 或标签含 `Projectile` 的对象；0.4.5 起附着型持续特效跟随敌方木偶并在源对象停用时发 `FxStop`；0.8.1 起广播原版 `EnemyAreaProjectile` 的落点指示圈与孢子爆炸纯视觉回放 |
+| `CoopSpawnZones.cs` | 0.8.3 房客普通怪刷怪区：主机侧收集房主 + 存活真人房客代理锚点，替换 `HordeSpawner.Update` 按原版节拍为每个锚点独立结算刷怪与会场数量上限，Boss/环境排期仍跟房主 |
 | `CoopFx.cs` | 0.4.1 纯视觉特效回放池：模板查找、剥离玩法脚本、文本/翻转还原、粒子重启与生命周期回收；0.4.5 起隐藏 `FogRevealRed/Blue` 圆盘子物体，并支持按 `originId+fxId` 停止与逐帧跟随敌方附着目标；0.8.1 起支持从已加载的 `EnemyAreaProjectile` / `AIRandomAreaProjectileSpecial` 资产解析指示圈与爆炸模板 |
 | `CoopAreaFx.cs` | 0.8.1 范围落点弹体同步：`EnemyAreaProjectile.TargetPos` / `OnTargetReached` Harmony 补丁 + 主机侧标记组件 `CoopAreaProjectileSync`，把指示圈与爆炸视觉经 `FxEvent`/`FxStop` 广播给房客 |
 | `CoopWorldAuthority.cs` | 0.8.1 引入、0.8.2 改写的跨模组只读运行态桥 `CoopWorldAuthority.IsClientDriven()`：读取 `CoopSession.IsLocalWorldReplica`（房客副本 Battle 世界加载/战斗/结算/重连等待期间为真，Battle 场景卸载后为假）；供外部模组查询，环境模拟开关走 `LanCoopPlugin.RegisterWorldRoleListener` 事件 |
@@ -227,7 +236,7 @@ python 'LMaxLanCoop\tools\hidden_desktop_launch.py' 'D:\Documents\game\LMaxLanCo
 
 ## 实现原理简述
 
-- **主机权威**：只有主机推进世界（敌人 AI、弹体、伤害、刷怪、计时、结算、拾取归属）；客户端本地的 `HordeSpawner`/`GameTimer`/`PlayerHealth.CheckCollision` 在会话激活时被跳过，世界由主机快照替换。房客自己的成长（等级/经验/血量/武器/人物）在本地维护，死亡事件由本地通知主机转倒地。
+- **主机权威**：只有主机推进世界（敌人 AI、弹体、伤害、刷怪、计时、结算、拾取归属）；客户端本地的 `HordeSpawner`/`GameTimer`/`PlayerHealth.CheckCollision` 在会话激活时被跳过，世界由主机快照替换。0.8.3 起主机普通怪刷怪按每个存活玩家（房主 + 真人房客）划分独立刷怪区，Boss 仍只围绕房主。房客自己的成长（等级/经验/血量/武器/人物）在本地维护，死亡事件由本地通知主机转倒地。
 - **房间发现协议 v2**：客户端向广播端口发查询，房主向来源回复房间信息（房主名/头像/人物/武器/模式/地图/人数/是否在战斗中/房主实例 ID）；客户端以实例 ID 为键合并同一房主经回环与局域网地址的双份回复，并优先保留局域网地址。
 - **大厅 UI 注入**：在 `TitleScreen` 的原版 `ConfirmModePanel` 上克隆/改造出第 2、3 页，并挂大厅根节点；用 Harmony 前缀拦截 `ModeSelectState.OnClickPlay`，多人按钮被选中时改走第 2 页；克隆按钮剥离原版本地化脚本避免文字被覆盖，克隆面板重置缩放/动画避免变形。
 - **快照木偶**：客户端不跑敌人/弹体脚本，只从精灵蓝图建对象池里的表现木偶，收到快照后按“最近快照位置 + 主机速度 × 经过时间（设上限）”外推位置，并用纠正偏移的指数衰减吸收新快照的误差，避免把预测前进量当成需要追赶的插值偏差；池里没有对应模板时生成一个圆点兜底精灵。
