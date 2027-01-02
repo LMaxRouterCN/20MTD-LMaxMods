@@ -20,11 +20,18 @@ namespace LMaxTestMap
         internal TMP_Text ValueText;
     }
 
+    // 自选升级列表里的一行：记录条目与按钮，选完后刷新“×次数”显示。
+    internal sealed class UpgradeButtonUi
+    {
+        internal TestUpgradeInfo Info;
+        internal UiButton Button;
+    }
+
     // 测试地图常驻会话：跨场景对象。
     // 负责：
     //   1. 标题选模式页面的「进入测试地图」悬停按钮与 13323 键盘序列；
     //   2. 进入测试地图后左侧面板的开关与全部交互；
-    //   3. 作弊开关、属性修正、对局时间、召唤怪物（带/不带 AI）的运行时逻辑。
+    //   3. 作弊开关、属性修正、自选升级、对局时间、召唤怪物（带/不带 AI）的运行时逻辑。
     // UI 构建拆分在 TestMapSession.Ui.cs，保持逻辑与布局分离。
     internal sealed partial class TestMapSession : MonoBehaviour
     {
@@ -57,6 +64,13 @@ namespace LMaxTestMap
         private bool _summonWithAI = true;
         private int _summonSequence;
         private readonly List<GameObject> _summoned = new List<GameObject>();
+
+        // ---------- 自选升级状态 ----------
+        // 本局通过“自选升级”点到每个词条的次数，只用于按钮显示“×N”和状态统计；实际叠层由原版 PlayerPerks.Equip 处理。
+        private readonly Dictionary<Powerup, int> _upgradePickCounts = new Dictionary<Powerup, int>();
+        private TestUpgradeInfo _lastPickedUpgrade;
+        private int _lastPickedCount;
+        private int _upgradePickTotal;
 
         private void Awake()
         {
@@ -452,6 +466,8 @@ namespace LMaxTestMap
 
         private void ClosePanel()
         {
+            // 面板里的“自选升级”浮层也一起收起，下次展开测试面板时回到主界面。
+            CloseUpgradeOverlay();
             _panelOpen = false;
             if (_panelRoot != null)
             {
@@ -695,6 +711,55 @@ namespace LMaxTestMap
         }
 
         // ============================================================
+        // 自选升级
+        // ============================================================
+
+        // 点击自选升级列表里的某一项：走原版 PlayerPerks.Equip(Powerup)，和正常升级三选一 / 宝箱 / 恶魔交易共用同一获得路径，
+        // 因此会正常触发生效、装备特效、叠层表现与 LMaxCodex 的本局选择统计。
+        private void PickUpgrade(TestUpgradeInfo info)
+        {
+            if (info == null || info.Powerup == null)
+            {
+                return;
+            }
+            PlayerController player = PlayerController.Instance != null ? PlayerController.Instance : _player;
+            if (player == null || player.playerPerks == null)
+            {
+                Debug.LogWarning("[LMax的测试地图] 当前没有玩家或 PlayerPerks，无法自选升级 " + info.AssetName);
+                return;
+            }
+
+            try
+            {
+                player.playerPerks.Equip(info.Powerup);
+                // 同步原版升级选择的副作用：消耗普通池次数并把词条记入 takenPowerups（影响后续自然升级的前置判定）。
+                // 自选升级列表不受池次数影响，仍保留全部词条，所以同一项可以继续点击来测试叠层。
+                if (PowerupGenerator.Instance != null)
+                {
+                    PowerupGenerator.Instance.RemoveFromPool(info.Powerup);
+                }
+
+                int count;
+                _upgradePickCounts.TryGetValue(info.Powerup, out count);
+                count++;
+                _upgradePickCounts[info.Powerup] = count;
+                _lastPickedUpgrade = info;
+                _lastPickedCount = count;
+                _upgradePickTotal++;
+
+                RefreshUpgradeButtons();
+                RefreshUpgradeStatus();
+                // 部分升级会直接改枪械弹丸/弹药等并显示在属性行里，这里同步刷新一次。
+                RefreshStatRows();
+                Debug.Log("[LMax的测试地图] 自选升级：" + info.DisplayName + "（第 " + count + " 次）");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[LMax的测试地图] 自选升级失败 " + info.AssetName + ": " + e);
+            }
+        }
+
+        // ============================================================
         // 召唤
         // ============================================================
 
@@ -840,6 +905,20 @@ namespace LMaxTestMap
             _summonViewport = null;
             _summonScroll = null;
             _statRows.Clear();
+            _upgradePickerButton = null;
+            _upgradeOverlay = null;
+            _upgradeGridContent = null;
+            _upgradeViewport = null;
+            _upgradeScroll = null;
+            _upgradeStatusText = null;
+            _upgradeEmptyNote = null;
+            _upgradeButtons.Clear();
+            _upgradePickCounts.Clear();
+            _lastPickedUpgrade = null;
+            _lastPickedCount = 0;
+            _upgradePickTotal = 0;
+            _builtUpgradeVersion = -1;
+            TestUpgradeCatalog.Reset();
             _flatApplied.Clear();
             _multApplied.Clear();
             _invincibleOn = false;

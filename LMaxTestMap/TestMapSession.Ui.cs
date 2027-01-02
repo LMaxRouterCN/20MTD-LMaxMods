@@ -1,11 +1,12 @@
 using TMPro;
+using flanne;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace LMaxTestMap
 {
-    // 测试地图全部 UGUI 布局构建（标题入口按钮 + 战斗内左侧按钮 + 测试面板）。
+    // 测试地图全部 UGUI 布局构建（标题入口按钮 + 战斗内左侧按钮 + 测试面板 + 自选升级浮层）。
     // 逻辑部分在 TestMapSession.cs；本文件只负责创建控件并把回调接到会话上。
     internal sealed partial class TestMapSession
     {
@@ -30,6 +31,17 @@ namespace LMaxTestMap
         private RectTransform _summonViewport;
         private TestPanelScroll _summonScroll;
         private readonly System.Collections.Generic.List<StatRowUi> _statRows = new System.Collections.Generic.List<StatRowUi>();
+
+        // ---------- 自选升级 UI ----------
+        private UiButton _upgradePickerButton;
+        private GameObject _upgradeOverlay;
+        private RectTransform _upgradeGridContent;
+        private RectTransform _upgradeViewport;
+        private TestPanelScroll _upgradeScroll;
+        private TMP_Text _upgradeStatusText;
+        private TMP_Text _upgradeEmptyNote;
+        private readonly System.Collections.Generic.List<UpgradeButtonUi> _upgradeButtons = new System.Collections.Generic.List<UpgradeButtonUi>();
+        private int _builtUpgradeVersion = -1;
 
         // 32755 是 LMaxLevelBoosts 的 ESC 暂停信息框（它会在暂停时显示在屏幕左侧/中间），
         // 测试面板必须压在它上面，否则信息框会透出来盖住属性行和左侧按钮；
@@ -117,11 +129,16 @@ namespace LMaxTestMap
             // 顶栏
             UiKit.MakeText("panelTitle", panel, _font, 30, new Rect(20f, 8f, 360f, 44f),
                 "LMax 测试地图", TextAlignmentOptions.Left, UiKit.TextNormal, true);
-            UiKit.MakeText("panelHint", panel, _font, 18, new Rect(360f, 16f, 480f, 30f),
+            UiKit.MakeText("panelHint", panel, _font, 18, new Rect(360f, 16f, Mathf.Max(80f, W - 360f - 320f), 30f),
                 "ESC 暂停后操作 · 左侧按钮可收起/展开", TextAlignmentOptions.Left, UiKit.TextMuted);
             UiButton closeBtn = UiKit.MakeButton("panelClose", panel, new Rect(W - 122f, 10f, 102f, 38f),
                 "关闭", _font, 21, ClosePanel);
             UiKit.AddFrame(closeBtn.Rect, 0f, 0f, 102f, 38f, UiKit.SectionLine, 1f);
+            // 顶栏右侧“自选升级”入口：打开覆盖两栏的升级选择浮层；不挤压原有两栏布局。
+            _upgradePickerButton = UiKit.MakeButton("openUpgradePicker", panel, new Rect(W - 304f, 10f, 170f, 38f),
+                "自选升级", _font, 21, OpenUpgradeOverlay,
+                new Color(0.16f, 0.36f, 0.18f, 0.98f), UiKit.TextActive);
+            UiKit.AddFrame(_upgradePickerButton.Rect, 0f, 0f, 170f, 38f, UiKit.SectionLine, 1f);
             UiKit.MakeLine(panel, 0f, 56f, W, 2f, UiKit.SectionLine);
 
             // 两栏
@@ -132,6 +149,215 @@ namespace LMaxTestMap
 
             BuildLeftColumn(left, columnH);
             BuildRightColumn(right, columnH);
+            BuildUpgradeOverlay(panel, W, H);
+        }
+
+        // ============================================================
+        // 自选升级浮层 UI
+        // ============================================================
+
+        private void BuildUpgradeOverlay(RectTransform panel, float W, float H)
+        {
+            const float top = 58f;
+            float overlayH = H - top;
+            RectTransform overlay = UiKit.NewRect("upgradeOverlay", panel, new Rect(0f, top, W, overlayH));
+            _upgradeOverlay = overlay.gameObject;
+            Image bg = overlay.gameObject.AddComponent<Image>();
+            bg.color = new Color(0.055f, 0.07f, 0.05f, 0.995f);
+            bg.raycastTarget = true;
+
+            UiKit.MakeText("upgradeTitle", overlay, _font, 22, new Rect(20f, 8f, 560f, 38f),
+                "自选升级（点击直接获得 · 可重复叠加 · 滚轮滚动）", TextAlignmentOptions.Left, UiKit.TextActive, true);
+            _upgradeStatusText = UiKit.MakeText("upgradeStatus", overlay, _font, 18,
+                new Rect(590f, 12f, Mathf.Max(80f, W - 590f - 190f), 30f),
+                "共 0 项", TextAlignmentOptions.Right, UiKit.TextMuted);
+            // 状态行内容会随最近选择的词条变长，开启自动缩字号避免超出按钮区域。
+            _upgradeStatusText.enableAutoSizing = true;
+            _upgradeStatusText.fontSizeMin = 12f;
+            _upgradeStatusText.fontSizeMax = 18f;
+
+            UiButton backBtn = UiKit.MakeButton("upgradeBack", overlay, new Rect(W - 172f, 8f, 152f, 38f),
+                "返回测试面板", _font, 19, CloseUpgradeOverlay);
+            UiKit.AddFrame(backBtn.Rect, 0f, 0f, 152f, 38f, UiKit.SectionLine, 1f);
+            UiKit.MakeLine(overlay, 0f, 52f, W, 1f, UiKit.SectionLine);
+
+            float viewX = 16f;
+            float viewY = 60f;
+            float viewW = Mathf.Max(200f, W - 32f);
+            float viewH = Mathf.Max(120f, overlayH - viewY - 14f);
+            RectTransform viewport = UiKit.NewRect("upgradeViewport", overlay, new Rect(viewX, viewY, viewW, viewH));
+            _upgradeViewport = viewport;
+            Image vpImg = viewport.gameObject.AddComponent<Image>();
+            vpImg.color = UiKit.ViewportBg;
+            vpImg.raycastTarget = true;
+            viewport.gameObject.AddComponent<RectMask2D>();
+
+            RectTransform content = UiKit.NewRect("content", viewport, new Rect(0f, 0f, viewW, 10f));
+            _upgradeGridContent = content;
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            content.anchoredPosition = Vector2.zero;
+            content.sizeDelta = new Vector2(0f, 10f);
+
+            // 4 列自适应网格：按钮宽度按面板实际宽度算，面板尺寸改配置后也能铺满。
+            float cellW = Mathf.Floor((viewW - 12f - 18f) / 4f);
+            if (cellW < 140f)
+            {
+                cellW = 140f;
+            }
+            GridLayoutGroup grid = content.gameObject.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(cellW, 36f);
+            grid.spacing = new Vector2(6f, 6f);
+            grid.padding = new RectOffset(6, 6, 6, 6);
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 4;
+            grid.childAlignment = TextAnchor.UpperLeft;
+            ContentSizeFitter fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            _upgradeScroll = viewport.gameObject.AddComponent<TestPanelScroll>();
+            _upgradeScroll.Content = content;
+            _upgradeScroll.Viewport = viewport;
+            _upgradeScroll.Step = 84f;
+
+            UiKit.AddFrame(overlay, viewX, viewY, viewW, viewH, UiKit.SectionLine, 1f);
+
+            // 目录为空时的提示放在 viewport 下，重建按钮网格时无需反复销毁。
+            _upgradeEmptyNote = UiKit.MakeText("upgradeEmptyNote", viewport, _font, 20,
+                new Rect(16f, 16f, viewW - 32f, 80f),
+                "没有找到可用的升级资产；请确认已进入战斗场景并加载完成。",
+                TextAlignmentOptions.TopLeft, UiKit.TextMuted);
+            _upgradeEmptyNote.enableWordWrapping = true;
+            _upgradeEmptyNote.gameObject.SetActive(false);
+
+            _upgradeOverlay.SetActive(false);
+        }
+
+        private void OpenUpgradeOverlay()
+        {
+            if (_upgradeOverlay == null)
+            {
+                return;
+            }
+            _upgradeOverlay.SetActive(true);
+            RebuildUpgradeButtonsIfNeeded();
+            RefreshUpgradeStatus();
+        }
+
+        private void CloseUpgradeOverlay()
+        {
+            if (_upgradeOverlay != null && _upgradeOverlay.activeSelf)
+            {
+                _upgradeOverlay.SetActive(false);
+            }
+        }
+
+        // 每次打开浮层时重新扫一遍目录：如果某个升级效果在运行期动态往池里加了新条目（例如夏娜光环碎片），
+        // 新条目也能立刻出现在列表里；集合没变时只刷新按钮上的“×N”，不重建控件。
+        private void RebuildUpgradeButtonsIfNeeded()
+        {
+            PlayerController player = PlayerController.Instance != null ? PlayerController.Instance : _player;
+            bool changed = TestUpgradeCatalog.Rebuild(player);
+            bool needBuild = changed || _builtUpgradeVersion != TestUpgradeCatalog.Version || _upgradeButtons.Count == 0;
+            if (!needBuild)
+            {
+                RefreshUpgradeButtons();
+                return;
+            }
+
+            _builtUpgradeVersion = TestUpgradeCatalog.Version;
+            for (int i = 0; i < _upgradeButtons.Count; i++)
+            {
+                UpgradeButtonUi old = _upgradeButtons[i];
+                if (old != null && old.Button != null && old.Button.Rect != null)
+                {
+                    // 先隐藏再销毁，避免同一帧_grid布局把旧按钮也算进去。
+                    old.Button.Rect.gameObject.SetActive(false);
+                    Destroy(old.Button.Rect.gameObject);
+                }
+            }
+            _upgradeButtons.Clear();
+
+            if (_upgradeGridContent != null)
+            {
+                _upgradeGridContent.anchoredPosition = Vector2.zero;
+            }
+
+            System.Collections.Generic.IReadOnlyList<TestUpgradeInfo> entries = TestUpgradeCatalog.Entries;
+            if (_upgradeEmptyNote != null)
+            {
+                _upgradeEmptyNote.gameObject.SetActive(entries.Count == 0);
+            }
+            if (_upgradeGridContent == null)
+            {
+                return;
+            }
+
+            GridLayoutGroup grid = _upgradeGridContent.GetComponent<GridLayoutGroup>();
+            float cellW = grid != null ? grid.cellSize.x : 220f;
+            float cellH = grid != null ? grid.cellSize.y : 36f;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                TestUpgradeInfo info = entries[i];
+                UiButton btn = UiKit.MakeButton("upgrade_" + info.AssetName, _upgradeGridContent,
+                    new Rect(0f, 0f, cellW, cellH), info.DisplayName, _font, 17,
+                    () => PickUpgrade(info));
+                if (btn.Label != null)
+                {
+                    btn.Label.enableAutoSizing = true;
+                    btn.Label.fontSizeMin = 11f;
+                    btn.Label.fontSizeMax = 17f;
+                }
+                UiKit.AddFrame(btn.Rect, 0f, 0f, cellW, cellH, UiKit.SectionLine, 1f);
+                _upgradeButtons.Add(new UpgradeButtonUi { Info = info, Button = btn });
+            }
+            RefreshUpgradeButtons();
+        }
+
+        private void RefreshUpgradeButtons()
+        {
+            for (int i = 0; i < _upgradeButtons.Count; i++)
+            {
+                UpgradeButtonUi row = _upgradeButtons[i];
+                if (row == null || row.Button == null || row.Info == null || row.Info.Powerup == null)
+                {
+                    continue;
+                }
+                int count;
+                _upgradePickCounts.TryGetValue(row.Info.Powerup, out count);
+                if (row.Button.Label != null)
+                {
+                    row.Button.Label.text = count > 0 ? row.Info.DisplayName + "  ×" + count : row.Info.DisplayName;
+                }
+                if (count > 0)
+                {
+                    UiKit.SetButtonColor(row.Button, UiKit.ButtonBgActive, UiKit.TextActive);
+                }
+                else
+                {
+                    UiKit.SetButtonColor(row.Button, UiKit.ButtonBg, UiKit.TextNormal);
+                }
+            }
+        }
+
+        private void RefreshUpgradeStatus()
+        {
+            if (_upgradeStatusText == null)
+            {
+                return;
+            }
+            string text = "共 " + TestUpgradeCatalog.Entries.Count + " 项 · 已选 " + _upgradePickTotal + " 次";
+            if (_lastPickedUpgrade != null && _lastPickedCount > 0)
+            {
+                text += " · 最近：" + _lastPickedUpgrade.DisplayName;
+                if (_lastPickedCount > 1)
+                {
+                    text += " ×" + _lastPickedCount;
+                }
+            }
+            _upgradeStatusText.text = text;
         }
 
         private void BuildLeftColumn(RectTransform left, float columnH)

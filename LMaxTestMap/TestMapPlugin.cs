@@ -16,7 +16,7 @@ namespace LMaxTestMap
     {
         public const string PluginGuid = "com.lmaxrouter.mtd.testmap";
         public const string PluginName = "LMax的测试地图";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         internal static TestMapPlugin Instance;
 
